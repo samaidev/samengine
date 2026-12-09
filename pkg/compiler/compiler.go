@@ -256,6 +256,7 @@ func (c *Compiler) compileVariableDeclaration(n *ast.VariableDeclaration) {
 func (c *Compiler) compileFunctionDeclaration(n *ast.FunctionDeclaration) {
 	subFn := bytecode.NewFunction(n.Name.Name, len(n.Params))
 	subFn.IsGenerator = n.IsGenerator
+	subFn.IsAsync = n.IsAsync
 	c.pushScope(true)
 	paramSlots := make([]int, len(n.Params))
 	for i, param := range n.Params {
@@ -859,6 +860,8 @@ func (c *Compiler) compileUnary(n *ast.UnaryExpression) {
 	switch n.Operator {
 	case "!":
 		c.emit(bytecode.OP_NOT, 0, 0)
+	case "await":
+		c.emit(bytecode.OP_AWAIT, 0, 0)
 	case "-":
 		c.emit(bytecode.OP_NEG, 0, 0)
 	case "+":

@@ -1566,3 +1566,37 @@ func TestPromiseAll(t *testing.T) {
 	val, _ := r.Object().InternalData["__value__"].(value.Value)
 	if val.Number() != 6 { t.Errorf("got %v, want 6", val.Number()) }
 }
+
+func TestAsyncFunctionReturns(t *testing.T) {
+	v := New()
+	r, err := v.Run("async function foo() { return 42 }; foo()")
+	if err != nil { t.Fatalf("error: %v", err) }
+	if !r.IsObject() { t.Fatalf("expected Promise object") }
+	if r.Object().Class != "Promise" { t.Errorf("class=%s, want Promise", r.Object().Class) }
+	val, _ := r.Object().InternalData["__value__"].(value.Value)
+	if val.Number() != 42 { t.Errorf("got %v, want 42", val.Number()) }
+}
+
+func TestAsyncAwait(t *testing.T) {
+	v := New()
+	r, err := v.Run("async function bar() { return await Promise.resolve(10) }; bar()")
+	if err != nil { t.Fatalf("error: %v", err) }
+	val, _ := r.Object().InternalData["__value__"].(value.Value)
+	if val.Number() != 10 { t.Errorf("got %v, want 10", val.Number()) }
+}
+
+func TestAsyncAwaitCalc(t *testing.T) {
+	v := New()
+	r, err := v.Run("async function baz() { var x = await Promise.resolve(5); return x * 2 }; baz()")
+	if err != nil { t.Fatalf("error: %v", err) }
+	val, _ := r.Object().InternalData["__value__"].(value.Value)
+	if val.Number() != 10 { t.Errorf("got %v, want 10", val.Number()) }
+}
+
+func TestAsyncAwaitExpression(t *testing.T) {
+	v := New()
+	r, err := v.Run("async function qux() { return await Promise.resolve(5) * 2 }; qux()")
+	if err != nil { t.Fatalf("error: %v", err) }
+	val, _ := r.Object().InternalData["__value__"].(value.Value)
+	if val.Number() != 10 { t.Errorf("got %v, want 10", val.Number()) }
+}

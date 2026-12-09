@@ -86,6 +86,29 @@ func (i *Interpreter) drainMicrotasks() {
 	}
 }
 
+// wrapInPromise wraps a value in a resolved Promise.
+// Uses the interpreter's globals to access the Promise constructor.
+func wrapInPromise(v value.Value, i *Interpreter) value.Value {
+	if v.IsObject() && v.Object().Class == "Promise" {
+		return v // already a promise
+	}
+	// Create a simple resolved promise object
+	p := value.NewObject()
+	p.Class = "Promise"
+	p.InternalData = make(map[string]interface{})
+	p.InternalData["__state__"] = "fulfilled"
+	p.InternalData["__value__"] = v
+	p.InternalData["__reason__"] = value.Undefined()
+	p.InternalData["__callbacks__"] = []interface{}{}
+	// Set prototype from global Promise
+	if promiseGlobal, ok := i.globals["Promise"]; ok && promiseGlobal.IsFunction() {
+		if proto, ok := promiseGlobal.Function().Properties["prototype"]; ok && proto.IsObject() {
+			p.Prototype = proto.Object()
+		}
+	}
+	return value.ObjectVal(p)
+}
+
 // Frame represents a call frame.
 type Frame struct {
 	fn        *bytecode.Function
@@ -859,6 +882,8 @@ func (i *Interpreter) execute() (value.Value, error) {
 					if bf.IsArrow {
 						newFrame.thisVal = frame.thisVal
 					}
+					// For async functions, we need to wrap the result in a Promise
+					// We'll handle this after the function returns
 					i.pushFrame(newFrame)
 					frame = newFrame
 					code = frame.fn.Instructions
@@ -929,6 +954,8 @@ func (i *Interpreter) execute() (value.Value, error) {
 					if bf.IsArrow {
 						newFrame.thisVal = frame.thisVal
 					}
+					// For async functions, we need to wrap the result in a Promise
+					// We'll handle this after the function returns
 					i.pushFrame(newFrame)
 					frame = newFrame
 					code = frame.fn.Instructions
@@ -990,11 +1017,19 @@ func (i *Interpreter) execute() (value.Value, error) {
 				gs.Frame = nil // signal completion
 				return v, nil
 			}
+			isAsync := frame.fn.IsAsync
 			i.popFrame()
 			if i.frameIdx < 0 || (i.returnFrameIdx >= 0 && i.frameIdx <= i.returnFrameIdx) {
+				if isAsync {
+					return wrapInPromise(v, i), nil
+				}
 				return v, nil
 			}
-			i.push(v)
+			if isAsync {
+				i.push(wrapInPromise(v, i))
+			} else {
+				i.push(v)
+			}
 			frame = i.currentFrame()
 			code = frame.fn.Instructions
 		case bytecode.OP_RETURN_UNDEF:
@@ -1003,11 +1038,19 @@ func (i *Interpreter) execute() (value.Value, error) {
 				i.genState.Frame = nil
 				return value.Undefined(), nil
 			}
+			isAsync := frame.fn.IsAsync
 			i.popFrame()
 			if i.frameIdx < 0 || (i.returnFrameIdx >= 0 && i.frameIdx <= i.returnFrameIdx) {
+				if isAsync {
+					return wrapInPromise(value.Undefined(), i), nil
+				}
 				return value.Undefined(), nil
 			}
-			i.push(value.Undefined())
+			if isAsync {
+				i.push(wrapInPromise(value.Undefined(), i))
+			} else {
+				i.push(value.Undefined())
+			}
 			frame = i.currentFrame()
 			code = frame.fn.Instructions
 
@@ -1670,6 +1713,45 @@ func (i *Interpreter) execute() (value.Value, error) {
 					dstObj.ArrayData = make([]value.Value, len(srcObj.ArrayData))
 					copy(dstObj.ArrayData, srcObj.ArrayData)
 				}
+			}
+
+		case bytecode.OP_AWAIT:
+			// await: synchronously unwrap a Promise value
+			val := i.pop()
+			if val.IsObject() && val.Object().Class == "Promise" {
+				state := "pending"
+				if s, ok := val.Object().InternalData["__state__"]; ok {
+					if str, ok := s.(string); ok {
+						state = str
+					}
+				}
+				if state == "fulfilled" {
+					if v, ok := val.Object().InternalData["__value__"]; ok {
+						if vv, ok := v.(value.Value); ok {
+							i.push(vv)
+						} else {
+							i.push(value.Undefined())
+						}
+					} else {
+						i.push(value.Undefined())
+					}
+				} else if state == "rejected" {
+					if v, ok := val.Object().InternalData["__reason__"]; ok {
+						if vv, ok := v.(value.Value); ok {
+							i.push(vv)
+						} else {
+							i.push(value.Undefined())
+						}
+					} else {
+						i.push(value.Undefined())
+					}
+				} else {
+					// Pending: return undefined (shouldn't happen in sync mode)
+					i.push(value.Undefined())
+				}
+			} else {
+				// Non-promise: return as-is
+				i.push(val)
 			}
 
 		case bytecode.OP_HALT:

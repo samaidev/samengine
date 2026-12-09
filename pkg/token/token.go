@@ -57,6 +57,7 @@ const (
 	// Reserved for future use
 	ENUM
 	AWAIT
+	ASYNC
 	IMPLEMENTS
 	INTERFACE
 	PACKAGE
@@ -181,6 +182,7 @@ var keywords = map[string]TokenKind{
 	"yield":       YIELD,
 	"enum":        ENUM,
 	"await":       AWAIT,
+	"async":       ASYNC,
 	"implements":  IMPLEMENTS,
 	"interface":   INTERFACE,
 	"package":     PACKAGE,

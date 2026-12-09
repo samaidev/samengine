@@ -180,7 +180,13 @@ func (p *Parser) parseStatement() ast.Statement {
 		}
 		return p.parseExpressionStatement()
 	case token.FUNCTION:
-		return p.parseFunctionDeclaration()
+		return p.parseFunctionDeclaration(false)
+	case token.ASYNC:
+		if p.peek().Kind == token.FUNCTION {
+			p.advance() // consume async
+			return p.parseFunctionDeclaration(true)
+		}
+		return p.parseExpressionStatement()
 	case token.CLASS:
 		return p.parseClassDeclaration()
 	case token.IF:
@@ -319,7 +325,7 @@ func (p *Parser) parseIdentifier() *ast.Identifier {
 	return &ast.Identifier{BasePos: ast.BasePos{Loc: pos}, Name: name}
 }
 
-func (p *Parser) parseFunctionDeclaration() *ast.FunctionDeclaration {
+func (p *Parser) parseFunctionDeclaration(isAsync bool) *ast.FunctionDeclaration {
 	pos := p.pos()
 	p.advance() // 'function'
 
@@ -341,6 +347,7 @@ func (p *Parser) parseFunctionDeclaration() *ast.FunctionDeclaration {
 		RestParam:   restParam,
 		Body:        body,
 		IsGenerator: isGen,
+		IsAsync:     isAsync,
 	}
 }
 
@@ -1444,7 +1451,14 @@ func (p *Parser) parsePrimaryExpression() ast.Expression {
 	case token.IDENT:
 		return p.parseIdentifier()
 	case token.FUNCTION:
-		return p.parseFunctionExpression()
+		return p.parseFunctionExpression(false)
+	case token.ASYNC:
+		if p.peek().Kind == token.FUNCTION {
+			p.advance() // consume async
+			return p.parseFunctionExpression(true)
+		}
+		// async as identifier (e.g., async arrow)
+		return p.parseIdentifier()
 	case token.CLASS:
 		return p.parseClassExpression()
 	case token.LPAREN:
@@ -1465,7 +1479,7 @@ func (p *Parser) parsePrimaryExpression() ast.Expression {
 	}
 }
 
-func (p *Parser) parseFunctionExpression() *ast.FunctionExpression {
+func (p *Parser) parseFunctionExpression(isAsync bool) *ast.FunctionExpression {
 	pos := p.pos()
 	p.advance()
 	isGen := false
@@ -1487,6 +1501,7 @@ func (p *Parser) parseFunctionExpression() *ast.FunctionExpression {
 		RestParam:   restParam,
 		Body:        body,
 		IsGenerator: isGen,
+		IsAsync:     isAsync,
 	}
 }
 

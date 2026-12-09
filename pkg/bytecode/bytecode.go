@@ -136,6 +136,7 @@ const (
 	OP_GENERATOR_RESUME   // resume generator (operand: jump target after resume)
 	OP_JUMP_IF_NOT_NULLISH // if top of stack is NOT null/undefined, pop and jump (for ?.)
 	OP_SPREAD_OBJECT   // spread object properties: pops [src, dst], copies props from src to dst, pushes dst
+	OP_AWAIT           // await: pops promise, pushes resolved value (synchronous)
 )
 
 var opcodeNames = [...]string{
