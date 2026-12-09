@@ -1754,7 +1754,7 @@ func (i *Interpreter) getStringProperty(str value.Value, name string) value.Valu
 	switch name {
 	case "length":
 		return value.Number(float64(len(strVal)))
-	case "charAt", "substring", "slice", "indexOf", "toUpperCase", "toLowerCase", "includes", "split", "trim", "repeat", "replace", "replaceAll", "startsWith", "endsWith", "padStart", "padEnd":
+	case "charAt", "charCodeAt", "substring", "substr", "slice", "at", "indexOf", "toUpperCase", "toLowerCase", "includes", "split", "trim", "repeat", "replace", "replaceAll", "startsWith", "endsWith", "padStart", "padEnd":
 		return value.FunctionVal(&value.Function{
 			Name:     name,
 			IsNative: true,
@@ -1769,6 +1769,30 @@ func (i *Interpreter) getStringProperty(str value.Value, name string) value.Valu
 						}
 					}
 					return value.String("")
+				case "charCodeAt":
+					if len(args) > 0 {
+						idx := int(args[0].ToNumber())
+						if idx >= 0 && idx < len(s) {
+							return value.Number(float64(s[idx]))
+						}
+					}
+					return value.Number(math.NaN())
+				case "substr":
+					start := 0
+					if len(args) > 0 { start = int(args[0].ToNumber()) }
+					if start < 0 { start = len(s) + start }
+					if start < 0 { start = 0 }
+					count := len(s) - start
+					if len(args) > 1 { count = int(args[1].ToNumber()) }
+					if start+count > len(s) { count = len(s) - start }
+					if count < 0 { count = 0 }
+					return value.String(s[start : start+count])
+				case "at":
+					idx := 0
+					if len(args) > 0 { idx = int(args[0].ToNumber()) }
+					if idx < 0 { idx = len(s) + idx }
+					if idx < 0 || idx >= len(s) { return value.Undefined() }
+					return value.String(string(s[idx]))
 				case "toUpperCase":
 					return value.String(strings.ToUpper(s))
 				case "toLowerCase":
@@ -1795,18 +1819,24 @@ func (i *Interpreter) getStringProperty(str value.Value, name string) value.Valu
 					if start >= end { return value.String("") }
 					return value.String(s[start:end])
 				case "split":
-					if len(args) == 0 { return value.ObjectVal(value.NewArray([]value.Value{value.String(s)})) }
+					if len(args) == 0 {
+						arr := value.NewArray([]value.Value{value.String(s)})
+						if i.arrayProto != nil { arr.Prototype = i.arrayProto }
+						return value.ObjectVal(arr)
+					}
 					parts := strings.Split(s, args[0].ToString())
 					vals := make([]value.Value, len(parts))
 					for i, p := range parts { vals[i] = value.String(p) }
-					return value.ObjectVal(value.NewArray(vals))
+					arr := value.NewArray(vals)
+					if i.arrayProto != nil { arr.Prototype = i.arrayProto }
+					return value.ObjectVal(arr)
 				case "trim":
 					return value.String(strings.TrimSpace(s))
 				case "repeat":
 					if len(args) > 0 { return value.String(strings.Repeat(s, int(args[0].ToNumber()))) }
 					return value.String(s)
 				case "replace":
-					if len(args) > 1 { return value.String(strings.ReplaceAll(s, args[0].ToString(), args[1].ToString())) }
+					if len(args) > 1 { return value.String(strings.Replace(s, args[0].ToString(), args[1].ToString(), 1)) }
 					return value.String(s)
 				case "startsWith":
 					if len(args) > 0 { return value.Bool(strings.HasPrefix(s, args[0].ToString())) }

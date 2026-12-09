@@ -91,14 +91,14 @@ func NewRealm() *Realm {
 				for i, k := range keys {
 					vals[i] = value.String(k)
 				}
-				return value.ObjectVal(value.NewArray(vals))
+				return r.newArrayWithProto(vals)
 			}
 			keys := obj.Keys()
 			vals := make([]value.Value, len(keys))
 			for i, k := range keys {
 				vals[i] = value.String(k)
 			}
-			return value.ObjectVal(value.NewArray(vals))
+			return r.newArrayWithProto(vals)
 		}))
 	r.Object.Properties["assign"] = value.FunctionVal(value.NewFunction("assign",
 		func(this value.Value, args []value.Value) value.Value {
@@ -133,7 +133,7 @@ func NewRealm() *Realm {
 				v, _ := o.Get(k)
 				vals[i] = v
 			}
-			return value.ObjectVal(value.NewArray(vals))
+			return r.newArrayWithProto(vals)
 		}))
 	r.Object.Properties["entries"] = value.FunctionVal(value.NewFunction("entries",
 		func(this value.Value, args []value.Value) value.Value {
@@ -246,7 +246,7 @@ func NewRealm() *Realm {
 				for i, ch := range s {
 					vals[i] = value.String(string(ch))
 				}
-				return value.ObjectVal(value.NewArray(vals))
+				return r.newArrayWithProto(vals)
 			}
 			return r.newArrayWithProto(nil)
 		}))
@@ -657,7 +657,7 @@ func NewRealm() *Realm {
 		func(this value.Value, args []value.Value) value.Value {
 			s := this.ToString()
 			if len(args) == 0 {
-				return value.ObjectVal(value.NewArray([]value.Value{value.String(s)}))
+				return r.newArrayWithProto([]value.Value{value.String(s)})
 			}
 			sep := args[0].ToString()
 			parts := strings.Split(s, sep)
@@ -665,7 +665,7 @@ func NewRealm() *Realm {
 			for i, p := range parts {
 				vals[i] = value.String(p)
 			}
-			return value.ObjectVal(value.NewArray(vals))
+			return r.newArrayWithProto(vals)
 		}))
 	stringProto.Properties["includes"] = value.FunctionVal(value.NewFunction("includes",
 		func(this value.Value, args []value.Value) value.Value {
@@ -763,6 +763,40 @@ func NewRealm() *Realm {
 				return value.False()
 			}
 			return value.Bool(strings.HasSuffix(s, args[0].ToString()))
+		}))
+	stringProto.Properties["charCodeAt"] = value.FunctionVal(value.NewFunction("charCodeAt",
+		func(this value.Value, args []value.Value) value.Value {
+			s := this.ToString()
+			idx := 0
+			if len(args) > 0 { idx = int(args[0].ToNumber()) }
+			if idx < 0 || idx >= len(s) {
+				return value.Number(math.NaN())
+			}
+			return value.Number(float64(s[idx]))
+		}))
+	stringProto.Properties["substr"] = value.FunctionVal(value.NewFunction("substr",
+		func(this value.Value, args []value.Value) value.Value {
+			s := this.ToString()
+			start := 0
+			if len(args) > 0 { start = int(args[0].ToNumber()) }
+			if start < 0 { start = len(s) + start }
+			if start < 0 { start = 0 }
+			count := len(s) - start
+			if len(args) > 1 { count = int(args[1].ToNumber()) }
+			if start+count > len(s) { count = len(s) - start }
+			if count < 0 { count = 0 }
+			return value.String(s[start : start+count])
+		}))
+	stringProto.Properties["at"] = value.FunctionVal(value.NewFunction("at",
+		func(this value.Value, args []value.Value) value.Value {
+			s := this.ToString()
+			idx := 0
+			if len(args) > 0 { idx = int(args[0].ToNumber()) }
+			if idx < 0 { idx = len(s) + idx }
+			if idx < 0 || idx >= len(s) {
+				return value.Undefined()
+			}
+			return value.String(string(s[idx]))
 		}))
 	stringProto.Properties["substring"] = value.FunctionVal(value.NewFunction("substring",
 		func(this value.Value, args []value.Value) value.Value {
@@ -1862,7 +1896,9 @@ func resolvePromise(p *value.Object, val value.Value, r *Realm) {
 					}
 					return value.Undefined()
 				})
-			val.Object().Properties["then"].Function().Native(val, []value.Value{value.FunctionVal(thenFn), value.FunctionVal(catchFn)})
+			if thenProp, ok := val.Object().Get("then"); ok && thenProp.IsFunction() {
+				thenProp.Function().Native(val, []value.Value{value.FunctionVal(thenFn), value.FunctionVal(catchFn)})
+			}
 			return
 		}
 	}
