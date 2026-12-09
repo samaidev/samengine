@@ -1175,3 +1175,40 @@ keys.length`)
 	if err != nil { t.Fatalf("error: %v", err) }
 	if r.Number() != 3 { t.Errorf("got %v, want 3", r.Number()) }
 }
+
+func TestProxyGet(t *testing.T) {
+	v := New()
+	r, err := v.Run(`var target = { x: 10, y: 20 };
+var handler = {
+  get: function(t, prop) { return prop in t ? t[prop] : 999 }
+};
+var p = new Proxy(target, handler);
+p.x + p.y + p.z`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.Number() != 1029 { t.Errorf("got %v, want 1029", r.Number()) }
+}
+
+func TestProxyDeleteProperty(t *testing.T) {
+	v := New()
+	r, err := v.Run(`var target = { a: 1, b: 2 };
+var handler = {
+  deleteProperty: function(t, prop) { delete t[prop]; return true; }
+};
+var p = new Proxy(target, handler);
+delete p.a;
+"a" in target ? 1 : 0`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.Number() != 0 { t.Errorf("got %v, want 0", r.Number()) }
+}
+
+func TestProxyOwnKeys(t *testing.T) {
+	v := New()
+	r, err := v.Run(`var target = { a: 1, b: 2, c: 3 };
+var handler = {
+  ownKeys: function() { return ["a", "b"]; }
+};
+var p = new Proxy(target, handler);
+Object.keys(p).length`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.Number() != 2 { t.Errorf("got %v, want 2", r.Number()) }
+}

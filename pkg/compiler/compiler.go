@@ -797,7 +797,22 @@ func (c *Compiler) compileUnary(n *ast.UnaryExpression) {
 		c.emit(bytecode.OP_POP, 0, 0)
 		c.emit(bytecode.OP_PUSH_UNDEFINED, 0, 0)
 	case "delete":
-		c.emit(bytecode.OP_DELETE_PROP, 0, 0)
+		// delete obj.prop or delete obj[expr]
+		if me, ok := n.Argument.(*ast.MemberExpression); ok {
+			c.compileExpression(me.Object)
+			if me.Computed {
+				// delete obj[expr] — compile the key expression, use OP_DELETE_ELEMENT
+				c.compileExpression(me.Property)
+				c.emit(bytecode.OP_DELETE_ELEMENT, 0, 0)
+			} else {
+				// delete obj.prop — store property name as constant
+				nameIdx := c.emitString(me.Property.(*ast.Identifier).Name)
+				c.emit(bytecode.OP_DELETE_PROP, nameIdx, 0)
+			}
+		} else {
+			// delete x — not supported, just push true
+			c.emit(bytecode.OP_PUSH_TRUE, 0, 0)
+		}
 	}
 }
 
