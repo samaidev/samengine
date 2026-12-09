@@ -120,33 +120,33 @@ func (l *Lexer) scanNumber(line, col int) token.Token {
 		case 'x', 'X':
 			l.advance()
 			l.advance()
-			for l.pos < len(l.src) && isHexDigit(l.src[l.pos]) {
+			for l.pos < len(l.src) && (isHexDigit(l.src[l.pos]) || l.src[l.pos] == '_') {
 				l.advance()
 			}
 			return l.makeToken(token.NUMERIC, l.src[start:l.pos], line, col)
 		case 'b', 'B':
 			l.advance()
 			l.advance()
-			for l.pos < len(l.src) && (l.src[l.pos] == '0' || l.src[l.pos] == '1') {
+			for l.pos < len(l.src) && (l.src[l.pos] == '0' || l.src[l.pos] == '1' || l.src[l.pos] == '_') {
 				l.advance()
 			}
 			return l.makeToken(token.NUMERIC, l.src[start:l.pos], line, col)
 		case 'o', 'O':
 			l.advance()
 			l.advance()
-			for l.pos < len(l.src) && l.src[l.pos] >= '0' && l.src[l.pos] <= '7' {
+			for l.pos < len(l.src) && (l.src[l.pos] >= '0' && l.src[l.pos] <= '7' || l.src[l.pos] == '_') {
 				l.advance()
 			}
 			return l.makeToken(token.NUMERIC, l.src[start:l.pos], line, col)
 		}
 	}
 
-	for l.pos < len(l.src) && isDigit(l.src[l.pos]) {
+	for l.pos < len(l.src) && (isDigit(l.src[l.pos]) || l.src[l.pos] == '_') {
 		l.advance()
 	}
 	if l.pos < len(l.src) && l.src[l.pos] == '.' {
 		l.advance()
-		for l.pos < len(l.src) && isDigit(l.src[l.pos]) {
+		for l.pos < len(l.src) && (isDigit(l.src[l.pos]) || l.src[l.pos] == '_') {
 			l.advance()
 		}
 	}
@@ -155,7 +155,7 @@ func (l *Lexer) scanNumber(line, col int) token.Token {
 		if l.pos < len(l.src) && (l.src[l.pos] == '+' || l.src[l.pos] == '-') {
 			l.advance()
 		}
-		for l.pos < len(l.src) && isDigit(l.src[l.pos]) {
+		for l.pos < len(l.src) && (isDigit(l.src[l.pos]) || l.src[l.pos] == '_') {
 			l.advance()
 		}
 	}

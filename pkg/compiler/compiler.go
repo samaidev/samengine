@@ -1254,10 +1254,9 @@ func (c *Compiler) compileObject(n *ast.ObjectExpression) {
 	for _, prop := range n.Properties {
 		if prop.Spread {
 			// Spread: copy properties from source object
-			c.emit(bytecode.OP_DUP, 0, 0)
-			c.compileExpression(prop.Value)
-			// TODO: implement OP_SPREAD_OBJECT
-			c.emit(bytecode.OP_POP, 0, 0)
+			// Stack: [obj]
+			c.compileExpression(prop.Value)  // [obj, src]
+			c.emit(bytecode.OP_SPREAD_OBJECT, 0, 0)  // [obj] — copies src props to obj
 			continue
 		}
 		if prop.Computed {

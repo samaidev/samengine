@@ -1700,6 +1700,8 @@ func (p *Parser) parseTemplateLiteral() *ast.TemplateLiteral {
 // --- Literal parsing helpers ---
 
 func parseNumericLiteral(s string) interface{} {
+	// Remove numeric separators (underscores)
+	s = strings.ReplaceAll(s, "_", "")
 	if strings.HasSuffix(s, "n") {
 		return s[:len(s)-1]
 	}

@@ -135,6 +135,7 @@ const (
 	OP_YIELD_DELEGATE // yield* iterable (on stack)
 	OP_GENERATOR_RESUME   // resume generator (operand: jump target after resume)
 	OP_JUMP_IF_NOT_NULLISH // if top of stack is NOT null/undefined, pop and jump (for ?.)
+	OP_SPREAD_OBJECT   // spread object properties: pops [src, dst], copies props from src to dst, pushes dst
 )
 
 var opcodeNames = [...]string{

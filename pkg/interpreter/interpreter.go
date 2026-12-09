@@ -1581,6 +1581,25 @@ func (i *Interpreter) execute() (value.Value, error) {
 				frame.pc = int(ins.Operand)
 			}
 
+		case bytecode.OP_SPREAD_OBJECT:
+			// Stack: [dst, src] -> copies all properties from src to dst -> [dst]
+			src := i.pop()
+			dst := i.peek()
+			if src.IsObject() && dst.IsObject() {
+				srcObj := src.Object()
+				dstObj := dst.Object()
+				// Copy all properties
+				for k, v := range srcObj.Properties {
+					dstObj.Properties[k] = v
+				}
+				// Copy array data if source is array
+				if srcObj.IsArray {
+					dstObj.IsArray = true
+					dstObj.ArrayData = make([]value.Value, len(srcObj.ArrayData))
+					copy(dstObj.ArrayData, srcObj.ArrayData)
+				}
+			}
+
 		case bytecode.OP_HALT:
 			if i.sp > 0 {
 				return i.pop(), nil

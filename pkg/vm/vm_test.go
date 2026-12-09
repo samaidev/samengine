@@ -1426,3 +1426,45 @@ func TestNullishCoalescingWithEmptyString(t *testing.T) {
 	if err != nil { t.Fatalf("error: %v", err) }
 	if r.String() != "" { t.Errorf("got %q, want empty string", r.String()) }
 }
+
+func TestSpreadObject(t *testing.T) {
+	v := New()
+	r, err := v.Run("var a = {x: 1, y: 2}; var b = {...a, z: 3}; b.x + b.y + b.z")
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.Number() != 6 { t.Errorf("got %v, want 6", r.Number()) }
+}
+
+func TestSpreadObjectOverride(t *testing.T) {
+	v := New()
+	r, err := v.Run("var a = {x: 1}; var b = {...a, x: 2}; b.x")
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.Number() != 2 { t.Errorf("got %v, want 2", r.Number()) }
+}
+
+func TestNumericSeparator(t *testing.T) {
+	v := New()
+	r, err := v.Run("1_000_000")
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.Number() != 1000000 { t.Errorf("got %v, want 1000000", r.Number()) }
+}
+
+func TestNumericSeparatorHex(t *testing.T) {
+	v := New()
+	r, err := v.Run("0xFF_FF")
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.Number() != 65535 { t.Errorf("got %v, want 65535", r.Number()) }
+}
+
+func TestNumericSeparatorBinary(t *testing.T) {
+	v := New()
+	r, err := v.Run("0b1010_1010")
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.Number() != 170 { t.Errorf("got %v, want 170", r.Number()) }
+}
+
+func TestNumericSeparatorDecimal(t *testing.T) {
+	v := New()
+	r, err := v.Run("1_000.5")
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.Number() != 1000.5 { t.Errorf("got %v, want 1000.5", r.Number()) }
+}
