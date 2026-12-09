@@ -32,6 +32,58 @@ type Interpreter struct {
 	baselineJIT   interface{} // *jit.BaselineCompiler (avoid circular import)
 	moduleSystem  interface{} // *module.System (avoid circular import)
 	genState      *value.GeneratorState // current generator being executed
+	microtasks    []microtask            // Promise microtask queue
+}
+
+// microtask represents a queued Promise callback.
+type microtask struct {
+	callback value.Value // the then/catch callback function
+	arg      value.Value // the resolved/rejected value
+}
+
+// DrainMicrotasks executes all queued microtasks (called by VM after Run).
+func (i *Interpreter) DrainMicrotasks() {
+	i.drainMicrotasks()
+}
+
+// pushMicrotask queues a Promise callback for execution after the current synchronous code.
+func (i *Interpreter) pushMicrotask(cb value.Value, arg value.Value) {
+	i.microtasks = append(i.microtasks, microtask{callback: cb, arg: arg})
+}
+
+// drainMicrotasks executes all queued microtasks in FIFO order.
+func (i *Interpreter) drainMicrotasks() {
+	for len(i.microtasks) > 0 {
+		mt := i.microtasks[0]
+		i.microtasks = i.microtasks[1:]
+		// Execute the callback with the argument
+		if mt.callback.IsFunction() {
+			fn := mt.callback.Function()
+			if fn.IsNative {
+				fn.Native(value.Undefined(), []value.Value{mt.arg})
+			} else if fn.Closure != nil {
+				if bf, ok := fn.Closure.Bytecode.(*bytecode.Function); ok {
+					newFrame := &Frame{
+						fn:      bf,
+						pc:      0,
+						locals:  make([]value.Value, bf.LocalCount),
+						thisVal: value.Undefined(),
+					}
+					if bf.ParamCount > 0 {
+						newFrame.locals[0] = mt.arg
+					}
+					if bf.SelfSlot >= 0 && bf.SelfSlot < len(newFrame.locals) {
+						newFrame.locals[bf.SelfSlot] = mt.callback
+					}
+					if len(bf.UpvalueInfos) > 0 && fn.Closure.Upvalues != nil {
+						newFrame.upvalues = fn.Closure.Upvalues
+					}
+					i.pushFrame(newFrame)
+					i.execute()
+				}
+			}
+		}
+	}
 }
 
 // Frame represents a call frame.
@@ -1043,6 +1095,26 @@ func (i *Interpreter) execute() (value.Value, error) {
 				i.push(i.getStringProperty(obj, name))
 			} else if obj.IsNumber() {
 				i.push(i.getNumberProperty(obj, name))
+			} else if obj.IsBoolean() {
+				if name == "toString" {
+					i.push(value.FunctionVal(value.NewFunction("toString",
+						func(this value.Value, args []value.Value) value.Value {
+							if this.IsBoolean() {
+								if this.ToBoolean() {
+									return value.String("true")
+								}
+								return value.String("false")
+							}
+							return value.String("false")
+						})))
+				} else if name == "valueOf" {
+					i.push(value.FunctionVal(value.NewFunction("valueOf",
+						func(this value.Value, args []value.Value) value.Value {
+							return this
+						})))
+				} else {
+					i.push(value.Undefined())
+				}
 			} else if obj.IsSymbol() {
 				if name == "toString" {
 					i.push(value.FunctionVal(value.NewFunction("toString",

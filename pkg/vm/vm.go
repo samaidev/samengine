@@ -79,6 +79,9 @@ func (vm *VM) Run(src string) (value.Value, error) {
 		return value.Undefined(), fmt.Errorf("runtime error: %w", err)
 	}
 
+	// 4. Drain microtask queue (Promise callbacks)
+	vm.interpreter.DrainMicrotasks()
+
 	return result, nil
 }
 

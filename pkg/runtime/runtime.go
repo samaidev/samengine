@@ -31,11 +31,18 @@ type Realm struct {
 	RegExp     *value.Object
 	Map        *value.Object
 	Set        *value.Object
-	Promise    *value.Object
+	Promise    *value.Function
 	Symbol     *value.Object
 	// CallFunc is set by the VM to enable calling bytecode functions from native code
 	CallFunc   func(fn value.Value, this value.Value, args ...value.Value) value.Value
 }
+// newArrayWithProto creates a new array with the ArrayProto set as prototype.
+func (r *Realm) newArrayWithProto(elements []value.Value) value.Value {
+	arr := value.NewArray(elements)
+	arr.Prototype = r.ArrayProto
+	return value.ObjectVal(arr)
+}
+
 
 // NewRealm creates a new JavaScript realm with all built-in objects.
 func NewRealm() *Realm {
@@ -65,7 +72,7 @@ func NewRealm() *Realm {
 	r.Object.Properties["keys"] = value.FunctionVal(value.NewFunction("keys",
 		func(this value.Value, args []value.Value) value.Value {
 			if len(args) == 0 || !args[0].IsObject() {
-				return value.ObjectVal(value.NewArray(nil))
+				return r.newArrayWithProto(nil)
 			}
 			obj := args[0].Object()
 			// Proxy interception
@@ -114,7 +121,7 @@ func NewRealm() *Realm {
 	r.Object.Properties["values"] = value.FunctionVal(value.NewFunction("values",
 		func(this value.Value, args []value.Value) value.Value {
 			if len(args) == 0 || !args[0].IsObject() {
-				return value.ObjectVal(value.NewArray(nil))
+				return r.newArrayWithProto(nil)
 			}
 			o := args[0].Object()
 			if o.IsArray {
@@ -131,7 +138,7 @@ func NewRealm() *Realm {
 	r.Object.Properties["entries"] = value.FunctionVal(value.NewFunction("entries",
 		func(this value.Value, args []value.Value) value.Value {
 			if len(args) == 0 || !args[0].IsObject() {
-				return value.ObjectVal(value.NewArray(nil))
+				return r.newArrayWithProto(nil)
 			}
 			o := args[0].Object()
 			var entries []value.Value
@@ -228,7 +235,7 @@ func NewRealm() *Realm {
 	r.Array.Properties["from"] = value.FunctionVal(value.NewFunction("from",
 		func(this value.Value, args []value.Value) value.Value {
 			if len(args) == 0 {
-				return value.ObjectVal(value.NewArray(nil))
+				return r.newArrayWithProto(nil)
 			}
 			if args[0].IsObject() && args[0].Object().IsArray {
 				return value.ObjectVal(value.NewArray(args[0].Object().ArrayData))
@@ -241,7 +248,7 @@ func NewRealm() *Realm {
 				}
 				return value.ObjectVal(value.NewArray(vals))
 			}
-			return value.ObjectVal(value.NewArray(nil))
+			return r.newArrayWithProto(nil)
 		}))
 	r.Array.Properties["isArray"] = value.FunctionVal(value.NewFunction("isArray",
 		func(this value.Value, args []value.Value) value.Value {
@@ -306,7 +313,7 @@ func NewRealm() *Realm {
 			for i, v := range arr.ArrayData {
 				result[i] = r.CallFunc(callback, value.Undefined(), v, value.Number(float64(i)))
 			}
-			return value.ObjectVal(value.NewArray(result))
+			return r.newArrayWithProto(result)
 		}))
 	arrayProto.Properties["filter"] = value.FunctionVal(value.NewFunction("filter",
 		func(this value.Value, args []value.Value) value.Value {
@@ -324,7 +331,7 @@ func NewRealm() *Realm {
 					result = append(result, v)
 				}
 			}
-			return value.ObjectVal(value.NewArray(result))
+			return r.newArrayWithProto(result)
 		}))
 	arrayProto.Properties["forEach"] = value.FunctionVal(value.NewFunction("forEach",
 		func(this value.Value, args []value.Value) value.Value {
@@ -475,7 +482,7 @@ func NewRealm() *Realm {
 			}
 			result := make([]value.Value, end-start)
 			copy(result, arr.ArrayData[start:end])
-			return value.ObjectVal(value.NewArray(result))
+			return r.newArrayWithProto(result)
 		}))
 	arrayProto.Properties["concat"] = value.FunctionVal(value.NewFunction("concat",
 		func(this value.Value, args []value.Value) value.Value {
@@ -492,7 +499,7 @@ func NewRealm() *Realm {
 					result = append(result, arg)
 				}
 			}
-			return value.ObjectVal(value.NewArray(result))
+			return r.newArrayWithProto(result)
 		}))
 	arrayProto.Properties["sort"] = value.FunctionVal(value.NewFunction("sort",
 		func(this value.Value, args []value.Value) value.Value {
@@ -541,7 +548,7 @@ func NewRealm() *Realm {
 	arrayProto.Properties["flat"] = value.FunctionVal(value.NewFunction("flat",
 		func(this value.Value, args []value.Value) value.Value {
 			if !this.IsObject() || !this.Object().IsArray {
-				return value.ObjectVal(value.NewArray(nil))
+				return r.newArrayWithProto(nil)
 			}
 			depth := 1
 			if len(args) > 0 { depth = int(args[0].ToNumber()) }
@@ -557,16 +564,16 @@ func NewRealm() *Realm {
 				}
 				return result
 			}
-			return value.ObjectVal(value.NewArray(flatten(this.Object().ArrayData, depth)))
+			return r.newArrayWithProto(flatten(this.Object().ArrayData, depth))
 		}))
 	arrayProto.Properties["flatMap"] = value.FunctionVal(value.NewFunction("flatMap",
 		func(this value.Value, args []value.Value) value.Value {
 			if !this.IsObject() || !this.Object().IsArray || len(args) == 0 {
-				return value.ObjectVal(value.NewArray(nil))
+				return r.newArrayWithProto(nil)
 			}
 			callback := args[0]
 			if !callback.IsFunction() {
-				return value.ObjectVal(value.NewArray(nil))
+				return r.newArrayWithProto(nil)
 			}
 			arr := this.Object()
 			var result []value.Value
@@ -578,7 +585,7 @@ func NewRealm() *Realm {
 					result = append(result, mapped)
 				}
 			}
-			return value.ObjectVal(value.NewArray(result))
+			return r.newArrayWithProto(result)
 		}))
 	arrayProto.Properties["findIndex"] = value.FunctionVal(value.NewFunction("findIndex",
 		func(this value.Value, args []value.Value) value.Value {
@@ -1501,7 +1508,7 @@ func NewRealm() *Realm {
 	reflectObj.Set("ownKeys", value.FunctionVal(value.NewFunction("ownKeys",
 		func(this value.Value, args []value.Value) value.Value {
 			if len(args) < 1 || !args[0].IsObject() {
-				return value.ObjectVal(value.NewArray(nil))
+				return r.newArrayWithProto(nil)
 			}
 			keys := args[0].Object().Keys()
 			elems := make([]value.Value, len(keys))
@@ -1582,7 +1589,316 @@ func NewRealm() *Realm {
 		}))
 	r.Global.Properties["Proxy"] = value.FunctionVal(proxyCtorObj)
 
+	// --- Promise ---
+	promiseProto := value.NewObject()
+	promiseProto.Class = "Promise"
+
+	// Promise states: pending, fulfilled, rejected
+	// Stored in InternalData: __state__, __value__, __reason__, __callbacks__
+
+	promiseProto.Properties["then"] = value.FunctionVal(value.NewFunction("then",
+		func(this value.Value, args []value.Value) value.Value {
+			if !this.IsObject() {
+				return value.Undefined()
+			}
+			promise := this.Object()
+			state := getPromiseState(promise)
+
+			var onFulfilled, onRejected value.Value
+			if len(args) > 0 && args[0].IsFunction() {
+				onFulfilled = args[0]
+			}
+			if len(args) > 1 && args[1].IsFunction() {
+				onRejected = args[1]
+			}
+
+			// Create a new promise for chaining
+			newPromise := createPromise(r)
+
+			if state == "fulfilled" {
+				if onFulfilled.IsFunction() {
+					val, _ := promise.InternalData["__value__"].(value.Value)
+					result := r.CallFunc(onFulfilled, value.Undefined(), val)
+					resolvePromise(newPromise, result, r)
+				} else {
+					resolvePromise(newPromise, promise.InternalData["__value__"].(value.Value), r)
+				}
+			} else if state == "rejected" {
+				if onRejected.IsFunction() {
+					reason, _ := promise.InternalData["__reason__"].(value.Value)
+					result := r.CallFunc(onRejected, value.Undefined(), reason)
+					resolvePromise(newPromise, result, r)
+				} else {
+					rejectPromise(newPromise, promise.InternalData["__reason__"].(value.Value), r)
+				}
+			} else {
+				// Pending: store callbacks
+				cbs := getPromiseCallbacks(promise)
+				cbs = append(cbs, promiseCallback{
+					onFulfilled: onFulfilled,
+					onRejected:   onRejected,
+					nextPromise:  newPromise,
+				})
+				promise.InternalData["__callbacks__"] = cbs
+			}
+
+			return value.ObjectVal(newPromise)
+		}))
+
+	promiseProto.Properties["catch"] = value.FunctionVal(value.NewFunction("catch",
+		func(this value.Value, args []value.Value) value.Value {
+			if !this.IsObject() {
+				return value.Undefined()
+			}
+			var onRejected value.Value
+			if len(args) > 0 && args[0].IsFunction() {
+				onRejected = args[0]
+			}
+			// then(undefined, onRejected)
+			thenArgs := []value.Value{value.Undefined(), onRejected}
+			return promiseProto.Properties["then"].Function().Native(this, thenArgs)
+		}))
+
+	promiseProto.Properties["finally"] = value.FunctionVal(value.NewFunction("finally",
+		func(this value.Value, args []value.Value) value.Value {
+			if !this.IsObject() {
+				return value.Undefined()
+			}
+			var onFinally value.Value
+			if len(args) > 0 && args[0].IsFunction() {
+				onFinally = args[0]
+			}
+			// Call onFinally, then return the original promise
+			if onFinally.IsFunction() {
+				r.CallFunc(onFinally, value.Undefined())
+			}
+			return this
+		}))
+
+	promiseCtor := value.NewFunction("Promise",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) < 1 || !args[0].IsFunction() {
+				return value.Undefined()
+			}
+			executor := args[0]
+			promise := createPromise(r)
+
+			resolveFn := value.NewFunction("resolve",
+				func(this value.Value, args []value.Value) value.Value {
+					var val value.Value
+					if len(args) > 0 {
+						val = args[0]
+					} else {
+						val = value.Undefined()
+					}
+					resolvePromise(promise, val, r)
+					return value.Undefined()
+				})
+			rejectFn := value.NewFunction("reject",
+				func(this value.Value, args []value.Value) value.Value {
+					var reason value.Value
+					if len(args) > 0 {
+						reason = args[0]
+					} else {
+						reason = value.Undefined()
+					}
+					rejectPromise(promise, reason, r)
+					return value.Undefined()
+				})
+			r.CallFunc(executor, value.Undefined(), value.FunctionVal(resolveFn), value.FunctionVal(rejectFn))
+			return value.ObjectVal(promise)
+		})
+	promiseCtor.Properties["prototype"] = value.ObjectVal(promiseProto)
+	promiseProto.Properties["constructor"] = value.FunctionVal(promiseCtor)
+
+	// Promise.resolve
+	promiseCtor.Properties["resolve"] = value.FunctionVal(value.NewFunction("resolve",
+		func(this value.Value, args []value.Value) value.Value {
+			var val value.Value
+			if len(args) > 0 {
+				val = args[0]
+			} else {
+				val = value.Undefined()
+			}
+			// If already a promise, return it
+			if val.IsObject() && val.Object().Class == "Promise" {
+				return val
+			}
+			promise := createPromise(r)
+			resolvePromise(promise, val, r)
+			return value.ObjectVal(promise)
+		}))
+	// Promise.reject
+	promiseCtor.Properties["reject"] = value.FunctionVal(value.NewFunction("reject",
+		func(this value.Value, args []value.Value) value.Value {
+			var reason value.Value
+			if len(args) > 0 {
+				reason = args[0]
+			} else {
+				reason = value.Undefined()
+			}
+			promise := createPromise(r)
+			rejectPromise(promise, reason, r)
+			return value.ObjectVal(promise)
+		}))
+	// Promise.all
+	promiseCtor.Properties["all"] = value.FunctionVal(value.NewFunction("all",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) < 1 || !args[0].IsObject() {
+				return value.Undefined()
+			}
+			arr := args[0].Object()
+			if !arr.IsArray {
+				return value.Undefined()
+			}
+			results := make([]value.Value, len(arr.ArrayData))
+			pending := len(arr.ArrayData)
+			newPromise := createPromise(r)
+			for i, item := range arr.ArrayData {
+				idx := i
+				thenFn := value.NewFunction("then",
+					func(this value.Value, args []value.Value) value.Value {
+						if len(args) > 0 {
+							results[idx] = args[0]
+						}
+						pending--
+						if pending == 0 {
+							resultArr := value.NewArray(results)
+							resolvePromise(newPromise, value.ObjectVal(resultArr), r)
+						}
+						return value.Undefined()
+					})
+				if item.IsObject() && item.Object().Class == "Promise" {
+					thenArgs := []value.Value{value.FunctionVal(thenFn)}
+					item.Object().Properties["then"].Function().Native(item, thenArgs)
+				} else {
+					// Non-promise: resolve immediately
+					results[idx] = item
+					pending--
+				}
+			}
+			if pending == 0 {
+				resultArr := value.NewArray(results)
+				resolvePromise(newPromise, value.ObjectVal(resultArr), r)
+			}
+			return value.ObjectVal(newPromise)
+		}))
+
+	r.Promise = promiseCtor
+	r.Global.Properties["Promise"] = value.FunctionVal(promiseCtor)
+
 	return r
+}
+
+// Promise helper types and functions
+
+type promiseCallback struct {
+	onFulfilled value.Value
+	onRejected  value.Value
+	nextPromise *value.Object
+}
+
+func createPromise(r *Realm) *value.Object {
+	p := value.NewObject()
+	p.Class = "Promise"
+	p.InternalData = make(map[string]interface{})
+	p.InternalData["__state__"] = "pending"
+	p.InternalData["__value__"] = value.Undefined()
+	p.InternalData["__reason__"] = value.Undefined()
+	p.InternalData["__callbacks__"] = []promiseCallback{}
+	// Set prototype for method lookup (then/catch/finally)
+	if r.Promise != nil {
+		if proto, ok := r.Promise.Properties["prototype"]; ok && proto.IsObject() {
+			p.Prototype = proto.Object()
+		}
+	}
+	return p
+}
+
+func getPromiseState(p *value.Object) string {
+	if s, ok := p.InternalData["__state__"]; ok {
+		if str, ok := s.(string); ok {
+			return str
+		}
+	}
+	return "pending"
+}
+
+func getPromiseCallbacks(p *value.Object) []promiseCallback {
+	if cbs, ok := p.InternalData["__callbacks__"]; ok {
+		if typed, ok := cbs.([]promiseCallback); ok {
+			return typed
+		}
+	}
+	return nil
+}
+
+func resolvePromise(p *value.Object, val value.Value, r *Realm) {
+	state := getPromiseState(p)
+	if state != "pending" {
+		return
+	}
+	// If val is a promise, adopt its state
+	if val.IsObject() && val.Object().Class == "Promise" {
+		innerState := getPromiseState(val.Object())
+		if innerState == "fulfilled" {
+			val = val.Object().InternalData["__value__"].(value.Value)
+		} else if innerState == "rejected" {
+			rejectPromise(p, val.Object().InternalData["__reason__"].(value.Value), r)
+			return
+		} else {
+			// Pending promise: chain it
+			thenFn := value.NewFunction("then",
+				func(this value.Value, args []value.Value) value.Value {
+					if len(args) > 0 {
+						resolvePromise(p, args[0], r)
+					}
+					return value.Undefined()
+				})
+			catchFn := value.NewFunction("catch",
+				func(this value.Value, args []value.Value) value.Value {
+					if len(args) > 0 {
+						rejectPromise(p, args[0], r)
+					}
+					return value.Undefined()
+				})
+			val.Object().Properties["then"].Function().Native(val, []value.Value{value.FunctionVal(thenFn), value.FunctionVal(catchFn)})
+			return
+		}
+	}
+	p.InternalData["__state__"] = "fulfilled"
+	p.InternalData["__value__"] = val
+	// Process callbacks
+	cbs := getPromiseCallbacks(p)
+	p.InternalData["__callbacks__"] = []promiseCallback{}
+	for _, cb := range cbs {
+		if cb.onFulfilled.IsFunction() {
+			result := r.CallFunc(cb.onFulfilled, value.Undefined(), val)
+			resolvePromise(cb.nextPromise, result, r)
+		} else {
+			resolvePromise(cb.nextPromise, val, r)
+		}
+	}
+}
+
+func rejectPromise(p *value.Object, reason value.Value, r *Realm) {
+	state := getPromiseState(p)
+	if state != "pending" {
+		return
+	}
+	p.InternalData["__state__"] = "rejected"
+	p.InternalData["__reason__"] = reason
+	// Process callbacks
+	cbs := getPromiseCallbacks(p)
+	p.InternalData["__callbacks__"] = []promiseCallback{}
+	for _, cb := range cbs {
+		if cb.onRejected.IsFunction() {
+			result := r.CallFunc(cb.onRejected, value.Undefined(), reason)
+			resolvePromise(cb.nextPromise, result, r)
+		} else {
+			rejectPromise(cb.nextPromise, reason, r)
+		}
+	}
 }
 
 func makeErrorConstructor(name string) *value.Object {
