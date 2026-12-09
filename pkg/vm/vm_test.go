@@ -885,3 +885,24 @@ func TestNumberToStringRadix(t *testing.T) {
 	if err != nil { t.Fatalf("error: %v", err) }
 	if result.String() != "ff" { t.Errorf("got %v, want 'ff'", result.String()) }
 }
+
+func TestJSONParse(t *testing.T) {
+	v := New()
+	result, err := v.Run(`JSON.parse('{"a":1,"b":2}').a`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.Number() != 1 { t.Errorf("got %v, want 1", result.Number()) }
+}
+
+func TestJSONParseArray(t *testing.T) {
+	v := New()
+	result, err := v.Run(`JSON.parse('[1,2,3]').length`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.Number() != 3 { t.Errorf("got %v, want 3", result.Number()) }
+}
+
+func TestJSONRoundTrip(t *testing.T) {
+	v := New()
+	result, err := v.Run(`JSON.parse(JSON.stringify({x:1, y:[2,3]})).x`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.Number() != 1 { t.Errorf("got %v, want 1", result.Number()) }
+}

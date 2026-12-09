@@ -1030,6 +1030,13 @@ func NewRealm() *Realm {
 	r.Global.Properties["RangeError"] = value.ObjectVal(r.RangeError)
 	r.Global.Properties["SyntaxError"] = value.ObjectVal(r.SyntaxError)
 	r.Global.Properties["Math"] = value.ObjectVal(r.Math)
+	r.JSON.Properties["parse"] = value.FunctionVal(value.NewFunction("parse",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) == 0 {
+				return value.Undefined()
+			}
+			return jsonParse(args[0].ToString())
+		}))
 	r.Global.Properties["JSON"] = value.ObjectVal(r.JSON)
 
 	// Global functions
@@ -1413,4 +1420,162 @@ func parseFloat64(s string) (float64, error) {
 type mapEntry struct {
 	key value.Value
 	val value.Value
+}
+
+func jsonParse(s string) value.Value {
+	s = strings.TrimSpace(s)
+	if len(s) == 0 {
+		return value.Undefined()
+	}
+	p := &jsonParser{data: s, pos: 0}
+	return p.parseValue()
+}
+
+type jsonParser struct {
+	data string
+	pos  int
+}
+
+func (p *jsonParser) skipWhitespace() {
+	for p.pos < len(p.data) {
+		ch := p.data[p.pos]
+		if ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' {
+			p.pos++
+		} else {
+			break
+		}
+	}
+}
+
+func (p *jsonParser) parseValue() value.Value {
+	p.skipWhitespace()
+	if p.pos >= len(p.data) {
+		return value.Undefined()
+	}
+	ch := p.data[p.pos]
+	switch ch {
+	case '{':
+		return p.parseObject()
+	case '[':
+		return p.parseArray()
+	case '"':
+		return value.String(p.parseString())
+	case 't':
+		if strings.HasPrefix(p.data[p.pos:], "true") {
+			p.pos += 4
+			return value.True()
+		}
+	case 'f':
+		if strings.HasPrefix(p.data[p.pos:], "false") {
+			p.pos += 5
+			return value.False()
+		}
+	case 'n':
+		if strings.HasPrefix(p.data[p.pos:], "null") {
+			p.pos += 4
+			return value.Null()
+		}
+	default:
+		if ch == '-' || (ch >= '0' && ch <= '9') {
+			return p.parseNumber()
+		}
+	}
+	return value.Undefined()
+}
+
+func (p *jsonParser) parseString() string {
+	if p.pos >= len(p.data) || p.data[p.pos] != '"' {
+		return ""
+	}
+	p.pos++
+	start := p.pos
+	for p.pos < len(p.data) && p.data[p.pos] != '"' {
+		if p.data[p.pos] == '\\' {
+			p.pos += 2
+		} else {
+			p.pos++
+		}
+	}
+	s := p.data[start:p.pos]
+	if p.pos < len(p.data) {
+		p.pos++
+	}
+	s = strings.ReplaceAll(s, "\\n", "\n")
+	s = strings.ReplaceAll(s, "\\t", "\t")
+	s = strings.ReplaceAll(s, "\\\"", "\"")
+	return s
+}
+
+func (p *jsonParser) parseNumber() value.Value {
+	start := p.pos
+	if p.data[p.pos] == '-' {
+		p.pos++
+	}
+	for p.pos < len(p.data) {
+		ch := p.data[p.pos]
+		if (ch >= '0' && ch <= '9') || ch == '.' || ch == 'e' || ch == 'E' || ch == '+' || ch == '-' {
+			p.pos++
+		} else {
+			break
+		}
+	}
+	n := 0.0
+	fmt.Sscanf(p.data[start:p.pos], "%f", &n)
+	return value.Number(n)
+}
+
+func (p *jsonParser) parseObject() value.Value {
+	p.pos++
+	p.skipWhitespace()
+	o := value.NewObject()
+	if p.pos < len(p.data) && p.data[p.pos] == '}' {
+		p.pos++
+		return value.ObjectVal(o)
+	}
+	for p.pos < len(p.data) {
+		p.skipWhitespace()
+		if p.pos >= len(p.data) || p.data[p.pos] != '"' {
+			break
+		}
+		key := p.parseString()
+		p.skipWhitespace()
+		if p.pos < len(p.data) && p.data[p.pos] == ':' {
+			p.pos++
+		}
+		val := p.parseValue()
+		o.Set(key, val)
+		p.skipWhitespace()
+		if p.pos < len(p.data) && p.data[p.pos] == ',' {
+			p.pos++
+		} else {
+			break
+		}
+	}
+	if p.pos < len(p.data) && p.data[p.pos] == '}' {
+		p.pos++
+	}
+	return value.ObjectVal(o)
+}
+
+func (p *jsonParser) parseArray() value.Value {
+	p.pos++
+	p.skipWhitespace()
+	var elems []value.Value
+	if p.pos < len(p.data) && p.data[p.pos] == ']' {
+		p.pos++
+		return value.ObjectVal(value.NewArray(elems))
+	}
+	for p.pos < len(p.data) {
+		elems = append(elems, p.parseValue())
+		p.skipWhitespace()
+		if p.pos < len(p.data) && p.data[p.pos] == ',' {
+			p.pos++
+		} else {
+			break
+		}
+	}
+	if p.pos < len(p.data) && p.data[p.pos] == ']' {
+		p.pos++
+	}
+	return value.ObjectVal(value.NewArray(elems))
 }
