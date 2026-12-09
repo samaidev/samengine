@@ -29,3 +29,33 @@
 cd samengine && /usr/bin/go build ./...
 cd samengine && /usr/bin/go test ./... -count=1 -timeout 60s
 ```
+
+## Session 2026-12-09 (Phase 3 continued)
+
+### Completed Features:
+1. **Tagged Template Literals** - `compileTaggedTemplate` with strings array + expressions
+2. **WeakMap/WeakSet** - `fmt.Sprintf("%p", obj)` for object identity keys
+3. **Optional Chaining (?.)** - `OP_JUMP_IF_NOT_NULLISH` opcode, compileMember/compileCall handle Optional flag
+4. **Nullish Coalescing (??)** - Already had `OP_NULLISH`, verified working
+5. **Spread in Object Literals ({...obj})** - `OP_SPREAD_OBJECT` opcode
+6. **Numeric Separators (1_000_000)** - Lexer accepts underscores, parser strips them
+7. **for-of Array Destructuring** - `var [a,b] of pairs`, VariableDeclarator.Name changed to Expression
+8. **Promise** - Full implementation: constructor, resolve/reject, then/catch/finally, all, chaining
+   - Microtask queue in Interpreter, drained by VM.Run()
+   - InternalData stores __state__/__value__/__reason__/__callbacks__
+   - Prototype chain for method lookup
+9. **async/await** - ASYNC keyword, IsAsync on functions, OP_AWAIT opcode
+   - async functions return Promises (wrapInPromise in OP_RETURN)
+   - await synchronously unwraps Promise values
+
+### Test Count: 166/166 (156 VM + 10 ESM)
+### Latest commit: f812286
+
+### Next Steps:
+- async arrow functions
+- Promise.race, Promise.allSettled
+- try/catch in async functions (await rejection)
+- Baseline JIT execution path fix
+- test262 compliance testing
+- Generational GC
+- goja compatibility API
