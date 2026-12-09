@@ -624,13 +624,9 @@ func (p *Parser) parseVariableDeclarationNoSemi() *ast.VariableDeclaration {
 	} else {
 		name = p.parseIdentifier()
 	}
-	var nameIdent *ast.Identifier
-	if ident, ok := name.(*ast.Identifier); ok {
-		nameIdent = ident
-	}
 	declarator := &ast.VariableDeclarator{
 		BasePos: ast.BasePos{Loc: pos},
-		Name:    nameIdent,
+		Name:    name,
 	}
 	if p.current.Kind == token.ASSIGN {
 		p.advance()

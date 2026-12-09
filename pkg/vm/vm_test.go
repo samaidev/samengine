@@ -1476,3 +1476,31 @@ func TestNumericSeparatorFloat(t *testing.T) {
 	if err != nil { t.Fatalf("error: %v", err) }
 	if r.Number() != 1000.5 { t.Errorf("got %v, want 1000.5", r.Number()) }
 }
+
+func TestForOfArrayDestructuring(t *testing.T) {
+	v := New()
+	r, err := v.Run(`
+		var pairs = [[1, 'a'], [2, 'b'], [3, 'c']];
+		var result = '';
+		for (var [num, letter] of pairs) {
+			result += num + letter;
+		}
+		result
+	`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.String() != "1a2b3c" { t.Errorf("got %q, want %q", r.String(), "1a2b3c") }
+}
+
+func TestForOfObjectDestructuring(t *testing.T) {
+	v := New()
+	r, err := v.Run(`
+		var items = [{x: 1, y: 2}, {x: 3, y: 4}];
+		var sum = 0;
+		for (var {x, y} of items) {
+			sum += x + y;
+		}
+		sum
+	`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.Number() != 10 { t.Errorf("got %v, want 10", r.Number()) }
+}
