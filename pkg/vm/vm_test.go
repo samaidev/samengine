@@ -426,3 +426,37 @@ func contains(s, substr string) bool {
 
 // Ensure value package is referenced
 var _ = value.Undefined
+
+func TestClosure(t *testing.T) {
+    v := New()
+    result, err := v.Run(`
+        function makeCounter() {
+            var count = 0
+            return function() {
+                count = count + 1
+                return count
+            }
+        }
+        var counter = makeCounter()
+        counter()
+        counter()
+        counter()
+    `)
+    if err != nil { t.Fatalf("error: %v", err) }
+    if result.Number() != 3 { t.Errorf("got %v, want 3", result.Number()) }
+}
+
+func TestClosureCapture(t *testing.T) {
+    v := New()
+    result, err := v.Run(`
+        function adder(x) {
+            return function(y) {
+                return x + y
+            }
+        }
+        var add5 = adder(5)
+        add5(3)
+    `)
+    if err != nil { t.Fatalf("error: %v", err) }
+    if result.Number() != 8 { t.Errorf("got %v, want 8", result.Number()) }
+}

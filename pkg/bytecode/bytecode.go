@@ -25,6 +25,8 @@ const (
 	OP_LOAD_GLOBAL  // operand: name index
 	OP_STORE_GLOBAL // operand: name index
 	OP_LOAD_NAME    // operand: name index (scope-chain lookup)
+	OP_LOAD_UPVALUE  // operand: upvalue index
+	OP_STORE_UPVALUE // operand: upvalue index
 
 	// Arithmetic
 	OP_ADD
@@ -133,6 +135,8 @@ var opcodeNames = [...]string{
 	OP_LOAD_GLOBAL:    "LOAD_GLOBAL",
 	OP_STORE_GLOBAL:   "STORE_GLOBAL",
 	OP_LOAD_NAME:      "LOAD_NAME",
+	OP_LOAD_UPVALUE:   "LOAD_UPVALUE",
+	OP_STORE_UPVALUE:  "STORE_UPVALUE",
 	OP_ADD:            "ADD",
 	OP_SUB:            "SUB",
 	OP_MUL:            "MUL",
@@ -205,6 +209,12 @@ func (op Opcode) String() string {
 	return fmt.Sprintf("OP_%d", uint8(op))
 }
 
+// UpvalueInfo describes a captured variable for closure support.
+type UpvalueInfo struct {
+	IsLocal bool // true = from parent frame locals, false = from parent upvalues
+	Index   int  // local slot or upvalue index
+}
+
 // Instruction is a single bytecode instruction with an optional 32-bit operand.
 type Instruction struct {
 	Op      Opcode
@@ -224,6 +234,7 @@ type Function struct {
 	ParamCount   int
 	LocalCount   int
 	SelfSlot     int // slot for function name (for recursion), -1 if none
+	UpvalueInfos []UpvalueInfo // closure capture info
 	StackDepth   int
 	IsGenerator  bool
 	IsAsync      bool

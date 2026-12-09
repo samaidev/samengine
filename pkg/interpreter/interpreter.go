@@ -25,6 +25,7 @@ type Frame struct {
 	pc        int
 	locals    []value.Value
 	thisVal   value.Value
+	upvalues  []value.Value
 }
 
 // New creates a new Interpreter.
@@ -160,6 +161,17 @@ func (i *Interpreter) execute() (value.Value, error) {
 				},
 				Properties: make(map[string]value.Value),
 			}
+			// Initialize upvalues from current frame's locals
+			if len(bf.UpvalueInfos) > 0 {
+				fn.Closure.Upvalues = make([]value.Value, len(bf.UpvalueInfos))
+				for k, uv := range bf.UpvalueInfos {
+					if uv.IsLocal {
+						fn.Closure.Upvalues[k] = frame.locals[uv.Index]
+					} else {
+						fn.Closure.Upvalues[k] = frame.upvalues[uv.Index]
+					}
+				}
+			}
 			i.push(value.FunctionVal(fn))
 		case bytecode.OP_POP:
 			i.pop()
@@ -176,6 +188,10 @@ func (i *Interpreter) execute() (value.Value, error) {
 			i.push(frame.locals[ins.Operand])
 		case bytecode.OP_STORE_LOCAL:
 			frame.locals[ins.Operand] = i.pop()
+		case bytecode.OP_LOAD_UPVALUE:
+			i.push(frame.upvalues[ins.Operand])
+		case bytecode.OP_STORE_UPVALUE:
+			frame.upvalues[ins.Operand] = i.pop()
 		case bytecode.OP_LOAD_GLOBAL:
 			name := frame.fn.Constants[ins.Operand].(string)
 			i.push(i.GetGlobal(name))
@@ -360,6 +376,9 @@ func (i *Interpreter) execute() (value.Value, error) {
 					if bf.SelfSlot >= 0 && bf.SelfSlot < len(newFrame.locals) {
 						newFrame.locals[bf.SelfSlot] = callee
 					}
+					if len(bf.UpvalueInfos) > 0 && fn.Closure != nil && fn.Closure.Upvalues != nil {
+						newFrame.upvalues = fn.Closure.Upvalues
+					}
 					i.pushFrame(newFrame)
 					frame = newFrame
 					code = frame.fn.Instructions
@@ -405,6 +424,9 @@ func (i *Interpreter) execute() (value.Value, error) {
 					}
 					if bf.SelfSlot >= 0 && bf.SelfSlot < len(newFrame.locals) {
 						newFrame.locals[bf.SelfSlot] = callee
+					}
+					if len(bf.UpvalueInfos) > 0 && fn.Closure != nil && fn.Closure.Upvalues != nil {
+						newFrame.upvalues = fn.Closure.Upvalues
 					}
 					i.pushFrame(newFrame)
 						frame = newFrame

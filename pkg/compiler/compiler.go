@@ -22,6 +22,7 @@ type Scope struct {
 	NextSlot  int
 	Parent    *Scope
 	IsFunction bool
+	Upvalues   []bytecode.UpvalueInfo
 }
 
 func newScope(parent *Scope, isFunction bool) *Scope {
@@ -46,8 +47,42 @@ func (s *Scope) resolve(name string) (int, bool) {
 	if slot, ok := s.Names[name]; ok {
 		return slot, true
 	}
-	if s.Parent != nil {
+	// Don't cross function boundary — use resolveUpvalue for that
+	if s.Parent != nil && !s.IsFunction {
 		return s.Parent.resolve(name)
+	}
+	return 0, false
+}
+
+// resolveUpvalue finds a variable in an enclosing function scope.
+// Returns (upvalueIndex, true) if found across a function boundary.
+func (s *Scope) resolveUpvalue(name string) (int, bool) {
+	if s.Parent == nil {
+		return 0, false
+	}
+	// Check if the variable is a local in the immediate parent scope
+	if slot, ok := s.Parent.Names[name]; ok {
+		uv := bytecode.UpvalueInfo{IsLocal: true, Index: slot}
+		for i, existing := range s.Upvalues {
+			if existing == uv {
+				return i, true
+			}
+		}
+		s.Upvalues = append(s.Upvalues, uv)
+		return len(s.Upvalues) - 1, true
+	}
+	// Check parent's upvalues (transitive closure)
+	if s.Parent.IsFunction {
+		if idx, ok := s.Parent.resolveUpvalue(name); ok {
+			uv := bytecode.UpvalueInfo{IsLocal: false, Index: idx}
+			for i, existing := range s.Upvalues {
+				if existing == uv {
+					return i, true
+				}
+			}
+			s.Upvalues = append(s.Upvalues, uv)
+			return len(s.Upvalues) - 1, true
+		}
 	}
 	return 0, false
 }
@@ -192,6 +227,7 @@ func (c *Compiler) compileFunctionDeclaration(n *ast.FunctionDeclaration) {
 	c.emit(bytecode.OP_RETURN_UNDEF, 0, 0)
 	c.fn = prevFn
 	subFn.LocalCount = c.currentScope().NextSlot
+	subFn.UpvalueInfos = c.currentScope().Upvalues
 	c.popScope()
 
 	idx := c.fn.AddConstant(subFn)
@@ -401,10 +437,14 @@ func (c *Compiler) compileLiteral(n *ast.Literal) {
 func (c *Compiler) compileIdentifier(n *ast.Identifier) {
 	if slot, ok := c.currentScope().resolve(n.Name); ok {
 		c.emit(bytecode.OP_LOAD_LOCAL, int32(slot), 0)
-	} else {
-		idx := c.emitString(n.Name)
-		c.emit(bytecode.OP_LOAD_GLOBAL, idx, 0)
+		return
 	}
+	if uvIdx, ok := c.currentScope().resolveUpvalue(n.Name); ok {
+		c.emit(bytecode.OP_LOAD_UPVALUE, int32(uvIdx), 0)
+		return
+	}
+	idx := c.emitString(n.Name)
+	c.emit(bytecode.OP_LOAD_GLOBAL, idx, 0)
 }
 
 func (c *Compiler) compileBinary(n *ast.BinaryExpression) {
@@ -530,6 +570,9 @@ func (c *Compiler) compileAssignment(n *ast.AssignmentExpression) {
 			if slot, ok := c.currentScope().resolve(ident.Name); ok {
 				c.emit(bytecode.OP_DUP, 0, 0)
 				c.emit(bytecode.OP_STORE_LOCAL, int32(slot), 0)
+			} else if uvIdx, ok := c.currentScope().resolveUpvalue(ident.Name); ok {
+				c.emit(bytecode.OP_DUP, 0, 0)
+				c.emit(bytecode.OP_STORE_UPVALUE, int32(uvIdx), 0)
 			} else {
 				idx := c.emitString(ident.Name)
 				c.emit(bytecode.OP_DUP, 0, 0)
@@ -681,6 +724,7 @@ func (c *Compiler) compileFunctionExpression(n *ast.FunctionExpression) {
 	c.emit(bytecode.OP_RETURN_UNDEF, 0, 0)
 	c.fn = prevFn
 	subFn.LocalCount = c.currentScope().NextSlot
+	subFn.UpvalueInfos = c.currentScope().Upvalues
 	c.popScope()
 	idx := c.fn.AddConstant(subFn)
 	c.emit(bytecode.OP_PUSH_FUNC, idx, 0)
@@ -706,6 +750,7 @@ func (c *Compiler) compileArrowFunction(n *ast.ArrowFunctionExpression) {
 	}
 	c.fn = prevFn
 	subFn.LocalCount = c.currentScope().NextSlot
+	subFn.UpvalueInfos = c.currentScope().Upvalues
 	c.popScope()
 	idx := c.fn.AddConstant(subFn)
 	c.emit(bytecode.OP_PUSH_FUNC, idx, 0)
