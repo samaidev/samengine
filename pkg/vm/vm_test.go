@@ -516,3 +516,31 @@ func TestSpreadInCall(t *testing.T) {
     if err != nil { t.Fatalf("error: %v", err) }
     if result.Number() != 6 { t.Errorf("got %v, want 6", result.Number()) }
 }
+
+func TestDestructuringObject(t *testing.T) {
+	v := New()
+	result, err := v.Run(`var {a, b} = {a: 1, b: 2}; a + b`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.Number() != 3 { t.Errorf("got %v, want 3", result.Number()) }
+}
+
+func TestDestructuringArray(t *testing.T) {
+	v := New()
+	result, err := v.Run(`var [x, y] = [10, 20]; x + y`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.Number() != 30 { t.Errorf("got %v, want 30", result.Number()) }
+}
+
+func TestDestructuringObjectRename(t *testing.T) {
+	v := New()
+	result, err := v.Run(`var {a: foo, b: bar} = {a: 1, b: 2}; foo + bar`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.Number() != 3 { t.Errorf("got %v, want 3", result.Number()) }
+}
+
+func TestDestructuringNested(t *testing.T) {
+	v := New()
+	result, err := v.Run(`var {a: [x, y]} = {a: [1, 2]}; x + y`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.Number() != 3 { t.Errorf("got %v, want 3", result.Number()) }
+}

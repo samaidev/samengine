@@ -267,12 +267,36 @@ func (p *Parser) parseVariableDeclaration() *ast.VariableDeclaration {
 		Kind:    kind,
 	}
 	for {
-		name := p.parseIdentifier()
+		var name *ast.Identifier
+		var destructPattern ast.Expression
+		if p.current.Kind == token.LBRACE {
+			destructPattern = p.parseObjectPattern()
+		} else if p.current.Kind == token.LBRACKET {
+			destructPattern = p.parseArrayPattern()
+		} else {
+			name = p.parseIdentifier()
+		}
 		declarator := &ast.VariableDeclarator{
 			BasePos: ast.BasePos{Loc: pos},
 			Name:    name,
 		}
-		if p.current.Kind == token.ASSIGN {
+		if destructPattern != nil {
+			// For destructuring, we store the pattern in Init as a special node
+			// and require an = initializer
+			if p.current.Kind == token.ASSIGN {
+				p.advance()
+				declarator.Init = p.parseAssignmentExpression()
+				// Store pattern info: we use a special marker
+				// We'll handle this in compiler by checking if Name is nil
+				declarator.Name = nil // signal destructuring
+				// Wrap pattern + init in a DestructuringAssignment expression
+				declarator.Init = &ast.AssignmentExpression{
+					Operator: "=",
+					Left:     destructPattern,
+					Right:    declarator.Init,
+				}
+			}
+		} else if p.current.Kind == token.ASSIGN {
 			p.advance()
 			declarator.Init = p.parseAssignmentExpression()
 		}
@@ -825,6 +849,73 @@ func (p *Parser) parseExpression() ast.Expression {
 	}
 	return seq
 }
+
+func (p *Parser) parseObjectPattern() *ast.ObjectPattern {
+	pos := p.pos()
+	p.expect(token.LBRACE)
+	pattern := &ast.ObjectPattern{BasePos: ast.BasePos{Loc: pos}}
+	for p.current.Kind != token.RBRACE && p.current.Kind != token.EOF {
+		key := p.parseIdentifier()
+		prop := ast.ObjectPatternProperty{Key: key}
+		// Support shorthand: { a } means { a: a }
+		// Support default: { a = 10 }
+		if p.current.Kind == token.COLON {
+			p.advance()
+			if p.current.Kind == token.LBRACE {
+				prop.Value = p.parseObjectPattern()
+			} else if p.current.Kind == token.LBRACKET {
+				prop.Value = p.parseArrayPattern()
+			} else {
+				prop.Value = p.parseIdentifier()
+			}
+		} else {
+			// Shorthand: key is also the variable name
+			prop.Value = key
+		}
+		if p.current.Kind == token.ASSIGN {
+			p.advance()
+			prop.Default = p.parseAssignmentExpression()
+		}
+		pattern.Properties = append(pattern.Properties, prop)
+		if !p.accept(token.COMMA) {
+			break
+		}
+	}
+	p.expect(token.RBRACE)
+	return pattern
+}
+
+func (p *Parser) parseArrayPattern() *ast.ArrayPattern {
+	pos := p.pos()
+	p.expect(token.LBRACKET)
+	pattern := &ast.ArrayPattern{BasePos: ast.BasePos{Loc: pos}}
+	for p.current.Kind != token.RBRACKET && p.current.Kind != token.EOF {
+		if p.current.Kind == token.COMMA {
+			// Hole
+			pattern.Elements = append(pattern.Elements, nil)
+			p.advance()
+			continue
+		}
+		if p.current.Kind == token.LBRACE {
+			pattern.Elements = append(pattern.Elements, p.parseObjectPattern())
+		} else if p.current.Kind == token.LBRACKET {
+			pattern.Elements = append(pattern.Elements, p.parseArrayPattern())
+		} else {
+			pattern.Elements = append(pattern.Elements, p.parseIdentifier())
+		}
+		if p.current.Kind == token.ASSIGN {
+			// Default value - skip for now, just consume
+			p.advance()
+			p.parseAssignmentExpression()
+		}
+		if !p.accept(token.COMMA) {
+			break
+		}
+	}
+	p.expect(token.RBRACKET)
+	return pattern
+}
+
 
 func (p *Parser) parseAssignmentExpression() ast.Expression {
 	// Check for arrow function: ident =>

@@ -236,6 +236,32 @@ type VariableDeclarator struct {
 
 func (d *VariableDeclarator) nodeType() string { return "VariableDeclarator" }
 
+// --- Destructuring Patterns ---
+
+type ObjectPattern struct {
+	BasePos
+	Properties []ObjectPatternProperty
+}
+
+type ObjectPatternProperty struct {
+	Key   *Identifier   // property name to extract
+	Value Expression    // *Identifier to assign to, or nested pattern
+	Default Expression // default value (nil if none)
+}
+
+func (p *ObjectPattern) nodeType() string    { return "ObjectPattern" }
+func (p *ObjectPattern) expressionNode()     {}
+func (p *ObjectPattern) assignmentTarget()   {}
+
+type ArrayPattern struct {
+	BasePos
+	Elements []Expression // *Identifier or nested pattern, nil for hole
+}
+
+func (p *ArrayPattern) nodeType() string    { return "ArrayPattern" }
+func (p *ArrayPattern) expressionNode()     {}
+func (p *ArrayPattern) assignmentTarget()   {}
+
 // --- Functions ---
 
 type FunctionDeclaration struct {

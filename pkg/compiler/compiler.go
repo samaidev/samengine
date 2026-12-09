@@ -209,6 +209,14 @@ func (c *Compiler) compileStatement(node ast.Statement) {
 
 func (c *Compiler) compileVariableDeclaration(n *ast.VariableDeclaration) {
 	for _, d := range n.Declarations {
+		if d.Name == nil && d.Init != nil {
+			// Destructuring: Init is an AssignmentExpression with pattern as Left
+			if assign, ok := d.Init.(*ast.AssignmentExpression); ok {
+				c.compileExpression(assign.Right)
+				c.compileDestructuring(assign.Left)
+			}
+			continue
+		}
 		slot := c.currentScope().declare(d.Name.Name)
 		if d.Init != nil {
 			c.compileExpression(d.Init)
@@ -398,6 +406,59 @@ func (c *Compiler) compileForIn(n *ast.ForInStatement) {
 	c.emit(bytecode.OP_JUMP, int32(loopStart), 0)
 	// Patch exit
 	c.fn.Patch(exitJump, int32(c.fn.CurrentPC()))
+}
+
+func (c *Compiler) compileDestructuring(pattern ast.Expression) {
+	// Stack has the value to destructure on top
+	switch p := pattern.(type) {
+	case *ast.ObjectPattern:
+		for _, prop := range p.Properties {
+			c.emit(bytecode.OP_DUP, 0, 0)
+			nameIdx := c.emitString(prop.Key.Name)
+			c.emit(bytecode.OP_GET_PROPERTY, nameIdx, 0)
+			// Now stack has the extracted value
+			// Check if value is a nested pattern
+			switch val := prop.Value.(type) {
+			case *ast.Identifier:
+				slot, ok2 := c.currentScope().resolve(val.Name)
+				if !ok2 {
+					slot = c.currentScope().declare(val.Name)
+				}
+				c.emit(bytecode.OP_STORE_LOCAL, int32(slot), 0)
+			case *ast.ObjectPattern:
+				c.compileDestructuring(val)
+			case *ast.ArrayPattern:
+				c.compileDestructuring(val)
+			default:
+				c.emit(bytecode.OP_POP, 0, 0)
+			}
+		}
+		c.emit(bytecode.OP_POP, 0, 0)
+	case *ast.ArrayPattern:
+		for i, elem := range p.Elements {
+			if elem == nil {
+				continue
+			}
+			c.emit(bytecode.OP_DUP, 0, 0)
+			c.emit(bytecode.OP_PUSH_FLOAT, c.emitFloat(float64(i)), 0)
+			c.emit(bytecode.OP_GET_ELEMENT, 0, 0)
+			switch val := elem.(type) {
+			case *ast.Identifier:
+				slot, ok2 := c.currentScope().resolve(val.Name)
+				if !ok2 {
+					slot = c.currentScope().declare(val.Name)
+				}
+				c.emit(bytecode.OP_STORE_LOCAL, int32(slot), 0)
+			case *ast.ObjectPattern:
+				c.compileDestructuring(val)
+			case *ast.ArrayPattern:
+				c.compileDestructuring(val)
+			default:
+				c.emit(bytecode.OP_POP, 0, 0)
+			}
+		}
+		c.emit(bytecode.OP_POP, 0, 0)
+	}
 }
 
 func (c *Compiler) compileSwitch(n *ast.SwitchStatement) {
