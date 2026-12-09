@@ -415,16 +415,18 @@ func (i *Interpreter) execute() (value.Value, error) {
 				continue
 			}
 			callee := i.pop()
-			args := make([]value.Value, argCount)
-			for j := argCount - 1; j >= 0; j-- {
-				args[j] = i.pop()
-			}
+			// Args are on stack at [sp-argCount, sp)
+			argsStart := i.sp - argCount
 			if !callee.IsFunction() {
+				i.sp = argsStart
 				i.push(value.Undefined())
 				continue
 			}
 			fn := callee.Function()
 			if fn.IsNative {
+				args := make([]value.Value, argCount)
+				copy(args, i.stack[argsStart:argsStart+argCount])
+				i.sp = argsStart
 				i.push(fn.Native(value.Undefined(), args))
 				continue
 			}
@@ -436,14 +438,18 @@ func (i *Interpreter) execute() (value.Value, error) {
 						locals:  make([]value.Value, bf.LocalCount),
 						thisVal: value.Undefined(),
 					}
-					for j := 0; j < bf.ParamCount && j < len(args); j++ {
-						newFrame.locals[j] = args[j]
+					for j := 0; j < bf.ParamCount && j < argCount; j++ {
+						newFrame.locals[j] = i.stack[argsStart+j]
 					}
+					i.sp = argsStart
 					if bf.SelfSlot >= 0 && bf.SelfSlot < len(newFrame.locals) {
 						newFrame.locals[bf.SelfSlot] = callee
 					}
-					if len(bf.UpvalueInfos) > 0 && fn.Closure != nil && fn.Closure.Upvalues != nil {
+					if len(bf.UpvalueInfos) > 0 && fn.Closure.Upvalues != nil {
 						newFrame.upvalues = fn.Closure.Upvalues
+					}
+					if bf.IsArrow {
+						newFrame.thisVal = frame.thisVal
 					}
 					i.pushFrame(newFrame)
 					frame = newFrame
@@ -451,6 +457,7 @@ func (i *Interpreter) execute() (value.Value, error) {
 					continue
 				}
 			}
+			i.sp = argsStart
 			i.push(value.Undefined())
 		case bytecode.OP_NEW:
 			argCount := int(ins.Operand)
