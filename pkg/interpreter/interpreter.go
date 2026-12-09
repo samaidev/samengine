@@ -506,6 +506,20 @@ func (i *Interpreter) currentFrame() *Frame {
 	return i.frames[i.frameIdx]
 }
 
+// throwValue throws a value, unwinding to the nearest catch handler.
+func (i *Interpreter) throwValue(v value.Value) {
+	if len(i.handlers) > 0 {
+		h := i.handlers[len(i.handlers)-1]
+		i.handlers = i.handlers[:len(i.handlers)-1]
+		for i.frameIdx > h.frameIdx {
+			i.popFrame()
+		}
+		frame := i.currentFrame()
+		frame.pc = h.pc
+		i.push(v)
+	}
+}
+
 // --- Stack operations ---
 
 func (i *Interpreter) push(v value.Value) {
@@ -1780,15 +1794,22 @@ func (i *Interpreter) execute() (value.Value, error) {
 						i.push(value.Undefined())
 					}
 				} else if state == "rejected" {
+					// In real JS, await on a rejected promise throws
+					var reason value.Value
 					if v, ok := val.Object().InternalData["__reason__"]; ok {
 						if vv, ok := v.(value.Value); ok {
-							i.push(vv)
-						} else {
-							i.push(value.Undefined())
+							reason = vv
 						}
-					} else {
-						i.push(value.Undefined())
 					}
+					if reason.Type() == value.TypeUndefined || reason.Type() == value.TypeNull {
+						reason = value.Undefined()
+					}
+					// Create an error object and throw it
+					errObj := value.NewObject()
+					errObj.Class = "Error"
+					errObj.Properties["message"] = reason
+					i.push(value.ObjectVal(errObj))
+					continue
 				} else {
 					// Pending: return undefined (shouldn't happen in sync mode)
 					i.push(value.Undefined())

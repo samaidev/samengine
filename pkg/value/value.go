@@ -107,6 +107,7 @@ func True() Value      { return Value{tag: TypeBoolean, bool: true} }
 func False() Value     { return Value{tag: TypeBoolean, bool: false} }
 func Number(n float64) Value { return Value{tag: TypeNumber, num: n} }
 func String(s string) Value  { return Value{tag: TypeString, str: s} }
+func NaN() Value { return Value{tag: TypeNumber, num: math.NaN()} }
 func Bool(b bool) Value      { return Value{tag: TypeBoolean, bool: b} }
 func ObjectVal(o *Object) Value { return Value{tag: TypeObject, obj: o} }
 func FunctionVal(f *Function) Value { return Value{tag: TypeFunction, fn: f} }

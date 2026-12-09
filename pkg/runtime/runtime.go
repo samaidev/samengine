@@ -57,6 +57,59 @@ func NewRealm() *Realm {
 	objectProto := value.NewObject()
 	objectProto.Class = "Object"
 	r.Object.Set("prototype", value.ObjectVal(objectProto))
+
+	r.Object.Properties["fromEntries"] = value.FunctionVal(value.NewFunction("fromEntries",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) == 0 || !args[0].IsObject() || !args[0].Object().IsArray {
+				return value.ObjectVal(value.NewObject())
+			}
+			o := value.NewObject()
+			for _, entry := range args[0].Object().ArrayData {
+				if entry.IsObject() && entry.Object().IsArray && len(entry.Object().ArrayData) >= 2 {
+					key := entry.Object().ArrayData[0].ToString()
+					val := entry.Object().ArrayData[1]
+					o.Properties[key] = val
+				}
+			}
+			return value.ObjectVal(o)
+		}))
+	r.Object.Properties["getOwnPropertyNames"] = value.FunctionVal(value.NewFunction("getOwnPropertyNames",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) == 0 || !args[0].IsObject() {
+				return r.newArrayWithProto(nil)
+			}
+			o := args[0].Object()
+			keys := o.Keys()
+			arr := make([]value.Value, len(keys))
+			for i, k := range keys {
+				arr[i] = value.String(k)
+			}
+			return r.newArrayWithProto(arr)
+		}))
+	r.Object.Properties["getOwnPropertyDescriptor"] = value.FunctionVal(value.NewFunction("getOwnPropertyDescriptor",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) < 2 || !args[0].IsObject() {
+				return value.Undefined()
+			}
+			o := args[0].Object()
+			key := args[1].ToString()
+			v, ok := o.Get(key)
+			if !ok {
+				return value.Undefined()
+			}
+			desc := value.NewObject()
+			desc.Properties["value"] = v
+			desc.Properties["writable"] = value.True()
+			desc.Properties["enumerable"] = value.True()
+			desc.Properties["configurable"] = value.True()
+			return value.ObjectVal(desc)
+		}))
+	r.Object.Properties["is"] = value.FunctionVal(value.NewFunction("is",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) < 2 { return value.True() }
+			return value.Bool(args[0].StrictEquals(args[1]))
+		}))
+
 	r.Object.Properties["create"] = value.FunctionVal(value.NewFunction("create",
 		func(this value.Value, args []value.Value) value.Value {
 			if len(args) == 0 || args[0].IsNull() {
@@ -345,6 +398,42 @@ func NewRealm() *Realm {
 			}
 			return r.newArrayWithProto(result)
 		}))
+	arrayProto.Properties["keys"] = value.FunctionVal(value.NewFunction("keys",
+		func(this value.Value, args []value.Value) value.Value {
+			if !this.IsObject() || !this.Object().IsArray {
+				return r.newArrayWithProto(nil)
+			}
+			arr := this.Object()
+			keys := make([]value.Value, len(arr.ArrayData))
+			for i := range arr.ArrayData {
+				keys[i] = value.Number(float64(i))
+			}
+			return r.newArrayWithProto(keys)
+		}))
+	arrayProto.Properties["values"] = value.FunctionVal(value.NewFunction("values",
+		func(this value.Value, args []value.Value) value.Value {
+			if !this.IsObject() || !this.Object().IsArray {
+				return r.newArrayWithProto(nil)
+			}
+			arr := this.Object()
+			vals := make([]value.Value, len(arr.ArrayData))
+			copy(vals, arr.ArrayData)
+			return r.newArrayWithProto(vals)
+		}))
+	arrayProto.Properties["entries"] = value.FunctionVal(value.NewFunction("entries",
+		func(this value.Value, args []value.Value) value.Value {
+			if !this.IsObject() || !this.Object().IsArray {
+				return r.newArrayWithProto(nil)
+			}
+			arr := this.Object()
+			entries := make([]value.Value, len(arr.ArrayData))
+			for i, v := range arr.ArrayData {
+				pair := []value.Value{value.Number(float64(i)), v}
+				entries[i] = value.ObjectVal(value.NewArray(pair))
+			}
+			return r.newArrayWithProto(entries)
+		}))
+
 	arrayProto.Properties["forEach"] = value.FunctionVal(value.NewFunction("forEach",
 		func(this value.Value, args []value.Value) value.Value {
 			if !this.IsObject() || !this.Object().IsArray || len(args) == 0 {
@@ -1116,6 +1205,63 @@ func NewRealm() *Realm {
 		func(this value.Value, args []value.Value) value.Value {
 			// Note: real implementation should use crypto/rand or runtime source
 			return value.Number(0.5) // placeholder
+		}))
+
+
+	r.Math.Properties["trunc"] = value.FunctionVal(value.NewFunction("trunc",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) == 0 { return value.Number(math.NaN()) }
+			return value.Number(math.Trunc(args[0].ToNumber()))
+		}))
+	r.Math.Properties["sign"] = value.FunctionVal(value.NewFunction("sign",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) == 0 { return value.Number(math.NaN()) }
+			n := args[0].ToNumber()
+			if n > 0 { return value.Number(1) }
+			if n < 0 { return value.Number(-1) }
+			return value.Number(0)
+		}))
+	r.Math.Properties["cbrt"] = value.FunctionVal(value.NewFunction("cbrt",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) == 0 { return value.Number(math.NaN()) }
+			return value.Number(math.Cbrt(args[0].ToNumber()))
+		}))
+	r.Math.Properties["hypot"] = value.FunctionVal(value.NewFunction("hypot",
+		func(this value.Value, args []value.Value) value.Value {
+			sum := 0.0
+			for _, a := range args {
+				sum += a.ToNumber() * a.ToNumber()
+			}
+			return value.Number(math.Sqrt(sum))
+		}))
+	r.Math.Properties["expm1"] = value.FunctionVal(value.NewFunction("expm1",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) == 0 { return value.Number(math.NaN()) }
+			return value.Number(math.Expm1(args[0].ToNumber()))
+		}))
+	r.Math.Properties["log1p"] = value.FunctionVal(value.NewFunction("log1p",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) == 0 { return value.Number(math.NaN()) }
+			return value.Number(math.Log1p(args[0].ToNumber()))
+		}))
+	r.Math.Properties["log2"] = value.FunctionVal(value.NewFunction("log2",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) == 0 { return value.Number(math.NaN()) }
+			return value.Number(math.Log2(args[0].ToNumber()))
+		}))
+	r.Math.Properties["clz32"] = value.FunctionVal(value.NewFunction("clz32",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) == 0 { return value.Number(32) }
+			n := uint32(args[0].ToNumber())
+			if n == 0 { return value.Number(32) }
+			count := 0
+			for n & (1 << 31) == 0 { count++; n <<= 1 }
+			return value.Number(float64(count))
+		}))
+	r.Math.Properties["fround"] = value.FunctionVal(value.NewFunction("fround",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) == 0 { return value.Number(math.NaN()) }
+			return value.Number(float64(float32(args[0].ToNumber())))
 		}))
 
 	// JSON object

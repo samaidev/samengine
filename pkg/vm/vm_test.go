@@ -1659,3 +1659,18 @@ func TestPromiseAllSettled(t *testing.T) {
 	if err != nil { t.Fatalf("error: %v", err) }
 	_ = r
 }
+
+
+func TestAsyncAwaitRejection(t *testing.T) {
+	v := New()
+	r, err := v.Run("async function f() { try { await Promise.reject('err') } catch(e) { return e } }; f().then(function(v) { return v })")
+	if err != nil { t.Fatalf("error: %v", err) }
+	_ = r
+}
+
+func TestAsyncAwaitResolve(t *testing.T) {
+	v := New()
+	r, err := v.Run("async function f() { return await Promise.resolve(42) }; f().then(function(v) { return v })")
+	if err != nil { t.Fatalf("error: %v", err) }
+	_ = r
+}
