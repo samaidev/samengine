@@ -75,8 +75,8 @@ func (i *Interpreter) drainMicrotasks() {
 					if bf.SelfSlot >= 0 && bf.SelfSlot < len(newFrame.locals) {
 						newFrame.locals[bf.SelfSlot] = mt.callback
 					}
-					if len(bf.UpvalueInfos) > 0 && fn.Closure.Upvalues != nil {
-						newFrame.upvalues = fn.Closure.Upvalues
+					if len(bf.UpvalueInfos) > 0 && fn.Closure != nil {
+						newFrame.upvBoxes = fn.Closure.UpvBoxes; newFrame.upvalues = fn.Closure.Upvalues
 					}
 					i.pushFrame(newFrame)
 					i.execute()
@@ -111,13 +111,14 @@ func wrapInPromise(v value.Value, i *Interpreter) value.Value {
 
 // Frame represents a call frame.
 type Frame struct {
-	fn        *bytecode.Function
-	pc        int
-	locals    []value.Value
-	thisVal   value.Value
-	upvalues  []value.Value
-	argCount  int
-	
+	fn         *bytecode.Function
+	pc         int
+	locals     []value.Value
+	thisVal    value.Value
+	upvalues   []value.Value
+	upvBoxes   []*value.UpvalueBox
+	localBoxes map[int]*value.UpvalueBox
+	argCount   int
 }
 
 // handlerEntry tracks a try/catch handler.
@@ -320,8 +321,8 @@ func (i *Interpreter) CallValue(fn value.Value, this value.Value, args ...value.
 			if bf.SelfSlot >= 0 && bf.SelfSlot < len(newFrame.locals) {
 				newFrame.locals[bf.SelfSlot] = fn
 			}
-			if len(bf.UpvalueInfos) > 0 && f.Closure.Upvalues != nil {
-				newFrame.upvalues = f.Closure.Upvalues
+			if len(bf.UpvalueInfos) > 0 && f.Closure != nil {
+				newFrame.upvBoxes = f.Closure.UpvBoxes; newFrame.upvalues = f.Closure.Upvalues
 			}
 			if bf.IsArrow {
 				newFrame.thisVal = i.frames[i.frameIdx].thisVal
@@ -577,14 +578,25 @@ func (i *Interpreter) execute() (value.Value, error) {
 				proto.Properties["constructor"] = value.FunctionVal(fn)
 				fn.Properties["prototype"] = value.ObjectVal(proto)
 			}
-			// Initialize upvalues from current frame's locals
+			// Initialize upvalues from current frame's locals (using mutable boxes)
 			if len(bf.UpvalueInfos) > 0 {
-				fn.Closure.Upvalues = make([]value.Value, len(bf.UpvalueInfos))
+				fn.Closure.UpvBoxes = make([]*value.UpvalueBox, len(bf.UpvalueInfos))
 				for k, uv := range bf.UpvalueInfos {
 					if uv.IsLocal {
-						fn.Closure.Upvalues[k] = frame.locals[uv.Index]
+						if frame.localBoxes == nil {
+							frame.localBoxes = make(map[int]*value.UpvalueBox)
+						}
+						if existing, ok := frame.localBoxes[uv.Index]; ok {
+							fn.Closure.UpvBoxes[k] = existing
+						} else {
+							box := &value.UpvalueBox{Value: frame.locals[uv.Index]}
+							frame.localBoxes[uv.Index] = box
+							fn.Closure.UpvBoxes[k] = box
+						}
 					} else {
-						fn.Closure.Upvalues[k] = frame.upvalues[uv.Index]
+						if frame.upvBoxes != nil && uv.Index < len(frame.upvBoxes) {
+							fn.Closure.UpvBoxes[k] = frame.upvBoxes[uv.Index]
+						}
 					}
 				}
 			}
@@ -601,13 +613,45 @@ func (i *Interpreter) execute() (value.Value, error) {
 
 		// --- Variables ---
 		case bytecode.OP_LOAD_LOCAL:
-			i.push(frame.locals[ins.Operand])
+			idx := int(ins.Operand)
+			if frame.localBoxes != nil {
+				if box, ok := frame.localBoxes[idx]; ok {
+					i.push(box.Value)
+					continue
+				}
+			}
+			if idx < len(frame.locals) {
+				i.push(frame.locals[idx])
+			} else {
+				i.push(value.Undefined())
+			}
 		case bytecode.OP_STORE_LOCAL:
-			frame.locals[ins.Operand] = i.pop()
+			v := i.pop()
+			idx := int(ins.Operand)
+			if frame.localBoxes != nil {
+				if box, ok := frame.localBoxes[idx]; ok {
+					box.Value = v
+					continue
+				}
+			}
+			if idx < len(frame.locals) {
+				frame.locals[idx] = v
+			}
 		case bytecode.OP_LOAD_UPVALUE:
-			i.push(frame.upvalues[ins.Operand])
+			if frame.upvBoxes != nil && int(ins.Operand) < len(frame.upvBoxes) && frame.upvBoxes[ins.Operand] != nil {
+				i.push(frame.upvBoxes[ins.Operand].Value)
+			} else if frame.upvalues != nil && int(ins.Operand) < len(frame.upvalues) {
+				i.push(frame.upvalues[ins.Operand])
+			} else {
+				i.push(value.Undefined())
+			}
 		case bytecode.OP_STORE_UPVALUE:
-			frame.upvalues[ins.Operand] = i.pop()
+			v := i.pop()
+			if frame.upvBoxes != nil && int(ins.Operand) < len(frame.upvBoxes) && frame.upvBoxes[ins.Operand] != nil {
+				frame.upvBoxes[ins.Operand].Value = v
+			} else if frame.upvalues != nil && int(ins.Operand) < len(frame.upvalues) {
+				frame.upvalues[ins.Operand] = v
+			}
 		case bytecode.OP_LOAD_GLOBAL:
 			name := frame.fn.Constants[ins.Operand].(string)
 			i.push(i.GetGlobal(name))
@@ -798,7 +842,7 @@ func (i *Interpreter) execute() (value.Value, error) {
 							newFrame.locals[bf.SelfSlot] = callee
 						}
 						if len(bf.UpvalueInfos) > 0 && fn.Closure != nil && fn.Closure.Upvalues != nil {
-							newFrame.upvalues = fn.Closure.Upvalues
+							newFrame.upvBoxes = fn.Closure.UpvBoxes; newFrame.upvalues = fn.Closure.Upvalues
 						}
 						if bf.IsArrow {
 							newFrame.thisVal = frame.thisVal
@@ -876,8 +920,8 @@ func (i *Interpreter) execute() (value.Value, error) {
 					if bf.SelfSlot >= 0 && bf.SelfSlot < len(newFrame.locals) {
 						newFrame.locals[bf.SelfSlot] = callee
 					}
-					if len(bf.UpvalueInfos) > 0 && fn.Closure.Upvalues != nil {
-						newFrame.upvalues = fn.Closure.Upvalues
+					if len(bf.UpvalueInfos) > 0 && fn.Closure != nil {
+						newFrame.upvBoxes = fn.Closure.UpvBoxes; newFrame.upvalues = fn.Closure.Upvalues
 					}
 					if bf.IsArrow {
 						newFrame.thisVal = frame.thisVal
@@ -948,8 +992,8 @@ func (i *Interpreter) execute() (value.Value, error) {
 					if bf.SelfSlot >= 0 && bf.SelfSlot < len(newFrame.locals) {
 						newFrame.locals[bf.SelfSlot] = method
 					}
-					if len(bf.UpvalueInfos) > 0 && fn.Closure.Upvalues != nil {
-						newFrame.upvalues = fn.Closure.Upvalues
+					if len(bf.UpvalueInfos) > 0 && fn.Closure != nil {
+						newFrame.upvBoxes = fn.Closure.UpvBoxes; newFrame.upvalues = fn.Closure.Upvalues
 					}
 					if bf.IsArrow {
 						newFrame.thisVal = frame.thisVal
@@ -1836,7 +1880,7 @@ func (i *Interpreter) getStringProperty(str value.Value, name string) value.Valu
 	switch name {
 	case "length":
 		return value.Number(float64(len(strVal)))
-	case "charAt", "charCodeAt", "substring", "substr", "slice", "at", "indexOf", "toUpperCase", "toLowerCase", "includes", "split", "trim", "repeat", "replace", "replaceAll", "startsWith", "endsWith", "padStart", "padEnd":
+	case "charAt", "charCodeAt", "substring", "substr", "slice", "at", "indexOf", "toUpperCase", "toLowerCase", "includes", "split", "trim", "repeat", "replace", "replaceAll", "startsWith", "endsWith", "padStart", "padEnd", "concat", "toString", "valueOf", "localeCompare":
 		return value.FunctionVal(&value.Function{
 			Name:     name,
 			IsNative: true,
@@ -1938,7 +1982,23 @@ func (i *Interpreter) getStringProperty(str value.Value, name string) value.Valu
 					needed := targetLen - len(s)
 					padding := strings.Repeat(padStr, needed/len(padStr)+1)[:needed]
 					return value.String(padding + s)
-				case "padEnd":
+				case "concat":
+				result := s
+				for _, arg := range args {
+					result += arg.ToString()
+				}
+				return value.String(result)
+			case "toString":
+				return value.String(s)
+			case "valueOf":
+				return value.String(s)
+			case "localeCompare":
+				s2 := ""
+				if len(args) > 0 { s2 = args[0].ToString() }
+				if s < s2 { return value.Number(-1) }
+				if s > s2 { return value.Number(1) }
+				return value.Number(0)
+			case "padEnd":
 					if len(args) == 0 { return value.String(s) }
 					targetLen := int(args[0].ToNumber())
 					padStr := " "

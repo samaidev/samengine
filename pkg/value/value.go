@@ -705,9 +705,15 @@ type Function struct {
 }
 
 // Closure holds the captured environment for a compiled function.
+// UpvalueBox is a mutable container for closure-captured variables.
+type UpvalueBox struct {
+	Value Value
+}
+
 type Closure struct {
 	Bytecode    interface{} // *bytecode.Function, typed as interface{} to avoid circular dep
 	Upvalues    []Value
+	UpvBoxes    []*UpvalueBox
 	Environment map[string]Value
 }
 

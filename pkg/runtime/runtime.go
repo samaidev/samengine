@@ -225,6 +225,12 @@ func NewRealm() *Realm {
 	arrayProto.IsArray = true
 	r.ArrayProto = arrayProto
 	r.Array.Set("prototype", value.ObjectVal(arrayProto))
+	r.Array.Properties["of"] = value.FunctionVal(value.NewFunction("of",
+		func(this value.Value, args []value.Value) value.Value {
+			arr := value.NewArray(args)
+			return value.ObjectVal(arr)
+		}))
+
 	r.Array.Properties["isArray"] = value.FunctionVal(value.NewFunction("isArray",
 		func(this value.Value, args []value.Value) value.Value {
 			if len(args) == 0 || !args[0].IsObject() {
@@ -250,6 +256,12 @@ func NewRealm() *Realm {
 			}
 			return r.newArrayWithProto(nil)
 		}))
+	r.Array.Properties["of"] = value.FunctionVal(value.NewFunction("of",
+		func(this value.Value, args []value.Value) value.Value {
+			arr := value.NewArray(args)
+			return value.ObjectVal(arr)
+		}))
+
 	r.Array.Properties["isArray"] = value.FunctionVal(value.NewFunction("isArray",
 		func(this value.Value, args []value.Value) value.Value {
 			if len(args) > 0 && args[0].IsObject() && args[0].Object().IsArray {
@@ -861,6 +873,45 @@ func NewRealm() *Realm {
 			needed := targetLen - len(s)
 			padding := strings.Repeat(padStr, needed/len(padStr)+1)[:needed]
 			return value.String(s + padding)
+		}))
+
+
+	// String.concat
+	stringProto.Properties["concat"] = value.FunctionVal(value.NewFunction("concat",
+		func(this value.Value, args []value.Value) value.Value {
+			s := this.ToString()
+			for _, arg := range args {
+				s += arg.ToString()
+			}
+			return value.String(s)
+		}))
+
+	// String.toString
+	stringProto.Properties["toString"] = value.FunctionVal(value.NewFunction("toString",
+		func(this value.Value, args []value.Value) value.Value {
+			return value.String(this.ToString())
+		}))
+
+	// String.valueOf
+	stringProto.Properties["valueOf"] = value.FunctionVal(value.NewFunction("valueOf",
+		func(this value.Value, args []value.Value) value.Value {
+			return value.String(this.ToString())
+		}))
+
+	// String.localeCompare
+	stringProto.Properties["localeCompare"] = value.FunctionVal(value.NewFunction("localeCompare",
+		func(this value.Value, args []value.Value) value.Value {
+			s1 := this.ToString()
+			s2 := ""
+			if len(args) > 0 {
+				s2 = args[0].ToString()
+			}
+			if s1 < s2 {
+				return value.Number(-1)
+			} else if s1 > s2 {
+				return value.Number(1)
+			}
+			return value.Number(0)
 		}))
 
 	// Number constructor

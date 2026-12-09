@@ -1031,6 +1031,13 @@ func (c *Compiler) compileAssignment(n *ast.AssignmentExpression) {
 		if slot, ok := c.currentScope().resolve(ident.Name); ok {
 			c.emit(bytecode.OP_DUP, 0, 0)
 			c.emit(bytecode.OP_STORE_LOCAL, int32(slot), 0)
+		} else if uvIdx, ok := c.currentScope().resolveUpvalue(ident.Name); ok {
+			c.emit(bytecode.OP_DUP, 0, 0)
+			c.emit(bytecode.OP_STORE_UPVALUE, int32(uvIdx), 0)
+		} else {
+			idx := c.emitString(ident.Name)
+			c.emit(bytecode.OP_DUP, 0, 0)
+			c.emit(bytecode.OP_STORE_GLOBAL, idx, 0)
 		}
 	}
 }
