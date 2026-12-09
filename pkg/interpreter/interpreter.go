@@ -19,6 +19,7 @@ type Interpreter struct {
 	maxStack  int
 	handlers  []handlerEntry
 	icCache   []value.InlineCacheEntry
+	framePool []*Frame
 }
 
 // Frame represents a call frame.
@@ -36,6 +37,8 @@ type handlerEntry struct {
 	frameIdx int
 	pc       int
 }
+
+var zeroArgs = []value.Value{}
 
 // icSlot returns the IC cache entry for an instruction, creating one if needed.
 func (i *Interpreter) icSlot(idx int32) *value.InlineCacheEntry {
@@ -55,7 +58,8 @@ func New() *Interpreter {
 		frameIdx: -1,
 		maxStack: 256,
 		handlers: make([]handlerEntry, 0, 16),
-		icCache:  make([]value.InlineCacheEntry, 0, 64),
+		icCache:   make([]value.InlineCacheEntry, 0, 64),
+		framePool: make([]*Frame, 0, 64),
 	}
 }
 
@@ -101,14 +105,46 @@ func (i *Interpreter) CallFunction(fn *bytecode.Function, thisVal value.Value, a
 
 func (i *Interpreter) pushFrame(f *Frame) {
 	i.frameIdx++
+	if i.frameIdx >= len(i.frames) {
+		newFrames := make([]*Frame, len(i.frames)*2)
+		copy(newFrames, i.frames)
+		i.frames = newFrames
+	}
 	i.frames[i.frameIdx] = f
 }
 
-func (i *Interpreter) popFrame() *Frame {
+func (i *Interpreter) popFrame() {
 	f := i.frames[i.frameIdx]
 	i.frames[i.frameIdx] = nil
 	i.frameIdx--
-	return f
+	if f != nil {
+		// Clear locals to avoid keeping references alive
+		for j := range f.locals {
+			f.locals[j] = value.Undefined()
+		}
+		i.framePool = append(i.framePool, f)
+	}
+}
+
+func (i *Interpreter) acquireFrame(fn *bytecode.Function) *Frame {
+	if len(i.framePool) > 0 {
+		f := i.framePool[len(i.framePool)-1]
+		i.framePool = i.framePool[:len(i.framePool)-1]
+		f.fn = fn
+		f.pc = 0
+		if cap(f.locals) < fn.LocalCount {
+			f.locals = make([]value.Value, fn.LocalCount)
+		} else {
+			f.locals = f.locals[:fn.LocalCount]
+		}
+		f.upvalues = nil
+		f.argCount = 0
+		return f
+	}
+	return &Frame{
+		fn:     fn,
+		locals: make([]value.Value, fn.LocalCount),
+	}
 }
 
 func (i *Interpreter) currentFrame() *Frame {
@@ -425,8 +461,13 @@ func (i *Interpreter) execute() (value.Value, error) {
 			}
 			fn := callee.Function()
 			if fn.IsNative {
-				args := make([]value.Value, argCount)
-				copy(args, i.stack[argsStart:argsStart+argCount])
+				var args []value.Value
+				if argCount == 0 {
+					args = zeroArgs
+				} else {
+					args = make([]value.Value, argCount)
+					copy(args, i.stack[argsStart:argsStart+argCount])
+				}
 				i.sp = argsStart
 				i.push(fn.Native(value.Undefined(), args))
 				continue
@@ -491,21 +532,23 @@ func (i *Interpreter) execute() (value.Value, error) {
 			}
 			fn := method.Function()
 			if fn.IsNative {
-				args := make([]value.Value, argCount)
-				copy(args, i.stack[argsStart:argsStart+argCount])
-				i.sp = thisIdx // pop everything including this
+				var args []value.Value
+				if argCount == 0 {
+					args = zeroArgs
+				} else {
+					args = make([]value.Value, argCount)
+					copy(args, i.stack[argsStart:argsStart+argCount])
+				}
+				i.sp = thisIdx
 				i.push(fn.Native(thisVal, args))
 				continue
 			}
 			if fn.Closure != nil {
 				if bf, ok := fn.Closure.Bytecode.(*bytecode.Function); ok {
-					newFrame := &Frame{
-						fn:       bf,
-						pc:       0,
-						locals:   make([]value.Value, bf.LocalCount),
-						thisVal:  thisVal,
-						argCount: argCount,
-					}
+					newFrame := i.acquireFrame(bf)
+					newFrame.pc = 0
+					newFrame.thisVal = thisVal
+					newFrame.argCount = argCount
 					for j := 0; j < bf.ParamCount && j < argCount; j++ {
 						newFrame.locals[j] = i.stack[argsStart+j]
 					}
