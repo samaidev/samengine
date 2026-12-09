@@ -48,13 +48,33 @@ func (t Type) String() string {
 
 // Value is a JavaScript value. All JS values in SamEngine are represented as Value.
 type Value struct {
-	tag   Type
-	num   float64
-	str   string
-	bool  bool
-	obj   *Object
-	fn    *Function
+	tag    Type
+	num    float64
+	str    string
+	bool   bool
+	obj    *Object
+	fn     *Function
 	bigint string
+	sym    *Symbol
+}
+
+// Symbol represents a JavaScript Symbol.
+type Symbol struct {
+	Description string
+	ID          uint64 // unique symbol ID
+}
+
+var symbolCounter uint64
+
+// NewSymbol creates a new unique Symbol.
+func NewSymbol(desc string) *Symbol {
+	symbolCounter++
+	return &Symbol{Description: desc, ID: symbolCounter}
+}
+
+// SymbolVal creates a Symbol Value.
+func SymbolVal(s *Symbol) Value {
+	return Value{tag: TypeSymbol, sym: s}
 }
 
 // --- Constructors ---
@@ -111,12 +131,14 @@ func (v Value) IsString() bool    { return v.tag == TypeString }
 func (v Value) IsObject() bool    { return v.tag == TypeObject }
 func (v Value) IsFunction() bool  { return v.tag == TypeFunction }
 func (v Value) IsBigInt() bool    { return v.tag == TypeBigInt }
+func (v Value) IsSymbol() bool    { return v.tag == TypeSymbol }
 
 func (v Value) Number() float64 { return v.num }
 func (v Value) String() string  { return v.str }
 func (v Value) Bool() bool      { return v.bool }
 func (v Value) Object() *Object { return v.obj }
 func (v Value) Function() *Function { return v.fn }
+func (v Value) Symbol() *Symbol { return v.sym }
 
 // --- Conversions ---
 
@@ -193,7 +215,12 @@ func (v Value) ToString() string {
 	case TypeString:
 		return v.str
 	case TypeBigInt:
-		return v.bigint + "n"
+		return v.bigint
+	case TypeSymbol:
+		if v.sym.Description != "" {
+			return "Symbol(" + v.sym.Description + ")"
+		}
+		return "Symbol()" + "n"
 	case TypeObject, TypeFunction:
 		if v.obj != nil {
 			if toStr, ok := v.obj.Get("toString"); ok {
@@ -251,6 +278,8 @@ func (v Value) StrictEquals(other Value) bool {
 		return false
 	}
 	switch v.tag {
+	case TypeSymbol:
+		return v.sym == other.sym // same pointer = same symbol
 	case TypeUndefined, TypeNull:
 		return true
 	case TypeBoolean:

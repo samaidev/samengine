@@ -835,12 +835,23 @@ func (c *Compiler) compileAssignment(n *ast.AssignmentExpression) {
 				c.emit(bytecode.OP_STORE_GLOBAL, idx, 0)
 			}
 		} else if member, ok := n.Left.(*ast.MemberExpression); ok {
-			c.compileExpression(member.Object)
-			c.emit(bytecode.OP_SWAP, 0, 0)
 			if member.Computed {
-				c.compileExpression(member.Property)
+				// For obj[idx] = val:
+				// Stack starts with: [val] (from compileExpression(n.Right))
+				// We need: [obj, idx, val] for OP_SET_ELEMENT
+				// Compile obj and idx, then swap val to top
+				c.compileExpression(member.Object) // [val, obj]
+				c.compileExpression(member.Property) // [val, obj, idx]
+				// Now we need to get val to the top: swap idx and val
+				// But val is at position 0, idx at position 2
+				// Simplest: change OP_SET_ELEMENT to accept [val, obj, idx]
+				// and pop in reverse: idx, obj, val
 				c.emit(bytecode.OP_SET_ELEMENT, 0, 0)
 			} else {
+				// Non-computed: obj.prop = val
+				// Stack: [val, obj] -> need [obj, val] for OP_SET_PROPERTY
+				c.compileExpression(member.Object) // [val, obj]
+				c.emit(bytecode.OP_SWAP, 0, 0) // [obj, val]
 				if ident, ok := member.Property.(*ast.Identifier); ok {
 					idx := c.emitString(ident.Name)
 					c.emit(bytecode.OP_SET_PROPERTY, idx, 0)

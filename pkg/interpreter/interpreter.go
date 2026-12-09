@@ -871,6 +871,27 @@ func (i *Interpreter) execute() (value.Value, error) {
 				i.push(i.getStringProperty(obj, name))
 			} else if obj.IsNumber() {
 				i.push(i.getNumberProperty(obj, name))
+			} else if obj.IsSymbol() {
+				if name == "toString" {
+					i.push(value.FunctionVal(value.NewFunction("toString",
+						func(this value.Value, args []value.Value) value.Value {
+							if this.IsSymbol() && this.Symbol() != nil {
+								if this.Symbol().Description != "" {
+									return value.String("Symbol(" + this.Symbol().Description + ")")
+								}
+								return value.String("Symbol()")
+							}
+							return value.String("Symbol()")
+						})))
+				} else if name == "description" {
+					if obj.Symbol() != nil {
+						i.push(value.String(obj.Symbol().Description))
+					} else {
+						i.push(value.Undefined())
+					}
+				} else {
+					i.push(value.Undefined())
+				}
 			} else {
 				i.push(value.Undefined())
 			}
@@ -925,8 +946,23 @@ func (i *Interpreter) execute() (value.Value, error) {
 			idx := i.pop()
 			obj := i.pop()
 			if obj.IsObject() {
-				if v, ok := obj.Object().Get(idx.ToString()); ok {
+				var key string
+				if idx.IsSymbol() && idx.Symbol() != nil {
+					key = idx.Symbol().Description
+				} else {
+					key = idx.ToString()
+				}
+				if v, ok := obj.Object().Get(key); ok {
 					i.push(v)
+				} else {
+					i.push(value.Undefined())
+				}
+			} else if obj.IsString() {
+				// String indexing
+				n := int(idx.ToNumber())
+				s := obj.String()
+				if n >= 0 && n < len(s) {
+					i.push(value.String(string(s[n])))
 				} else {
 					i.push(value.Undefined())
 				}
@@ -934,11 +970,17 @@ func (i *Interpreter) execute() (value.Value, error) {
 				i.push(value.Undefined())
 			}
 		case bytecode.OP_SET_ELEMENT:
-			val := i.pop()
 			idx := i.pop()
+			val := i.pop()
 			obj := i.pop()
 			if obj.IsObject() {
-				obj.Object().Set(idx.ToString(), val)
+				var key string
+				if idx.IsSymbol() && idx.Symbol() != nil {
+					key = idx.Symbol().Description
+				} else {
+					key = idx.ToString()
+				}
+				obj.Object().Set(key, val)
 			}
 			i.push(val)
 		case bytecode.OP_DELETE_PROP:

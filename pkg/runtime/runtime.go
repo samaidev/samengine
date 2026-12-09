@@ -1338,6 +1338,35 @@ func NewRealm() *Realm {
 	r.Promise = promiseCtorObj
 	r.Global.Properties["Promise"] = value.ObjectVal(promiseCtorObj)
 
+	// --- Symbol ---
+	symbolCtor := value.NewObject()
+	symbolCtor.Class = "Function"
+	symbolCtor.IsCallable = true
+	symbolCtor.Properties["for"] = value.FunctionVal(value.NewFunction("for",
+		func(this value.Value, args []value.Value) value.Value {
+			desc := ""
+			if len(args) > 0 {
+				desc = args[0].ToString()
+			}
+			return value.SymbolVal(value.NewSymbol(desc))
+		}))
+	symbolCtor.Properties["iterator"] = value.SymbolVal(value.NewSymbol("iterator"))
+	symbolCtor.Properties["asyncIterator"] = value.SymbolVal(value.NewSymbol("asyncIterator"))
+	symbolCtor.Properties["toPrimitive"] = value.SymbolVal(value.NewSymbol("toPrimitive"))
+	symbolCtor.Properties["toStringTag"] = value.SymbolVal(value.NewSymbol("toStringTag"))
+	symbolCtor.Properties["hasInstance"] = value.SymbolVal(value.NewSymbol("hasInstance"))
+	symbolCtor.Properties["isConcatSpreadable"] = value.SymbolVal(value.NewSymbol("isConcatSpreadable"))
+	symbolFn := value.NewFunction("Symbol",
+		func(this value.Value, args []value.Value) value.Value {
+			desc := ""
+			if len(args) > 0 {
+				desc = args[0].ToString()
+			}
+			return value.SymbolVal(value.NewSymbol(desc))
+		})
+	symbolFn.Properties = symbolCtor.Properties
+	r.Global.Properties["Symbol"] = value.FunctionVal(symbolFn)
+
 	return r
 }
 

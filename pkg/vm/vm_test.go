@@ -1030,3 +1030,31 @@ func TestESMExportFunction(t *testing.T) {
 	if err != nil { t.Fatalf("error: %v", err) }
 	if result.Number() != 7 { t.Errorf("got %v, want 7", result.Number()) }
 }
+
+func TestSymbolBasic(t *testing.T) {
+	v := New()
+	r, err := v.Run("typeof Symbol()")
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.String() != "symbol" { t.Errorf("got %v, want symbol", r.String()) }
+}
+
+func TestSymbolUnique(t *testing.T) {
+	v := New()
+	r, err := v.Run("var a = Symbol('foo'); var b = Symbol('foo'); a === b")
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.ToBoolean() { t.Error("Symbols with same description should not be identical") }
+}
+
+func TestSymbolDescription(t *testing.T) {
+	v := New()
+	r, err := v.Run("Symbol('test').toString()")
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.String() != "Symbol(test)" { t.Errorf("got %v, want Symbol(test)", r.String()) }
+}
+
+func TestSymbolAsPropertyKey(t *testing.T) {
+	v := New()
+	r, err := v.Run("var s = Symbol('key'); var obj = {}; obj[s] = 42; obj[s]")
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.Number() != 42 { t.Errorf("got %v, want 42", r.Number()) }
+}
