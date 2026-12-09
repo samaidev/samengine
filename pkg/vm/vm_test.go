@@ -1504,3 +1504,24 @@ func TestForOfObjectDestructuring(t *testing.T) {
 	if err != nil { t.Fatalf("error: %v", err) }
 	if r.Number() != 10 { t.Errorf("got %v, want 10", r.Number()) }
 }
+
+func TestForOfArrayDestructuringPairs(t *testing.T) {
+	v := New()
+	r, err := v.Run("var pairs = [[1,2],[3,4],[5,6]]; var sum = 0; for (var [a,b] of pairs) { sum += a + b }; sum")
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.Number() != 21 { t.Errorf("got %v, want 21", r.Number()) }
+}
+
+func TestForOfConst(t *testing.T) {
+	v := New()
+	r, err := v.Run("var arr = [10,20,30]; var sum = 0; for (const x of arr) { sum += x }; sum")
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.Number() != 60 { t.Errorf("got %v, want 60", r.Number()) }
+}
+
+func TestForOfLet(t *testing.T) {
+	v := New()
+	r, err := v.Run("var arr = [1,2,3]; var sum = 0; for (let x of arr) { sum += x }; sum")
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.Number() != 6 { t.Errorf("got %v, want 6", r.Number()) }
+}
