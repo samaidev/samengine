@@ -241,20 +241,39 @@ func (c *Compiler) compileVariableDeclaration(n *ast.VariableDeclaration) {
 }
 
 func (c *Compiler) compileFunctionDeclaration(n *ast.FunctionDeclaration) {
-	// Compile function body into a sub-function
 	subFn := bytecode.NewFunction(n.Name.Name, len(n.Params))
 	c.pushScope(true)
+	paramSlots := make([]int, len(n.Params))
 	for i, param := range n.Params {
-		slot := c.currentScope().declare(param.Name)
-		_ = i
-		_ = slot
+		paramSlots[i] = c.currentScope().declare(param.Name)
 	}
-	// Declare function name in function scope for recursion support
 	selfSlot := c.currentScope().declare(n.Name.Name)
 	subFn.SelfSlot = selfSlot
-	// Compile body in sub-function context
 	prevFn := c.fn
 	c.fn = subFn
+	// Default parameters
+	for i := range n.Params {
+		if i < len(n.Defaults) && n.Defaults[i] != nil {
+			c.emit(bytecode.OP_LOAD_LOCAL, int32(paramSlots[i]), 0)
+			jumpHasValue := c.emit(bytecode.OP_JUMP_IF_NOT_UNDEF, 0, 0)
+			// undefined path: OP_JUMP_IF_NOT_UNDEF already popped, eval default, store, jump past
+			c.compileExpression(n.Defaults[i])
+			c.emit(bytecode.OP_STORE_LOCAL, int32(paramSlots[i]), 0)
+			jumpEnd := c.emit(bytecode.OP_JUMP, 0, 0)
+			// defined path: value still on stack, store it
+			storePC := c.fn.CurrentPC()
+			c.emit(bytecode.OP_STORE_LOCAL, int32(paramSlots[i]), 0)
+			c.fn.Patch(jumpHasValue, int32(storePC))
+			c.fn.Patch(jumpEnd, int32(c.fn.CurrentPC()))
+		}
+	}
+	// Rest parameter
+	if n.RestParam != nil {
+		restSlot := c.currentScope().declare(n.RestParam.Name)
+		subFn.RestParamSlot = restSlot
+		subFn.RestParamCount = len(n.Params)
+		c.emit(bytecode.OP_REST_COLLECT, int32(restSlot), 0)
+	}
 	for _, stmt := range n.Body.Body {
 		c.compileStatement(stmt)
 	}
@@ -723,11 +742,11 @@ func (c *Compiler) compileLogical(n *ast.LogicalExpression) {
 	c.compileExpression(n.Left)
 	switch n.Operator {
 	case "&&":
-		jump := c.emit(bytecode.OP_JUMP_IF_FALSE, 0, 0)
+		jump := c.emit(bytecode.OP_AND, 0, 0)
 		c.compileExpression(n.Right)
 		c.fn.Patch(jump, int32(c.fn.CurrentPC()))
 	case "||":
-		jump := c.emit(bytecode.OP_JUMP_IF_TRUE, 0, 0)
+		jump := c.emit(bytecode.OP_OR, 0, 0)
 		c.compileExpression(n.Right)
 		c.fn.Patch(jump, int32(c.fn.CurrentPC()))
 	case "??":
@@ -864,6 +883,31 @@ func (c *Compiler) compileConditional(n *ast.ConditionalExpression) {
 }
 
 func (c *Compiler) compileCall(n *ast.CallExpression) {
+	// Check if this is a method call (callee is MemberExpression)
+	if member, ok := n.Callee.(*ast.MemberExpression); ok {
+		// Method call: push object as this, then get method
+		// Stack: [obj, method, args...]
+		c.compileExpression(member.Object)
+		c.emit(bytecode.OP_DUP, 0, 0) // dup obj for this
+		if member.Computed {
+			c.compileExpression(member.Property)
+			c.emit(bytecode.OP_GET_ELEMENT, 0, 0)
+		} else {
+			nameIdx := c.emitString(member.Property.(*ast.Identifier).Name)
+			ic := c.allocICSlot()
+			c.emitWithIC(bytecode.OP_GET_PROPERTY, nameIdx, 0, ic)
+		}
+		// Stack: [obj, method]
+		// Now push args
+		for _, arg := range n.Arguments {
+			c.compileExpression(arg)
+		}
+		// Stack: [obj, method, args...]
+		// Use OP_CALL_METHOD: argCount, this is below callee
+		c.emit(bytecode.OP_CALL_METHOD, int32(len(n.Arguments)), 0)
+		return
+	}
+	
 	// Check if any argument is a spread
 	hasSpread := false
 	for _, arg := range n.Arguments {
@@ -873,7 +917,6 @@ func (c *Compiler) compileCall(n *ast.CallExpression) {
 		}
 	}
 	if hasSpread {
-		// Build args array, then use OP_CALL with spread
 		c.emit(bytecode.OP_NEW_ARRAY, 0, 0)
 		for _, arg := range n.Arguments {
 			if spread, ok := arg.(*ast.SpreadElement); ok {
@@ -885,7 +928,6 @@ func (c *Compiler) compileCall(n *ast.CallExpression) {
 			}
 		}
 		c.compileExpression(n.Callee)
-		// Use special call: argCount = -1 means spread from array on stack
 		c.emit(bytecode.OP_CALL, -1, 0)
 	} else {
 		for _, arg := range n.Arguments {
@@ -1000,11 +1042,39 @@ func (c *Compiler) compileFunctionExpression(n *ast.FunctionExpression) {
 	}
 	subFn := bytecode.NewFunction(name, len(n.Params))
 	c.pushScope(true)
-	for _, param := range n.Params {
-		c.currentScope().declare(param.Name)
+	paramSlots := make([]int, len(n.Params))
+	for i, param := range n.Params {
+		paramSlots[i] = c.currentScope().declare(param.Name)
+	}
+	if n.Name != nil {
+		selfSlot := c.currentScope().declare(n.Name.Name)
+		subFn.SelfSlot = selfSlot
 	}
 	prevFn := c.fn
 	c.fn = subFn
+	// Default parameters
+	for i := range n.Params {
+		if i < len(n.Defaults) && n.Defaults[i] != nil {
+			c.emit(bytecode.OP_LOAD_LOCAL, int32(paramSlots[i]), 0)
+			jumpHasValue := c.emit(bytecode.OP_JUMP_IF_NOT_UNDEF, 0, 0)
+			// undefined path: OP_JUMP_IF_NOT_UNDEF already popped, eval default, store, jump past
+			c.compileExpression(n.Defaults[i])
+			c.emit(bytecode.OP_STORE_LOCAL, int32(paramSlots[i]), 0)
+			jumpEnd := c.emit(bytecode.OP_JUMP, 0, 0)
+			// defined path: value still on stack, store it
+			storePC := c.fn.CurrentPC()
+			c.emit(bytecode.OP_STORE_LOCAL, int32(paramSlots[i]), 0)
+			c.fn.Patch(jumpHasValue, int32(storePC))
+			c.fn.Patch(jumpEnd, int32(c.fn.CurrentPC()))
+		}
+	}
+	// Rest parameter
+	if n.RestParam != nil {
+		restSlot := c.currentScope().declare(n.RestParam.Name)
+		subFn.RestParamSlot = restSlot
+		subFn.RestParamCount = len(n.Params)
+		c.emit(bytecode.OP_REST_COLLECT, int32(restSlot), 0)
+	}
 	for _, stmt := range n.Body.Body {
 		c.compileStatement(stmt)
 	}
@@ -1021,18 +1091,41 @@ func (c *Compiler) compileArrowFunction(n *ast.ArrowFunctionExpression) {
 	subFn := bytecode.NewFunction("<arrow>", len(n.Params))
 	subFn.IsArrow = true
 	c.pushScope(true)
-	for _, param := range n.Params {
-		c.currentScope().declare(param.Name)
+	paramSlots := make([]int, len(n.Params))
+	for i, param := range n.Params {
+		paramSlots[i] = c.currentScope().declare(param.Name)
 	}
 	prevFn := c.fn
 	c.fn = subFn
+	// Default parameters
+	for i := range n.Params {
+		if i < len(n.Defaults) && n.Defaults[i] != nil {
+			c.emit(bytecode.OP_LOAD_LOCAL, int32(paramSlots[i]), 0)
+			jumpHasValue := c.emit(bytecode.OP_JUMP_IF_NOT_UNDEF, 0, 0)
+			// undefined path: OP_JUMP_IF_NOT_UNDEF already popped, eval default, store, jump past
+			c.compileExpression(n.Defaults[i])
+			c.emit(bytecode.OP_STORE_LOCAL, int32(paramSlots[i]), 0)
+			jumpEnd := c.emit(bytecode.OP_JUMP, 0, 0)
+			// defined path: value still on stack, store it
+			storePC := c.fn.CurrentPC()
+			c.emit(bytecode.OP_STORE_LOCAL, int32(paramSlots[i]), 0)
+			c.fn.Patch(jumpHasValue, int32(storePC))
+			c.fn.Patch(jumpEnd, int32(c.fn.CurrentPC()))
+		}
+	}
+	// Rest parameter
+	if n.RestParam != nil {
+		restSlot := c.currentScope().declare(n.RestParam.Name)
+		subFn.RestParamSlot = restSlot
+		subFn.RestParamCount = len(n.Params)
+		c.emit(bytecode.OP_REST_COLLECT, int32(restSlot), 0)
+	}
 	if block, ok := n.Body.(*ast.BlockStatement); ok {
 		for _, stmt := range block.Body {
 			c.compileStatement(stmt)
 		}
 		c.emit(bytecode.OP_RETURN_UNDEF, 0, 0)
 	} else {
-		// Expression body
 		c.compileExpression(n.Body.(ast.Expression))
 		c.emit(bytecode.OP_RETURN, 0, 0)
 	}

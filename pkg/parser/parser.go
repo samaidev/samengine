@@ -330,13 +330,15 @@ func (p *Parser) parseFunctionDeclaration() *ast.FunctionDeclaration {
 	}
 
 	name := p.parseIdentifier()
-	params := p.parseParams()
+	params, defaults, restParam := p.parseParamsExtended()
 	body := p.parseBlockStatement()
 
 	return &ast.FunctionDeclaration{
 		BasePos:     ast.BasePos{Loc: pos},
 		Name:        name,
 		Params:      params,
+		Defaults:    defaults,
+		RestParam:   restParam,
 		Body:        body,
 		IsGenerator: isGen,
 	}
@@ -348,14 +350,46 @@ func (p *Parser) parseParams() []*ast.Identifier {
 	for p.current.Kind != token.RPAREN && p.current.Kind != token.EOF {
 		if p.current.Kind == token.ELLIPSIS {
 			p.advance()
+			// Rest param - just parse the name, caller handles it
 		}
 		params = append(params, p.parseIdentifier())
+		// Skip default value: ident = expr
+		if p.current.Kind == token.ASSIGN {
+			p.advance()
+			p.parseAssignmentExpression() // parse and discard default value
+		}
 		if !p.accept(token.COMMA) {
 			break
 		}
 	}
 	p.expect(token.RPAREN)
 	return params
+}
+
+// parseParamsExtended parses params with default values and rest params.
+func (p *Parser) parseParamsExtended() (params []*ast.Identifier, defaults []ast.Expression, restParam *ast.Identifier) {
+	p.expect(token.LPAREN)
+	for p.current.Kind != token.RPAREN && p.current.Kind != token.EOF {
+		if p.current.Kind == token.ELLIPSIS {
+			p.advance()
+			restParam = p.parseIdentifier()
+			break
+		}
+		name := p.parseIdentifier()
+		params = append(params, name)
+		if p.current.Kind == token.ASSIGN {
+			p.advance()
+			def := p.parseAssignmentExpression()
+			defaults = append(defaults, def)
+		} else {
+			defaults = append(defaults, nil)
+		}
+		if !p.accept(token.COMMA) {
+			break
+		}
+	}
+	p.expect(token.RPAREN)
+	return
 }
 
 func (p *Parser) parseClassDeclaration() *ast.ClassDeclaration {
@@ -425,12 +459,14 @@ func (p *Parser) parseMethodDefinition() *ast.MethodDefinition {
 		key = p.parseIdentifier()
 	}
 
-	params := p.parseParams()
+	params, defaults, restParam := p.parseParamsExtended()
 	body := p.parseBlockStatement()
 	fn := &ast.FunctionExpression{
-		BasePos: ast.BasePos{Loc: pos},
-		Params:  params,
-		Body:    body,
+		BasePos:   ast.BasePos{Loc: pos},
+		Params:    params,
+		Defaults:  defaults,
+		RestParam: restParam,
+		Body:      body,
 	}
 	return &ast.MethodDefinition{
 		BasePos: ast.BasePos{Loc: pos},
@@ -950,10 +986,12 @@ func (p *Parser) parseAssignmentExpression() ast.Expression {
 func (p *Parser) parseArrowFunction() *ast.ArrowFunctionExpression {
 	pos := p.pos()
 	var params []*ast.Identifier
+	var defaults []ast.Expression
+	var restParam *ast.Identifier
 	if p.current.Kind == token.IDENT {
 		params = []*ast.Identifier{p.parseIdentifier()}
 	} else {
-		params = p.parseParams()
+		params, defaults, restParam = p.parseParamsExtended()
 	}
 	p.expect(token.ARROW)
 
@@ -967,6 +1005,8 @@ func (p *Parser) parseArrowFunction() *ast.ArrowFunctionExpression {
 		BasePos: ast.BasePos{Loc: pos},
 		Params:  params,
 		Body:    body,
+		Defaults: defaults,
+		RestParam: restParam,
 	}
 }
 
@@ -997,15 +1037,7 @@ func (p *Parser) isArrowFunctionParams() bool {
 
 func (p *Parser) parseParenArrowFunction() *ast.ArrowFunctionExpression {
 	pos := p.pos()
-	p.expect(token.LPAREN)
-	var params []*ast.Identifier
-	for p.current.Kind != token.RPAREN {
-		params = append(params, p.parseIdentifier())
-		if p.current.Kind == token.COMMA {
-			p.advance()
-		}
-	}
-	p.expect(token.RPAREN)
+	params, defaults, restParam := p.parseParamsExtended()
 	p.expect(token.ARROW)
 
 	var body ast.Node
@@ -1018,6 +1050,8 @@ func (p *Parser) parseParenArrowFunction() *ast.ArrowFunctionExpression {
 		BasePos: ast.BasePos{Loc: pos},
 		Params:  params,
 		Body:    body,
+		Defaults: defaults,
+		RestParam: restParam,
 	}
 }
 
@@ -1177,7 +1211,33 @@ func (p *Parser) parseNewExpression() ast.Expression {
 		}
 	}
 
-	callee := p.parseLeftHandSideExpression()
+	// Parse callee as primary + member access (but NOT call expression)
+	callee := p.parsePrimaryExpression()
+	for {
+		switch p.current.Kind {
+		case token.DOT:
+			p.advance()
+			prop := p.parseIdentifier()
+			callee = &ast.MemberExpression{
+				BasePos:  ast.BasePos{Loc: p.pos()},
+				Object:   callee,
+				Property: prop,
+			}
+		case token.LBRACKET:
+			p.advance()
+			prop := p.parseExpression()
+			p.expect(token.RBRACKET)
+			callee = &ast.MemberExpression{
+				BasePos:  ast.BasePos{Loc: p.pos()},
+				Object:   callee,
+				Property: prop,
+				Computed: true,
+			}
+		default:
+			goto done
+		}
+	}
+done:
 	var args []ast.Expression
 	if p.current.Kind == token.LPAREN {
 		args = p.parseArguments()
@@ -1351,12 +1411,14 @@ func (p *Parser) parseFunctionExpression() *ast.FunctionExpression {
 	if p.current.Kind == token.IDENT {
 		name = p.parseIdentifier()
 	}
-	params := p.parseParams()
+	params, defaults, restParam := p.parseParamsExtended()
 	body := p.parseBlockStatement()
 	return &ast.FunctionExpression{
 		BasePos:     ast.BasePos{Loc: pos},
 		Name:        name,
 		Params:      params,
+		Defaults:    defaults,
+		RestParam:   restParam,
 		Body:        body,
 		IsGenerator: isGen,
 	}
@@ -1468,12 +1530,14 @@ func (p *Parser) parseObjectExpression() *ast.ObjectExpression {
 				Computed: computed,
 			})
 		} else if p.current.Kind == token.LPAREN {
-			params := p.parseParams()
+			params, defaults, restParam := p.parseParamsExtended()
 			body := p.parseBlockStatement()
 			fn := &ast.FunctionExpression{
-				BasePos: ast.BasePos{Loc: propPos},
-				Params:  params,
-				Body:    body,
+				BasePos:   ast.BasePos{Loc: propPos},
+				Params:    params,
+				Defaults:  defaults,
+				RestParam: restParam,
+				Body:      body,
 			}
 			obj.Properties = append(obj.Properties, ast.Property{
 				BasePos:  ast.BasePos{Loc: propPos},

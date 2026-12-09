@@ -28,6 +28,7 @@ type Frame struct {
 	locals    []value.Value
 	thisVal   value.Value
 	upvalues  []value.Value
+	argCount  int
 }
 
 // handlerEntry tracks a try/catch handler.
@@ -441,6 +442,19 @@ func (i *Interpreter) execute() (value.Value, error) {
 					for j := 0; j < bf.ParamCount && j < argCount; j++ {
 						newFrame.locals[j] = i.stack[argsStart+j]
 					}
+					// Handle rest params: collect extra args into array
+					if bf.RestParamSlot >= 0 {
+						restCount := argCount - bf.RestParamCount
+						if restCount < 0 { restCount = 0 }
+						restElems := make([]value.Value, restCount)
+						for j := 0; j < restCount; j++ {
+							restElems[j] = i.stack[argsStart+bf.RestParamCount+j]
+						}
+						restArr := value.NewArray(restElems)
+						if bf.RestParamSlot < len(newFrame.locals) {
+							newFrame.locals[bf.RestParamSlot] = value.ObjectVal(restArr)
+						}
+					}
 					i.sp = argsStart
 					if bf.SelfSlot >= 0 && bf.SelfSlot < len(newFrame.locals) {
 						newFrame.locals[bf.SelfSlot] = callee
@@ -459,6 +473,73 @@ func (i *Interpreter) execute() (value.Value, error) {
 			}
 			i.sp = argsStart
 			i.push(value.Undefined())
+		case bytecode.OP_CALL_METHOD:
+			argCount := int(ins.Operand)
+			// Stack: [this, method, args...]
+			// method is at stack[sp - argCount - 1]
+			// this is at stack[sp - argCount - 2]
+			methodIdx := i.sp - argCount - 1
+			thisIdx := i.sp - argCount - 2
+			method := i.stack[methodIdx]
+			thisVal := i.stack[thisIdx]
+			argsStart := i.sp - argCount
+			
+			if !method.IsFunction() {
+				i.sp = thisIdx // pop everything including this
+				i.push(value.Undefined())
+				continue
+			}
+			fn := method.Function()
+			if fn.IsNative {
+				args := make([]value.Value, argCount)
+				copy(args, i.stack[argsStart:argsStart+argCount])
+				i.sp = thisIdx // pop everything including this
+				i.push(fn.Native(thisVal, args))
+				continue
+			}
+			if fn.Closure != nil {
+				if bf, ok := fn.Closure.Bytecode.(*bytecode.Function); ok {
+					newFrame := &Frame{
+						fn:       bf,
+						pc:       0,
+						locals:   make([]value.Value, bf.LocalCount),
+						thisVal:  thisVal,
+						argCount: argCount,
+					}
+					for j := 0; j < bf.ParamCount && j < argCount; j++ {
+						newFrame.locals[j] = i.stack[argsStart+j]
+					}
+					if bf.RestParamSlot >= 0 {
+						restCount := argCount - bf.RestParamCount
+						if restCount < 0 { restCount = 0 }
+						restElems := make([]value.Value, restCount)
+						for j := 0; j < restCount; j++ {
+							restElems[j] = i.stack[argsStart+bf.RestParamCount+j]
+						}
+						restArr := value.NewArray(restElems)
+						if bf.RestParamSlot < len(newFrame.locals) {
+							newFrame.locals[bf.RestParamSlot] = value.ObjectVal(restArr)
+						}
+					}
+					i.sp = thisIdx // pop everything including this
+					if bf.SelfSlot >= 0 && bf.SelfSlot < len(newFrame.locals) {
+						newFrame.locals[bf.SelfSlot] = method
+					}
+					if len(bf.UpvalueInfos) > 0 && fn.Closure.Upvalues != nil {
+						newFrame.upvalues = fn.Closure.Upvalues
+					}
+					if bf.IsArrow {
+						newFrame.thisVal = frame.thisVal
+					}
+					i.pushFrame(newFrame)
+					frame = newFrame
+					code = frame.fn.Instructions
+					continue
+				}
+			}
+			i.sp = thisIdx
+			i.push(value.Undefined())
+
 		case bytecode.OP_NEW:
 			argCount := int(ins.Operand)
 			callee := i.pop()

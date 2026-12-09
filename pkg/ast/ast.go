@@ -49,7 +49,16 @@ type Program struct {
 
 func (p *Program) nodeType() string { return "Program" }
 
+// Param represents a function parameter with optional default value.
+type Param struct {
+	BasePos
+	Name    *Identifier
+	Default Expression // nil if no default
+	Rest    bool       // true for rest params (...)
+}
+
 // --- Statements ---
+
 
 type EmptyStatement struct {
 	BasePos
@@ -268,6 +277,8 @@ type FunctionDeclaration struct {
 	BasePos
 	Name        *Identifier
 	Params      []*Identifier
+	Defaults    []Expression // default values for params
+	RestParam   *Identifier  // rest parameter (...args)
 	Body        *BlockStatement
 	IsAsync     bool
 	IsGenerator bool
@@ -281,6 +292,8 @@ type FunctionExpression struct {
 	BasePos
 	Name        *Identifier // optional
 	Params      []*Identifier
+	Defaults    []Expression // default values for params
+	RestParam   *Identifier  // rest parameter (...args)
 	Body        *BlockStatement
 	IsAsync     bool
 	IsGenerator bool
@@ -292,6 +305,8 @@ func (e *FunctionExpression) expressionNode()  {}
 type ArrowFunctionExpression struct {
 	BasePos
 	Params      []*Identifier
+	Defaults    []Expression // default values for params
+	RestParam   *Identifier  // rest parameter (...args)
 	Body        Node // BlockStatement or single Expression
 	IsAsync     bool
 	IsGenerator bool

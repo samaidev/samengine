@@ -565,3 +565,31 @@ func BenchmarkFunctionCalls(b *testing.B) {
 		v.Run(src)
 	}
 }
+
+func TestMap(t *testing.T) {
+	v := New()
+	result, err := v.Run(`var m = new Map(); m.set("a", 1); m.set("b", 2); m.get("a") + m.get("b")`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.Number() != 3 { t.Errorf("got %v, want 3", result.Number()) }
+}
+
+func TestSet(t *testing.T) {
+	v := New()
+	result, err := v.Run(`var s = new Set(); s.add(1); s.add(2); s.add(1); s.has(1) && s.has(2)`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if !result.Bool() { t.Errorf("got %v, want true", result.Bool()) }
+}
+
+func TestDefaultParams(t *testing.T) {
+	v := New()
+	result, err := v.Run(`function greet(name, greeting = "Hello") { return greeting + " " + name } greet("World")`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.String() != "Hello World" { t.Errorf("got %v, want 'Hello World'", result.String()) }
+}
+
+func TestRestParams(t *testing.T) {
+	v := New()
+	result, err := v.Run(`function sum(...nums) { var total = 0; for (var i = 0; i < nums.length; i++) { total += nums[i] } return total } sum(1, 2, 3)`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.Number() != 6 { t.Errorf("got %v, want 6", result.Number()) }
+}

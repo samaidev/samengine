@@ -72,7 +72,9 @@ const (
 
 	// Function calls
 	OP_CALL          // operand: arg count
-	OP_CALL_METHOD   // operand: arg count, method name index
+	OP_CALL_METHOD
+	OP_JUMP_IF_NOT_UNDEF
+	OP_REST_COLLECT   // operand: arg count, method name index
 	OP_NEW           // operand: arg count
 	OP_RETURN
 	OP_RETURN_UNDEF
@@ -172,9 +174,11 @@ var opcodeNames = [...]string{
 	OP_JUMP_IF_FALSE:  "JUMP_IF_FALSE",
 	OP_JUMP_IF_NULL:   "JUMP_IF_NULL",
 	OP_LOOP:           "LOOP",
-	OP_CALL:           "CALL",
-	OP_CALL_METHOD:    "CALL_METHOD",
-	OP_NEW:            "NEW",
+	OP_CALL:            "CALL",
+	OP_CALL_METHOD:     "CALL_METHOD",
+	OP_JUMP_IF_NOT_UNDEF: "JUMP_IF_NOT_UNDEF",
+	OP_REST_COLLECT:    "REST_COLLECT",
+	OP_NEW:             "NEW",
 	OP_RETURN:         "RETURN",
 	OP_RETURN_UNDEF:   "RETURN_UNDEF",
 	OP_NEW_OBJECT:     "NEW_OBJECT",
@@ -242,6 +246,8 @@ type Function struct {
 	LocalCount   int
 	SelfSlot     int // slot for function name (for recursion), -1 if none
 	IsArrow      bool // true for arrow functions
+	RestParamSlot int  // -1 = no rest param
+	RestParamCount int // number of named params before rest
 	UpvalueInfos []UpvalueInfo // closure capture info
 	StackDepth   int
 	IsGenerator  bool
@@ -255,6 +261,7 @@ func NewFunction(name string, paramCount int) *Function {
 		Name:       name,
 		ParamCount: paramCount,
 		SelfSlot:   -1,
+		RestParamSlot: -1,
 		SourceMap:  make(map[int]int),
 	}
 }

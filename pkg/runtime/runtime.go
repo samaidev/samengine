@@ -518,6 +518,170 @@ func NewRealm() *Realm {
 		return c
 	}())
 
+	// Map constructor
+	mapProto := value.NewObject()
+	mapProto.Class = "Map"
+	mapProto.Properties["set"] = value.FunctionVal(value.NewFunction("set",
+		func(this value.Value, args []value.Value) value.Value {
+			if !this.IsObject() { return value.Undefined() }
+			o := this.Object()
+			if o.InternalData == nil { o.InternalData = map[string]interface{}{"entries": []mapEntry{}} }
+			entries, _ := o.InternalData["entries"].([]mapEntry)
+			if len(args) >= 2 {
+				key := args[0]
+				val := args[1]
+				for i, e := range entries {
+					if e.key.LooseEquals(key) {
+						entries[i].val = val
+						o.InternalData["entries"] = entries
+						return this
+					}
+				}
+				entries = append(entries, mapEntry{key: key, val: val})
+				o.InternalData["entries"] = entries
+			}
+			return this
+		}))
+	mapProto.Properties["get"] = value.FunctionVal(value.NewFunction("get",
+		func(this value.Value, args []value.Value) value.Value {
+			if !this.IsObject() || len(args) == 0 { return value.Undefined() }
+			o := this.Object()
+			if o.InternalData == nil { return value.Undefined() }
+			entries, _ := o.InternalData["entries"].([]mapEntry)
+			for _, e := range entries {
+				if e.key.LooseEquals(args[0]) { return e.val }
+			}
+			return value.Undefined()
+		}))
+	mapProto.Properties["has"] = value.FunctionVal(value.NewFunction("has",
+		func(this value.Value, args []value.Value) value.Value {
+			if !this.IsObject() || len(args) == 0 { return value.False() }
+			o := this.Object()
+			if o.InternalData == nil { return value.False() }
+			entries, _ := o.InternalData["entries"].([]mapEntry)
+			for _, e := range entries {
+				if e.key.LooseEquals(args[0]) { return value.True() }
+			}
+			return value.False()
+		}))
+	mapProto.Properties["delete"] = value.FunctionVal(value.NewFunction("delete",
+		func(this value.Value, args []value.Value) value.Value {
+			if !this.IsObject() || len(args) == 0 { return value.False() }
+			o := this.Object()
+			if o.InternalData == nil { return value.False() }
+			entries, _ := o.InternalData["entries"].([]mapEntry)
+			for i, e := range entries {
+				if e.key.LooseEquals(args[0]) {
+					entries = append(entries[:i], entries[i+1:]...)
+					o.InternalData["entries"] = entries
+					return value.True()
+				}
+			}
+			return value.False()
+		}))
+	mapProto.Properties["forEach"] = value.FunctionVal(value.NewFunction("forEach",
+		func(this value.Value, args []value.Value) value.Value {
+			if !this.IsObject() || len(args) == 0 { return value.Undefined() }
+			o := this.Object()
+			if o.InternalData == nil { return value.Undefined() }
+			entries, _ := o.InternalData["entries"].([]mapEntry)
+			callback := args[0]
+			if !callback.IsFunction() { return value.Undefined() }
+			for _, e := range entries {
+				callback.Function().Native(value.Undefined(), []value.Value{e.val, e.key, this})
+			}
+			return value.Undefined()
+		}))
+	mapCtor := value.NewFunction("Map",
+		func(this value.Value, args []value.Value) value.Value {
+			m := value.NewObject()
+			m.Class = "Map"
+			m.Prototype = mapProto
+			m.InternalData = map[string]interface{}{"entries": []mapEntry{}}
+			return value.ObjectVal(m)
+		})
+	mapCtor.Prototype = mapProto
+	mapCtorFn := value.FunctionVal(mapCtor)
+	mapCtorObj := value.NewObject()
+	mapCtorObj.Class = "Function"
+	mapCtorObj.IsCallable = true
+	mapCtorObj.Set("prototype", value.ObjectVal(mapProto))
+	r.Map = mapCtorObj
+	r.Global.Properties["Map"] = mapCtorFn
+
+	// Set constructor
+	setProto := value.NewObject()
+	setProto.Class = "Set"
+	setProto.Properties["add"] = value.FunctionVal(value.NewFunction("add",
+		func(this value.Value, args []value.Value) value.Value {
+			if !this.IsObject() || len(args) == 0 { return this }
+			o := this.Object()
+			if o.InternalData == nil { o.InternalData = map[string]interface{}{"values": []value.Value{}} }
+			values, _ := o.InternalData["values"].([]value.Value)
+			for _, v := range values {
+				if v.LooseEquals(args[0]) { return this }
+			}
+			values = append(values, args[0])
+			o.InternalData["values"] = values
+			return this
+		}))
+	setProto.Properties["has"] = value.FunctionVal(value.NewFunction("has",
+		func(this value.Value, args []value.Value) value.Value {
+			if !this.IsObject() || len(args) == 0 { return value.False() }
+			o := this.Object()
+			if o.InternalData == nil { return value.False() }
+			values, _ := o.InternalData["values"].([]value.Value)
+			for _, v := range values {
+				if v.LooseEquals(args[0]) { return value.True() }
+			}
+			return value.False()
+		}))
+	setProto.Properties["delete"] = value.FunctionVal(value.NewFunction("delete",
+		func(this value.Value, args []value.Value) value.Value {
+			if !this.IsObject() || len(args) == 0 { return value.False() }
+			o := this.Object()
+			if o.InternalData == nil { return value.False() }
+			values, _ := o.InternalData["values"].([]value.Value)
+			for i, v := range values {
+				if v.LooseEquals(args[0]) {
+					values = append(values[:i], values[i+1:]...)
+					o.InternalData["values"] = values
+					return value.True()
+				}
+			}
+			return value.False()
+		}))
+	setProto.Properties["forEach"] = value.FunctionVal(value.NewFunction("forEach",
+		func(this value.Value, args []value.Value) value.Value {
+			if !this.IsObject() || len(args) == 0 { return value.Undefined() }
+			o := this.Object()
+			if o.InternalData == nil { return value.Undefined() }
+			values, _ := o.InternalData["values"].([]value.Value)
+			callback := args[0]
+			if !callback.IsFunction() { return value.Undefined() }
+			for _, v := range values {
+				callback.Function().Native(value.Undefined(), []value.Value{v, v, this})
+			}
+			return value.Undefined()
+		}))
+	setCtor := value.NewFunction("Set",
+		func(this value.Value, args []value.Value) value.Value {
+			s := value.NewObject()
+			s.Class = "Set"
+			s.Prototype = setProto
+			s.InternalData = map[string]interface{}{"values": []value.Value{}}
+			return value.ObjectVal(s)
+		})
+	setCtor.Prototype = setProto
+	setCtorFn := value.FunctionVal(setCtor)
+	setCtorObj := value.NewObject()
+	setCtorObj.Class = "Function"
+	setCtorObj.IsCallable = true
+	setCtorObj.Set("prototype", value.ObjectVal(setProto))
+	r.Set = setCtorObj
+	r.Global.Properties["Set"] = setCtorFn
+
+
 	return r
 }
 
@@ -594,4 +758,10 @@ func parseFloat64(s string) (float64, error) {
 	var n float64
 	_, err := fmt.Sscanf(s, "%f", &n)
 	return n, err
+}
+
+// mapEntry is used internally by Map.
+type mapEntry struct {
+	key value.Value
+	val value.Value
 }
