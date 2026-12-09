@@ -1356,3 +1356,73 @@ ws.has(obj)`)
 	if err != nil { t.Fatalf("error: %v", err) }
 	if r.Bool() != true { t.Errorf("got %v, want true", r.Bool()) }
 }
+
+func TestOptionalChainingNull(t *testing.T) {
+	v := New()
+	r, err := v.Run("var obj = null; obj?.foo")
+	if err != nil { t.Fatalf("error: %v", err) }
+	if !r.IsNullOrUndefined() { t.Errorf("expected undefined, got %s", r.String()) }
+}
+
+func TestOptionalChainingUndefined(t *testing.T) {
+	v := New()
+	r, err := v.Run("var obj = undefined; obj?.foo")
+	if err != nil { t.Fatalf("error: %v", err) }
+	if !r.IsNullOrUndefined() { t.Errorf("expected undefined, got %s", r.String()) }
+}
+
+func TestOptionalChainingValue(t *testing.T) {
+	v := New()
+	r, err := v.Run("var obj = {foo: 'bar'}; obj?.foo")
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.String() != "bar" { t.Errorf("got %q, want %q", r.String(), "bar") }
+}
+
+func TestOptionalChainingMethod(t *testing.T) {
+	v := New()
+	r, err := v.Run("var obj = null; obj?.toString()")
+	if err != nil { t.Fatalf("error: %v", err) }
+	if !r.IsNullOrUndefined() { t.Errorf("expected undefined, got %s", r.String()) }
+}
+
+func TestOptionalChainingMethodValue(t *testing.T) {
+	v := New()
+	r, err := v.Run("var obj = {greet: function() { return 'hello' }}; obj?.greet()")
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.String() != "hello" { t.Errorf("got %q, want %q", r.String(), "hello") }
+}
+
+func TestOptionalChainingDeep(t *testing.T) {
+	v := New()
+	r, err := v.Run("var obj = {a: {b: {c: 42}}}; obj?.a?.b?.c")
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.Number() != 42 { t.Errorf("got %v, want 42", r.Number()) }
+}
+
+func TestOptionalChainingNullInChain(t *testing.T) {
+	v := New()
+	r, err := v.Run("var obj = {a: null}; obj?.a?.b")
+	if err != nil { t.Fatalf("error: %v", err) }
+	if !r.IsNullOrUndefined() { t.Errorf("expected undefined, got %s", r.String()) }
+}
+
+func TestNullishCoalescingWithNull(t *testing.T) {
+	v := New()
+	r, err := v.Run("var x = null; x ?? 'default'")
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.String() != "default" { t.Errorf("got %q, want %q", r.String(), "default") }
+}
+
+func TestNullishCoalescingWithZero(t *testing.T) {
+	v := New()
+	r, err := v.Run("var x = 0; x ?? 'default'")
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.Number() != 0 { t.Errorf("got %v, want 0", r.Number()) }
+}
+
+func TestNullishCoalescingWithEmptyString(t *testing.T) {
+	v := New()
+	r, err := v.Run("var x = ''; x ?? 'default'")
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.String() != "" { t.Errorf("got %q, want empty string", r.String()) }
+}

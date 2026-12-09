@@ -1570,6 +1570,17 @@ func (i *Interpreter) execute() (value.Value, error) {
 				i.push(value.Undefined())
 			}
 
+		case bytecode.OP_JUMP_IF_NOT_NULLISH:
+			// For optional chaining: if top of stack is NOT null/undefined, pop and jump
+			v := i.peek()
+			if v.IsNullOrUndefined() {
+				// Nullish: leave value on stack, don't jump (fall through to nullish path)
+			} else {
+				// Not nullish: pop the value and jump to property access
+				i.pop()
+				frame.pc = int(ins.Operand)
+			}
+
 		case bytecode.OP_HALT:
 			if i.sp > 0 {
 				return i.pop(), nil

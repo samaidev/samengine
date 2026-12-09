@@ -133,7 +133,8 @@ const (
 	// Generators
 	OP_YIELD          // yield value (on stack)
 	OP_YIELD_DELEGATE // yield* iterable (on stack)
-	OP_GENERATOR_RESUME // resume generator (operand: jump target after resume)
+	OP_GENERATOR_RESUME   // resume generator (operand: jump target after resume)
+	OP_JUMP_IF_NOT_NULLISH // if top of stack is NOT null/undefined, pop and jump (for ?.)
 )
 
 var opcodeNames = [...]string{

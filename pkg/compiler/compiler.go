@@ -1038,6 +1038,37 @@ func (c *Compiler) compileCall(n *ast.CallExpression) {
 	}
 	// Check if this is a method call (callee is MemberExpression)
 	if member, ok := n.Callee.(*ast.MemberExpression); ok {
+		if member.Optional || n.Optional {
+			// Optional method call: obj?.method(args)
+			// Stack: [obj]
+			c.compileExpression(member.Object)
+			c.emit(bytecode.OP_DUP, 0, 0) // [obj, obj]
+			notNullishJump := c.emit(bytecode.OP_JUMP_IF_NOT_NULLISH, 0, 0)
+			// Nullish path: pop both, push undefined
+			c.emit(bytecode.OP_POP, 0, 0) // [obj]
+			c.emit(bytecode.OP_POP, 0, 0) // []
+			c.emit(bytecode.OP_PUSH_UNDEFINED, 0, 0) // [undefined]
+			endJump := c.emit(bytecode.OP_JUMP, 0, 0)
+			// Not-nullish path: obj on stack (dup was popped)
+			c.fn.Patch(notNullishJump, int32(c.fn.CurrentPC()))
+			c.emit(bytecode.OP_DUP, 0, 0) // dup obj for this
+			if member.Computed {
+				c.compileExpression(member.Property)
+				c.emit(bytecode.OP_GET_ELEMENT, 0, 0)
+			} else {
+				nameIdx := c.emitString(member.Property.(*ast.Identifier).Name)
+				ic := c.allocICSlot()
+				c.emitWithIC(bytecode.OP_GET_PROPERTY, nameIdx, 0, ic)
+			}
+			// Stack: [obj, method]
+			for _, arg := range n.Arguments {
+				c.compileExpression(arg)
+			}
+			// Stack: [obj, method, args...]
+			c.emit(bytecode.OP_CALL_METHOD, int32(len(n.Arguments)), 0)
+			c.fn.Patch(endJump, int32(c.fn.CurrentPC()))
+			return
+		}
 		// Method call: push object as this, then get method
 		// Stack: [obj, method, args...]
 		c.compileExpression(member.Object)
@@ -1141,14 +1172,41 @@ func (c *Compiler) compileNew(n *ast.NewExpression) {
 
 func (c *Compiler) compileMember(n *ast.MemberExpression) {
 	c.compileExpression(n.Object)
-	if n.Computed {
-		c.compileExpression(n.Property)
-		c.emit(bytecode.OP_GET_ELEMENT, 0, 0)
+	if n.Optional {
+		// For optional chaining: if obj is null/undefined, short-circuit to undefined
+		// Stack: [obj]
+		c.emit(bytecode.OP_DUP, 0, 0) // [obj, obj]
+		// JUMP_IF_NOT_NULLISH: if NOT nullish, pop the dup and jump to property access
+		// If nullish, fall through (dup still on stack)
+		notNullishJump := c.emit(bytecode.OP_JUMP_IF_NOT_NULLISH, 0, 0)
+		// Nullish path: pop both obj and dup, push undefined
+		c.emit(bytecode.OP_POP, 0, 0) // [obj]
+		c.emit(bytecode.OP_POP, 0, 0) // []
+		c.emit(bytecode.OP_PUSH_UNDEFINED, 0, 0) // [undefined]
+		endJump := c.emit(bytecode.OP_JUMP, 0, 0) // skip the property access
+		// Not-nullish path: obj is on stack (dup was popped by JUMP_IF_NOT_NULLISH)
+		c.fn.Patch(notNullishJump, int32(c.fn.CurrentPC()))
+		if n.Computed {
+			c.compileExpression(n.Property)
+			c.emit(bytecode.OP_GET_ELEMENT, 0, 0)
+		} else {
+			if ident, ok := n.Property.(*ast.Identifier); ok {
+				idx := c.emitString(ident.Name)
+				icSlot := c.allocICSlot()
+				c.emitWithIC(bytecode.OP_GET_PROPERTY, idx, 0, icSlot)
+			}
+		}
+		c.fn.Patch(endJump, int32(c.fn.CurrentPC()))
 	} else {
-		if ident, ok := n.Property.(*ast.Identifier); ok {
-			idx := c.emitString(ident.Name)
-			icSlot := c.allocICSlot()
-			c.emitWithIC(bytecode.OP_GET_PROPERTY, idx, 0, icSlot)
+		if n.Computed {
+			c.compileExpression(n.Property)
+			c.emit(bytecode.OP_GET_ELEMENT, 0, 0)
+		} else {
+			if ident, ok := n.Property.(*ast.Identifier); ok {
+				idx := c.emitString(ident.Name)
+				icSlot := c.allocICSlot()
+				c.emitWithIC(bytecode.OP_GET_PROPERTY, idx, 0, icSlot)
+			}
 		}
 	}
 }
