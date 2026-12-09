@@ -1804,7 +1804,9 @@ func NewRealm() *Realm {
 					})
 				if item.IsObject() && item.Object().Class == "Promise" {
 					thenArgs := []value.Value{value.FunctionVal(thenFn)}
-					item.Object().Properties["then"].Function().Native(item, thenArgs)
+					if thenProp, ok := item.Object().Get("then"); ok && thenProp.IsFunction() {
+						thenProp.Function().Native(item, thenArgs)
+					}
 				} else {
 					// Non-promise: resolve immediately
 					results[idx] = item

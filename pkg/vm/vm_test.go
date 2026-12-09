@@ -1525,3 +1525,44 @@ func TestForOfLet(t *testing.T) {
 	if err != nil { t.Fatalf("error: %v", err) }
 	if r.Number() != 6 { t.Errorf("got %v, want 6", r.Number()) }
 }
+
+func TestPromiseResolveVal(t *testing.T) {
+	v := New()
+	r, err := v.Run("Promise.resolve(42).then(function(val) { return val })")
+	if err != nil { t.Fatalf("error: %v", err) }
+	if !r.IsObject() { t.Fatalf("expected object, got %d", r.Type()) }
+	val, _ := r.Object().InternalData["__value__"].(value.Value)
+	if val.Number() != 42 { t.Errorf("got %v, want 42", val.Number()) }
+}
+
+func TestPromiseChain(t *testing.T) {
+	v := New()
+	r, err := v.Run("Promise.resolve(1).then(function(v) { return v + 1 }).then(function(v) { return v * 2 })")
+	if err != nil { t.Fatalf("error: %v", err) }
+	val, _ := r.Object().InternalData["__value__"].(value.Value)
+	if val.Number() != 4 { t.Errorf("got %v, want 4", val.Number()) }
+}
+
+func TestPromiseConstructor(t *testing.T) {
+	v := New()
+	r, err := v.Run("new Promise(function(resolve) { resolve(10) }).then(function(v) { return v })")
+	if err != nil { t.Fatalf("error: %v", err) }
+	val, _ := r.Object().InternalData["__value__"].(value.Value)
+	if val.Number() != 10 { t.Errorf("got %v, want 10", val.Number()) }
+}
+
+func TestPromiseRejectCatch(t *testing.T) {
+	v := New()
+	r, err := v.Run("Promise.reject('error').catch(function(e) { return e })")
+	if err != nil { t.Fatalf("error: %v", err) }
+	val, _ := r.Object().InternalData["__value__"].(value.Value)
+	if val.String() != "error" { t.Errorf("got %q, want %q", val.String(), "error") }
+}
+
+func TestPromiseAll(t *testing.T) {
+	v := New()
+	r, err := v.Run("Promise.all([Promise.resolve(1), Promise.resolve(2), Promise.resolve(3)]).then(function(arr) { return arr[0] + arr[1] + arr[2] })")
+	if err != nil { t.Fatalf("error: %v", err) }
+	val, _ := r.Object().InternalData["__value__"].(value.Value)
+	if val.Number() != 6 { t.Errorf("got %v, want 6", val.Number()) }
+}
