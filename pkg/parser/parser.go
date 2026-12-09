@@ -615,10 +615,22 @@ func (p *Parser) parseVariableDeclarationNoSemi() *ast.VariableDeclaration {
 		BasePos: ast.BasePos{Loc: pos},
 		Kind:    kind,
 	}
-	name := p.parseIdentifier()
+	// Support destructuring patterns: [a, b] or {a, b}
+	var name ast.Expression
+	if p.current.Kind == token.LBRACKET {
+		name = p.parseArrayPattern()
+	} else if p.current.Kind == token.LBRACE {
+		name = p.parseObjectPattern()
+	} else {
+		name = p.parseIdentifier()
+	}
+	var nameIdent *ast.Identifier
+	if ident, ok := name.(*ast.Identifier); ok {
+		nameIdent = ident
+	}
 	declarator := &ast.VariableDeclarator{
 		BasePos: ast.BasePos{Loc: pos},
-		Name:    name,
+		Name:    nameIdent,
 	}
 	if p.current.Kind == token.ASSIGN {
 		p.advance()

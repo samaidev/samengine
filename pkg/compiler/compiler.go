@@ -236,11 +236,20 @@ func (c *Compiler) compileVariableDeclaration(n *ast.VariableDeclaration) {
 			}
 			continue
 		}
-		slot := c.currentScope().declare(d.Name.Name)
-		if d.Init != nil {
-			c.compileExpression(d.Init)
-			c.emit(bytecode.OP_STORE_LOCAL, int32(slot), 0)
+		if ident, ok := d.Name.(*ast.Identifier); ok {
+			slot := c.currentScope().declare(ident.Name)
+			if d.Init != nil {
+				c.compileExpression(d.Init)
+				c.emit(bytecode.OP_STORE_LOCAL, int32(slot), 0)
+			}
+		} else {
+			// Destructuring pattern
+			if d.Init != nil {
+				c.compileExpression(d.Init)
+				c.compileDestructuring(d.Name)
+			}
 		}
+		continue
 	}
 }
 
@@ -470,13 +479,18 @@ func (c *Compiler) compileForOf(n *ast.ForInStatement) {
 	// Check done
 	doneJump := c.emit(bytecode.OP_JUMP_IF_TRUE, 0, 0)
 	// Not done — assign value to left
-	if ident, ok := n.Left.(*ast.Identifier); ok {
-		slot, ok2 := c.currentScope().resolve(ident.Name)
+	switch left := n.Left.(type) {
+	case *ast.Identifier:
+		slot, ok2 := c.currentScope().resolve(left.Name)
 		if !ok2 {
-			slot = c.currentScope().declare(ident.Name)
+			slot = c.currentScope().declare(left.Name)
 		}
 		c.emit(bytecode.OP_STORE_LOCAL, int32(slot), 0)
-	} else {
+	case *ast.ArrayPattern, *ast.ObjectPattern:
+		c.compileDestructuring(left)
+	// Note: for (var x of ...) is handled by the parser which strips the var keyword
+	// and produces an Identifier or pattern as Left directly
+	default:
 		c.emit(bytecode.OP_POP, 0, 0)
 	}
 	// Compile body
@@ -1491,10 +1505,11 @@ func (c *Compiler) compileExport(n *ast.ExportDeclaration) {
 		switch decl := n.Declaration.(type) {
 		case *ast.VariableDeclaration:
 			for _, d := range decl.Declarations {
-				ident := d.Name
-				c.compileIdentifier(ident)
-				nameIdx := c.emitString(ident.Name)
-				c.emit(bytecode.OP_EXPORT, nameIdx, 0)
+				if ident, ok := d.Name.(*ast.Identifier); ok {
+					c.compileIdentifier(ident)
+					nameIdx := c.emitString(ident.Name)
+					c.emit(bytecode.OP_EXPORT, nameIdx, 0)
+				}
 			}
 		case *ast.FunctionDeclaration:
 			if decl.Name != nil {

@@ -239,7 +239,7 @@ func (d *VariableDeclaration) declarationNode() {}
 
 type VariableDeclarator struct {
 	BasePos
-	Name *Identifier
+	Name Expression // *Identifier or *ArrayPattern or *ObjectPattern
 	Init Expression // nil for uninitialized
 }
 

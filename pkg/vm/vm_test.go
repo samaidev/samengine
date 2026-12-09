@@ -1468,3 +1468,11 @@ func TestNumericSeparatorDecimal(t *testing.T) {
 	if err != nil { t.Fatalf("error: %v", err) }
 	if r.Number() != 1000.5 { t.Errorf("got %v, want 1000.5", r.Number()) }
 }
+
+
+func TestNumericSeparatorFloat(t *testing.T) {
+	v := New()
+	r, err := v.Run("1_000.5")
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.Number() != 1000.5 { t.Errorf("got %v, want 1000.5", r.Number()) }
+}
