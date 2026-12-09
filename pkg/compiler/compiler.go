@@ -63,16 +63,6 @@ func New() *Compiler {
 	return c
 }
 
-// Compile parses and compiles source into a bytecode Function.
-func Compile(program *ast.Program) (*bytecode.Function, error) {
-	c := New()
-	for _, stmt := range program.Body {
-		c.compileStatement(stmt)
-	}
-	c.emit(bytecode.OP_HALT, 0, 0)
-	c.fn.LocalCount = c.scopes[0].NextSlot
-	return c.fn, nil
-}
 
 // --- emit helpers ---
 
@@ -104,10 +94,23 @@ func (c *Compiler) currentScope() *Scope {
 
 func (c *Compiler) pushScope(isFunction bool) {
 	parent := c.currentScope()
-	c.scopes = append(c.scopes, newScope(parent, isFunction))
+	s := newScope(parent, isFunction)
+	if !isFunction {
+		s.NextSlot = parent.NextSlot
+	}
+	c.scopes = append(c.scopes, s)
 }
 
 func (c *Compiler) popScope() {
+	if len(c.scopes) > 1 {
+		s := c.scopes[len(c.scopes)-1]
+		if !s.IsFunction {
+			parent := c.scopes[len(c.scopes)-2]
+			if s.NextSlot > parent.NextSlot {
+				parent.NextSlot = s.NextSlot
+			}
+		}
+	}
 	c.scopes = c.scopes[:len(c.scopes)-1]
 }
 
@@ -120,7 +123,7 @@ func (c *Compiler) compileStatement(node ast.Statement) {
 	switch n := node.(type) {
 	case *ast.ExpressionStatement:
 		c.compileExpression(n.Expression)
-		c.emit(bytecode.OP_POP, 0, 0)
+		// Don't POP here — Compile() handles popping between statements
 	case *ast.VariableDeclaration:
 		c.compileVariableDeclaration(n)
 	case *ast.FunctionDeclaration:
@@ -177,6 +180,9 @@ func (c *Compiler) compileFunctionDeclaration(n *ast.FunctionDeclaration) {
 		_ = i
 		_ = slot
 	}
+	// Declare function name in function scope for recursion support
+	selfSlot := c.currentScope().declare(n.Name.Name)
+	subFn.SelfSlot = selfSlot
 	// Compile body in sub-function context
 	prevFn := c.fn
 	c.fn = subFn
@@ -185,9 +191,9 @@ func (c *Compiler) compileFunctionDeclaration(n *ast.FunctionDeclaration) {
 	}
 	c.emit(bytecode.OP_RETURN_UNDEF, 0, 0)
 	c.fn = prevFn
+	subFn.LocalCount = c.currentScope().NextSlot
 	c.popScope()
 
-	subFn.LocalCount = c.currentScope().NextSlot
 	idx := c.fn.AddConstant(subFn)
 	slot := c.currentScope().declare(n.Name.Name)
 	c.emit(bytecode.OP_PUSH_FUNC, idx, 0)
@@ -382,7 +388,11 @@ func (c *Compiler) compileLiteral(n *ast.Literal) {
 		idx := c.emitString(v)
 		c.emit(bytecode.OP_PUSH_STRING, idx, 0)
 	case nil:
-		c.emit(bytecode.OP_PUSH_NULL, 0, 0)
+		if n.Raw == "undefined" {
+			c.emit(bytecode.OP_PUSH_UNDEFINED, 0, 0)
+		} else {
+			c.emit(bytecode.OP_PUSH_NULL, 0, 0)
+		}
 	default:
 		c.emit(bytecode.OP_PUSH_UNDEFINED, 0, 0)
 	}
@@ -460,7 +470,7 @@ func (c *Compiler) compileLogical(n *ast.LogicalExpression) {
 		c.compileExpression(n.Right)
 		c.fn.Patch(jump, int32(c.fn.CurrentPC()))
 	case "??":
-		jump := c.emit(bytecode.OP_JUMP_IF_NULL, 0, 0)
+		jump := c.emit(bytecode.OP_NULLISH, 0, 0)
 		c.compileExpression(n.Right)
 		c.fn.Patch(jump, int32(c.fn.CurrentPC()))
 	}
@@ -498,6 +508,7 @@ func (c *Compiler) compileUpdate(n *ast.UpdateExpression) {
 				} else {
 					c.emit(bytecode.OP_DEC, 0, 0)
 				}
+				c.emit(bytecode.OP_DUP, 0, 0)
 				c.emit(bytecode.OP_STORE_LOCAL, int32(slot), 0)
 			} else {
 				c.emit(bytecode.OP_DUP, 0, 0)
@@ -669,8 +680,8 @@ func (c *Compiler) compileFunctionExpression(n *ast.FunctionExpression) {
 	}
 	c.emit(bytecode.OP_RETURN_UNDEF, 0, 0)
 	c.fn = prevFn
-	c.popScope()
 	subFn.LocalCount = c.currentScope().NextSlot
+	c.popScope()
 	idx := c.fn.AddConstant(subFn)
 	c.emit(bytecode.OP_PUSH_FUNC, idx, 0)
 }
@@ -694,8 +705,8 @@ func (c *Compiler) compileArrowFunction(n *ast.ArrowFunctionExpression) {
 		c.emit(bytecode.OP_RETURN, 0, 0)
 	}
 	c.fn = prevFn
-	c.popScope()
 	subFn.LocalCount = c.currentScope().NextSlot
+	c.popScope()
 	idx := c.fn.AddConstant(subFn)
 	c.emit(bytecode.OP_PUSH_FUNC, idx, 0)
 }

@@ -3,6 +3,7 @@ package interpreter
 import (
 	"fmt"
 	"math"
+	"strings"
 
 	"github.com/samaidev/samengine/pkg/bytecode"
 	"github.com/samaidev/samengine/pkg/value"
@@ -331,31 +332,87 @@ func (i *Interpreter) execute() (value.Value, error) {
 		// --- Function calls ---
 		case bytecode.OP_CALL:
 			argCount := int(ins.Operand)
+			callee := i.pop()
 			args := make([]value.Value, argCount)
 			for j := argCount - 1; j >= 0; j-- {
 				args[j] = i.pop()
 			}
-			callee := i.pop()
-			result := i.callValue(callee, value.Undefined(), args)
-			i.push(result)
+			if !callee.IsFunction() {
+				i.push(value.Undefined())
+				continue
+			}
+			fn := callee.Function()
+			if fn.IsNative {
+				i.push(fn.Native(value.Undefined(), args))
+				continue
+			}
+			if fn.Closure != nil {
+				if bf, ok := fn.Closure.Bytecode.(*bytecode.Function); ok {
+					newFrame := &Frame{
+						fn:      bf,
+						pc:      0,
+						locals:  make([]value.Value, bf.LocalCount),
+						thisVal: value.Undefined(),
+					}
+					for j := 0; j < bf.ParamCount && j < len(args); j++ {
+						newFrame.locals[j] = args[j]
+					}
+					if bf.SelfSlot >= 0 && bf.SelfSlot < len(newFrame.locals) {
+						newFrame.locals[bf.SelfSlot] = callee
+					}
+					i.pushFrame(newFrame)
+					frame = newFrame
+					code = frame.fn.Instructions
+					continue
+				}
+			}
+			i.push(value.Undefined())
 		case bytecode.OP_NEW:
 			argCount := int(ins.Operand)
+			callee := i.pop()
 			args := make([]value.Value, argCount)
 			for j := argCount - 1; j >= 0; j-- {
 				args[j] = i.pop()
 			}
-			callee := i.pop()
-			// Create new object with prototype
+			if !callee.IsFunction() {
+				i.push(value.Undefined())
+				continue
+			}
+			fn := callee.Function()
 			obj := value.NewObject()
-			if callee.IsFunction() && callee.Function().Prototype != nil {
-				obj.Prototype = callee.Function().Prototype
+			if fn.Prototype != nil {
+				obj.Prototype = fn.Prototype
 			}
-			result := i.callValue(callee, value.ObjectVal(obj), args)
-			if result.IsObject() {
-				i.push(result)
-			} else {
-				i.push(value.ObjectVal(obj))
+			if fn.IsNative {
+				result := fn.Native(value.ObjectVal(obj), args)
+				if result.IsObject() {
+					i.push(result)
+				} else {
+					i.push(value.ObjectVal(obj))
+				}
+				continue
 			}
+			if fn.Closure != nil {
+				if bf, ok := fn.Closure.Bytecode.(*bytecode.Function); ok {
+					newFrame := &Frame{
+						fn:      bf,
+						pc:      0,
+						locals:  make([]value.Value, bf.LocalCount),
+						thisVal: value.ObjectVal(obj),
+					}
+					for j := 0; j < bf.ParamCount && j < len(args); j++ {
+						newFrame.locals[j] = args[j]
+					}
+					if bf.SelfSlot >= 0 && bf.SelfSlot < len(newFrame.locals) {
+						newFrame.locals[bf.SelfSlot] = callee
+					}
+					i.pushFrame(newFrame)
+						frame = newFrame
+						code = frame.fn.Instructions
+						continue
+				}
+			}
+			i.push(value.ObjectVal(obj))
 		case bytecode.OP_RETURN:
 			v := i.pop()
 			i.popFrame()
@@ -509,19 +566,17 @@ func (i *Interpreter) callValue(callee value.Value, thisVal value.Value, args []
 }
 
 func (i *Interpreter) getStringProperty(str value.Value, name string) value.Value {
+	strVal := str.String()
 	switch name {
 	case "length":
-		return value.Number(float64(len(str.String())))
-	case "charAt", "substring", "slice", "indexOf":
-		// Return native function bound to string
+		return value.Number(float64(len(strVal)))
+	case "charAt", "substring", "slice", "indexOf", "toUpperCase", "toLowerCase", "includes", "split", "trim", "repeat", "replace", "startsWith", "endsWith":
 		return value.FunctionVal(&value.Function{
 			Name:     name,
 			IsNative: true,
 			Native: func(this value.Value, args []value.Value) value.Value {
-				s := this.String()
+				s := strVal
 				switch name {
-				case "length":
-					return value.Number(float64(len(s)))
 				case "charAt":
 					if len(args) > 0 {
 						idx := int(args[0].ToNumber())
@@ -530,6 +585,51 @@ func (i *Interpreter) getStringProperty(str value.Value, name string) value.Valu
 						}
 					}
 					return value.String("")
+				case "toUpperCase":
+					return value.String(strings.ToUpper(s))
+				case "toLowerCase":
+					return value.String(strings.ToLower(s))
+				case "includes":
+					if len(args) > 0 {
+						return value.Bool(strings.Contains(s, args[0].ToString()))
+					}
+					return value.False()
+				case "indexOf":
+					if len(args) > 0 {
+						return value.Number(float64(strings.Index(s, args[0].ToString())))
+					}
+					return value.Number(-1)
+				case "slice":
+					start := 0
+					end := len(s)
+					if len(args) > 0 { start = int(args[0].ToNumber()) }
+					if len(args) > 1 { end = int(args[1].ToNumber()) }
+					if start < 0 { start = len(s) + start }
+					if end < 0 { end = len(s) + end }
+					if start < 0 { start = 0 }
+					if end > len(s) { end = len(s) }
+					if start >= end { return value.String("") }
+					return value.String(s[start:end])
+				case "split":
+					if len(args) == 0 { return value.ObjectVal(value.NewArray([]value.Value{value.String(s)})) }
+					parts := strings.Split(s, args[0].ToString())
+					vals := make([]value.Value, len(parts))
+					for i, p := range parts { vals[i] = value.String(p) }
+					return value.ObjectVal(value.NewArray(vals))
+				case "trim":
+					return value.String(strings.TrimSpace(s))
+				case "repeat":
+					if len(args) > 0 { return value.String(strings.Repeat(s, int(args[0].ToNumber()))) }
+					return value.String(s)
+				case "replace":
+					if len(args) > 1 { return value.String(strings.ReplaceAll(s, args[0].ToString(), args[1].ToString())) }
+					return value.String(s)
+				case "startsWith":
+					if len(args) > 0 { return value.Bool(strings.HasPrefix(s, args[0].ToString())) }
+					return value.False()
+				case "endsWith":
+					if len(args) > 0 { return value.Bool(strings.HasSuffix(s, args[0].ToString())) }
+					return value.False()
 				}
 				return value.Undefined()
 			},

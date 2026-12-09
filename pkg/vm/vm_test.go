@@ -1,0 +1,428 @@
+package vm
+
+import (
+	"testing"
+
+	"github.com/samaidev/samengine/pkg/value"
+)
+
+func TestArithmetic(t *testing.T) {
+	tests := []struct {
+		src    string
+		expect float64
+	}{
+		{"1 + 2", 3},
+		{"10 - 4", 6},
+		{"3 * 4", 12},
+		{"20 / 4", 5},
+		{"7 % 3", 1},
+		{"2 ** 10", 1024},
+		{"-5 + 3", -2},
+		{"(1 + 2) * 3", 9},
+		{"1 + 2 * 3", 7},
+		{"10 / 2 + 3", 8},
+	}
+
+	for _, tt := range tests {
+		v := New()
+		result, err := v.Run(tt.src)
+		if err != nil {
+			t.Errorf("Run(%q) error: %v", tt.src, err)
+			continue
+		}
+		if !result.IsNumber() {
+			t.Errorf("Run(%q) = %s (type %s), want number", tt.src, result.ToString(), result.Type())
+			continue
+		}
+		if result.Number() != tt.expect {
+			t.Errorf("Run(%q) = %v, want %v", tt.src, result.Number(), tt.expect)
+		}
+	}
+}
+
+func TestStringConcat(t *testing.T) {
+	v := New()
+	result, err := v.Run(`"hello" + " " + "world"`)
+	if err != nil {
+		t.Fatalf("error: %v", err)
+	}
+	if !result.IsString() {
+		t.Fatalf("expected string, got %s", result.Type())
+	}
+	if result.String() != "hello world" {
+		t.Errorf("got %q, want %q", result.String(), "hello world")
+	}
+}
+
+func TestVariables(t *testing.T) {
+	v := New()
+	result, err := v.Run("var x = 42; var y = 8; x + y")
+	if err != nil {
+		t.Fatalf("error: %v", err)
+	}
+	if result.Number() != 50 {
+		t.Errorf("got %v, want 50", result.Number())
+	}
+}
+
+func TestComparison(t *testing.T) {
+	tests := []struct {
+		src    string
+		expect bool
+	}{
+		{"1 < 2", true},
+		{"2 < 1", false},
+		{"3 == 3", true},
+		{"3 === 3", true},
+		{"3 !== 4", true},
+		{"5 >= 5", true},
+		{"5 <= 4", false},
+		{"1 != 2", true},
+	}
+
+	for _, tt := range tests {
+		v := New()
+		result, err := v.Run(tt.src)
+		if err != nil {
+			t.Errorf("Run(%q) error: %v", tt.src, err)
+			continue
+		}
+		if !result.IsBoolean() {
+			t.Errorf("Run(%q) = type %s, want boolean", tt.src, result.Type())
+			continue
+		}
+		if result.Bool() != tt.expect {
+			t.Errorf("Run(%q) = %v, want %v", tt.src, result.Bool(), tt.expect)
+		}
+	}
+}
+
+func TestIfStatement(t *testing.T) {
+	v := New()
+	result, err := v.Run("var x = 10; if (x > 5) { x + 1 } else { x - 1 }")
+	if err != nil {
+		t.Fatalf("error: %v", err)
+	}
+	if result.Number() != 11 {
+		t.Errorf("got %v, want 11", result.Number())
+	}
+}
+
+func TestWhileLoop(t *testing.T) {
+	v := New()
+	result, err := v.Run("var sum = 0; var i = 1; while (i <= 10) { sum = sum + i; i = i + 1 } sum")
+	if err != nil {
+		t.Fatalf("error: %v", err)
+	}
+	if result.Number() != 55 {
+		t.Errorf("got %v, want 55", result.Number())
+	}
+}
+
+func TestForLoop(t *testing.T) {
+	v := New()
+	result, err := v.Run("var sum = 0; for (var i = 0; i < 5; i = i + 1) { sum = sum + i } sum")
+	if err != nil {
+		t.Fatalf("error: %v", err)
+	}
+	if result.Number() != 10 {
+		t.Errorf("got %v, want 10", result.Number())
+	}
+}
+
+func TestFunctionDeclaration(t *testing.T) {
+	v := New()
+	result, err := v.Run("function add(a, b) { return a + b } add(3, 4)")
+	if err != nil {
+		t.Fatalf("error: %v", err)
+	}
+	if result.Number() != 7 {
+		t.Errorf("got %v, want 7", result.Number())
+	}
+}
+
+func TestFunctionExpression(t *testing.T) {
+	v := New()
+	result, err := v.Run("var mul = function(a, b) { return a * b }; mul(3, 4)")
+	if err != nil {
+		t.Fatalf("error: %v", err)
+	}
+	if result.Number() != 12 {
+		t.Errorf("got %v, want 12", result.Number())
+	}
+}
+
+func TestLogicalOperators(t *testing.T) {
+	tests := []struct {
+		src    string
+		expect bool
+	}{
+		{"true && true", true},
+		{"true && false", false},
+		{"false || true", true},
+		{"false || false", false},
+		{"!false", true},
+		{"!true", false},
+	}
+
+	for _, tt := range tests {
+		v := New()
+		result, err := v.Run(tt.src)
+		if err != nil {
+			t.Errorf("Run(%q) error: %v", tt.src, err)
+			continue
+		}
+		if result.Bool() != tt.expect {
+			t.Errorf("Run(%q) = %v, want %v", tt.src, result.Bool(), tt.expect)
+		}
+	}
+}
+
+func TestArrayLiteral(t *testing.T) {
+	v := New()
+	result, err := v.Run("[1, 2, 3]")
+	if err != nil {
+		t.Fatalf("error: %v", err)
+	}
+	if !result.IsObject() || !result.Object().IsArray {
+		t.Fatalf("expected array, got %s", result.Type())
+	}
+	if len(result.Object().ArrayData) != 3 {
+		t.Errorf("got len=%d, want 3", len(result.Object().ArrayData))
+	}
+}
+
+func TestObjectLiteral(t *testing.T) {
+	v := New()
+	result, err := v.Run("var obj = {name: 'SamEngine', version: 1}; obj.name")
+	if err != nil {
+		t.Fatalf("error: %v", err)
+	}
+	if result.String() != "SamEngine" {
+		t.Errorf("got %q, want %q", result.String(), "SamEngine")
+	}
+}
+
+func TestConsoleLog(t *testing.T) {
+	v := New()
+	_, err := v.Run("console.log('hello')")
+	if err != nil {
+		t.Fatalf("error: %v", err)
+	}
+}
+
+func TestBitwise(t *testing.T) {
+	tests := []struct {
+		src    string
+		expect float64
+	}{
+		{"5 & 3", 1},
+		{"5 | 2", 7},
+		{"5 ^ 1", 4},
+		{"~0", -1},
+		{"1 << 4", 16},
+		{"256 >> 2", 64},
+	}
+
+	for _, tt := range tests {
+		v := New()
+		result, err := v.Run(tt.src)
+		if err != nil {
+			t.Errorf("Run(%q) error: %v", tt.src, err)
+			continue
+		}
+		if result.Number() != tt.expect {
+			t.Errorf("Run(%q) = %v, want %v", tt.src, result.Number(), tt.expect)
+		}
+	}
+}
+
+func TestConditionalExpression(t *testing.T) {
+	v := New()
+	result, err := v.Run("var x = 5; x > 3 ? 'big' : 'small'")
+	if err != nil {
+		t.Fatalf("error: %v", err)
+	}
+	if result.String() != "big" {
+		t.Errorf("got %q, want %q", result.String(), "big")
+	}
+}
+
+func TestTypeof(t *testing.T) {
+	v := New()
+	result, err := v.Run("typeof 42")
+	if err != nil {
+		t.Fatalf("error: %v", err)
+	}
+	if result.String() != "number" {
+		t.Errorf("got %q, want %q", result.String(), "number")
+	}
+}
+
+func TestNestedFunctions(t *testing.T) {
+	v := New()
+	result, err := v.Run(`
+		function outer(x) {
+			function inner(y) {
+				return y * 2
+			}
+			return inner(x) + 1
+		}
+		outer(10)
+	`)
+	if err != nil {
+		t.Fatalf("error: %v", err)
+	}
+	if result.Number() != 21 {
+		t.Errorf("got %v, want 21", result.Number())
+	}
+}
+
+func TestRecursion(t *testing.T) {
+	v := New()
+	result, err := v.Run(`
+		function fib(n) {
+			if (n < 2) { return n }
+			return fib(n - 1) + fib(n - 2)
+		}
+		fib(10)
+	`)
+	if err != nil {
+		t.Fatalf("error: %v", err)
+	}
+	if result.Number() != 55 {
+		t.Errorf("got %v, want 55", result.Number())
+	}
+}
+
+func TestAssignmentOperators(t *testing.T) {
+	v := New()
+	result, err := v.Run("var x = 10; x += 5; x -= 3; x *= 2; x")
+	if err != nil {
+		t.Fatalf("error: %v", err)
+	}
+	// 10 + 5 = 15, 15 - 3 = 12, 12 * 2 = 24
+	if result.Number() != 24 {
+		t.Errorf("got %v, want 24", result.Number())
+	}
+}
+
+func TestStringMethods(t *testing.T) {
+	v := New()
+	result, err := v.Run(`"hello".toUpperCase()`)
+	if err != nil {
+		t.Fatalf("error: %v", err)
+	}
+	if result.String() != "HELLO" {
+		t.Errorf("got %q, want %q", result.String(), "HELLO")
+	}
+}
+
+func TestMathFloor(t *testing.T) {
+	v := New()
+	result, err := v.Run("Math.floor(3.7)")
+	if err != nil {
+		t.Fatalf("error: %v", err)
+	}
+	if result.Number() != 3 {
+		t.Errorf("got %v, want 3", result.Number())
+	}
+}
+
+func TestNullAndUndefined(t *testing.T) {
+	v := New()
+	result, err := v.Run("null")
+	if err != nil {
+		t.Fatalf("error: %v", err)
+	}
+	if !result.IsNull() {
+		t.Errorf("expected null, got %s", result.Type())
+	}
+
+	v2 := New()
+	result2, err := v2.Run("undefined")
+	if err != nil {
+		t.Fatalf("error: %v", err)
+	}
+	if !result2.IsUndefined() {
+		t.Errorf("expected undefined, got %s", result2.Type())
+	}
+}
+
+func TestNullishCoalescing(t *testing.T) {
+	v := New()
+	result, err := v.Run("null ?? 'default'")
+	if err != nil {
+		t.Fatalf("error: %v", err)
+	}
+	if result.String() != "default" {
+		t.Errorf("got %q, want %q", result.String(), "default")
+	}
+}
+
+func TestIncrementDecrement(t *testing.T) {
+	v := New()
+	result, err := v.Run("var x = 5; x++; x")
+	if err != nil {
+		t.Fatalf("error: %v", err)
+	}
+	if result.Number() != 6 {
+		t.Errorf("got %v, want 6", result.Number())
+	}
+
+	v2 := New()
+	result2, err := v2.Run("var x = 5; --x; x")
+	if err != nil {
+		t.Fatalf("error: %v", err)
+	}
+	if result2.Number() != 4 {
+		t.Errorf("got %v, want 4", result2.Number())
+	}
+}
+
+func TestArrayLength(t *testing.T) {
+	v := New()
+	result, err := v.Run("[1, 2, 3, 4].length")
+	if err != nil {
+		t.Fatalf("error: %v", err)
+	}
+	if result.Number() != 4 {
+		t.Errorf("got %v, want 4", result.Number())
+	}
+}
+
+func TestArrayIndex(t *testing.T) {
+	v := New()
+	result, err := v.Run("var arr = [10, 20, 30]; arr[1]")
+	if err != nil {
+		t.Fatalf("error: %v", err)
+	}
+	if result.Number() != 20 {
+		t.Errorf("got %v, want 20", result.Number())
+	}
+}
+
+func TestJSONStringify(t *testing.T) {
+	v := New()
+	result, err := v.Run(`JSON.stringify({a: 1, b: "hello"})`)
+	if err != nil {
+		t.Fatalf("error: %v", err)
+	}
+	// Should contain "a":1 and "b":"hello"
+	s := result.String()
+	if !contains(s, `"a":1`) || !contains(s, `"b":"hello"`) {
+		t.Errorf("got %q, expected JSON with a:1 and b:hello", s)
+	}
+}
+
+func contains(s, substr string) bool {
+	for i := 0; i+len(substr) <= len(s); i++ {
+		if s[i:i+len(substr)] == substr {
+			return true
+		}
+	}
+	return false
+}
+
+// Ensure value package is referenced
+var _ = value.Undefined

@@ -857,6 +857,7 @@ func (p *Parser) parseConditionalExpression() ast.Expression {
 // binaryPrecedence maps token kinds to operator precedence.
 var binaryPrecedence = map[token.TokenKind]int{
 	token.PIPEPIPE:     1,
+	token.QUESTIONQUESTION: 1,
 	token.AMPAMP:       2,
 	token.PIPE:         3,
 	token.CARET:        4,

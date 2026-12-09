@@ -1,0 +1,24 @@
+package compiler
+
+import (
+	"github.com/samaidev/samengine/pkg/ast"
+	"github.com/samaidev/samengine/pkg/bytecode"
+)
+
+// Compile parses and compiles source into a bytecode Function.
+func Compile(program *ast.Program) (*bytecode.Function, error) {
+	c := New()
+	for i, stmt := range program.Body {
+		c.compileStatement(stmt)
+		// If this is an ExpressionStatement, it leaves a value on stack.
+		// For all but the last statement, pop it.
+		if _, isExpr := stmt.(*ast.ExpressionStatement); isExpr {
+			if i < len(program.Body)-1 {
+				c.emit(bytecode.OP_POP, 0, 0)
+			}
+		}
+	}
+	c.emit(bytecode.OP_HALT, 0, 0)
+	c.fn.LocalCount = c.scopes[0].NextSlot
+	return c.fn, nil
+}

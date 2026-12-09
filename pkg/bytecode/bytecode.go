@@ -223,6 +223,7 @@ type Function struct {
 	Constants    []interface{} // float64, string, etc.
 	ParamCount   int
 	LocalCount   int
+	SelfSlot     int // slot for function name (for recursion), -1 if none
 	StackDepth   int
 	IsGenerator  bool
 	IsAsync      bool
@@ -234,6 +235,7 @@ func NewFunction(name string, paramCount int) *Function {
 	return &Function{
 		Name:       name,
 		ParamCount: paramCount,
+		SelfSlot:   -1,
 		SourceMap:  make(map[int]int),
 	}
 }
