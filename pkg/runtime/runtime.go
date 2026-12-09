@@ -1367,6 +1367,94 @@ func NewRealm() *Realm {
 	symbolFn.Properties = symbolCtor.Properties
 	r.Global.Properties["Symbol"] = value.FunctionVal(symbolFn)
 
+
+	// --- Reflect ---
+	reflectObj := value.NewObject()
+	reflectObj.Set("get", value.FunctionVal(value.NewFunction("get",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) < 2 || !args[0].IsObject() {
+				return value.Undefined()
+			}
+			key := args[1].ToString()
+			if v, ok := args[0].Object().Get(key); ok {
+				return v
+			}
+			return value.Undefined()
+		})))
+	reflectObj.Set("set", value.FunctionVal(value.NewFunction("set",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) < 3 || !args[0].IsObject() {
+				return value.Bool(false)
+			}
+			key := args[1].ToString()
+			args[0].Object().Set(key, args[2])
+			return value.Bool(true)
+		})))
+	reflectObj.Set("has", value.FunctionVal(value.NewFunction("has",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) < 2 || !args[0].IsObject() {
+				return value.Bool(false)
+			}
+			_, ok := args[0].Object().Get(args[1].ToString())
+			return value.Bool(ok)
+		})))
+	reflectObj.Set("deleteProperty", value.FunctionVal(value.NewFunction("deleteProperty",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) < 2 || !args[0].IsObject() {
+				return value.Bool(false)
+			}
+			return value.Bool(args[0].Object().Delete(args[1].ToString()))
+		})))
+	reflectObj.Set("ownKeys", value.FunctionVal(value.NewFunction("ownKeys",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) < 1 || !args[0].IsObject() {
+				return value.ObjectVal(value.NewArray(nil))
+			}
+			keys := args[0].Object().Keys()
+			elems := make([]value.Value, len(keys))
+			for i, k := range keys {
+				elems[i] = value.String(k)
+			}
+			return value.ObjectVal(value.NewArray(elems))
+		})))
+	reflectObj.Set("apply", value.FunctionVal(value.NewFunction("apply",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) < 1 || !args[0].IsFunction() {
+				return value.Undefined()
+			}
+			fn := args[0].Function()
+			thisArg := value.Undefined()
+			if len(args) > 1 {
+				thisArg = args[1]
+			}
+			var callArgs []value.Value
+			if len(args) > 2 && args[2].IsObject() && args[2].Object().IsArray {
+				callArgs = args[2].Object().ArrayData
+			}
+			if fn.IsNative {
+				return fn.Native(thisArg, callArgs)
+			}
+			return value.Undefined()
+		})))
+	reflectObj.Set("construct", value.FunctionVal(value.NewFunction("construct",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) < 1 || !args[0].IsFunction() {
+				return value.Undefined()
+			}
+			// Simplified: just call the function with new
+			fn := args[0].Function()
+			thisArg := value.Undefined()
+			var callArgs []value.Value
+			if len(args) > 1 && args[1].IsObject() && args[1].Object().IsArray {
+				callArgs = args[1].Object().ArrayData
+			}
+			if fn.IsNative {
+				return fn.Native(thisArg, callArgs)
+			}
+			return value.Undefined()
+		})))
+	r.Global.Properties["Reflect"] = value.ObjectVal(reflectObj)
+
 	return r
 }
 

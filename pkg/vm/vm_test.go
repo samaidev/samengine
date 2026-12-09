@@ -1058,3 +1058,60 @@ func TestSymbolAsPropertyKey(t *testing.T) {
 	if err != nil { t.Fatalf("error: %v", err) }
 	if r.Number() != 42 { t.Errorf("got %v, want 42", r.Number()) }
 }
+
+func TestReflectGet(t *testing.T) {
+	v := New()
+	r, err := v.Run(`Reflect.get({x: 42}, "x")`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.Number() != 42 { t.Errorf("got %v, want 42", r.Number()) }
+}
+
+func TestReflectSet(t *testing.T) {
+	v := New()
+	r, err := v.Run(`var obj = {}; Reflect.set(obj, "x", 99); obj.x`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.Number() != 99 { t.Errorf("got %v, want 99", r.Number()) }
+}
+
+func TestReflectHas(t *testing.T) {
+	v := New()
+	r, err := v.Run(`Reflect.has({x: 1}, "x")`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if !r.ToBoolean() { t.Error("Reflect.has should return true") }
+}
+
+func TestReflectOwnKeys(t *testing.T) {
+	v := New()
+	r, err := v.Run(`Reflect.ownKeys({a: 1, b: 2}).length`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.Number() != 2 { t.Errorf("got %v, want 2", r.Number()) }
+}
+
+func TestReflectDeleteProperty(t *testing.T) {
+	v := New()
+	r, err := v.Run(`var obj = {x: 1}; Reflect.deleteProperty(obj, "x"); obj.x`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if !r.IsUndefined() { t.Errorf("got %v, want undefined", r) }
+}
+
+func TestComputedPropertyAccess(t *testing.T) {
+	v := New()
+	r, err := v.Run("var obj = {}; obj['key'] = 42; obj['key']")
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.Number() != 42 { t.Errorf("got %v, want 42", r.Number()) }
+}
+
+func TestDebugSymbolKey(t *testing.T) {
+	v := New()
+	// Test 1: Simple computed property with string key
+	r1, err := v.Run(`var obj = {}; obj["key"] = 42; obj["key"]`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	t.Logf("string key: got %v, want 42", r1.Number())
+	if r1.Number() != 42 { t.Errorf("string key: got %v, want 42", r1.Number()) }
+
+	// Test 2: Computed property with variable string key
+	r2, err := v.Run(`var k = "key"; var obj2 = {}; obj2[k] = 42; obj2[k]`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	t.Logf("var key: got %v, want 42", r2.Number())
+	if r2.Number() != 42 { t.Errorf("var key: got %v, want 42", r2.Number()) }
+}

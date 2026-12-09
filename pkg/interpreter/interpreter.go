@@ -948,7 +948,8 @@ func (i *Interpreter) execute() (value.Value, error) {
 			if obj.IsObject() {
 				var key string
 				if idx.IsSymbol() && idx.Symbol() != nil {
-					key = idx.Symbol().Description
+					// Use a unique key based on the Symbol's ID
+					key = fmt.Sprintf("Symbol(%d)", idx.Symbol().ID)
 				} else {
 					key = idx.ToString()
 				}
@@ -970,13 +971,13 @@ func (i *Interpreter) execute() (value.Value, error) {
 				i.push(value.Undefined())
 			}
 		case bytecode.OP_SET_ELEMENT:
-			idx := i.pop()
 			val := i.pop()
+			idx := i.pop()
 			obj := i.pop()
 			if obj.IsObject() {
 				var key string
 				if idx.IsSymbol() && idx.Symbol() != nil {
-					key = idx.Symbol().Description
+					key = fmt.Sprintf("Symbol(%d)", idx.Symbol().ID)
 				} else {
 					key = idx.ToString()
 				}

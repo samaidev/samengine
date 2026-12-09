@@ -549,6 +549,12 @@ func (o *Object) Delete(name string) bool {
 			break
 		}
 	}
+	// Also clear the slot in Slots (HiddenClass optimization)
+	if o.HiddenClass != nil {
+		if slot := o.HiddenClass.SlotFor(name); slot >= 0 && slot < len(o.Slots) {
+			o.Slots[slot] = Undefined()
+		}
+	}
 	return true
 }
 
