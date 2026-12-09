@@ -493,7 +493,9 @@ func (p *Parser) parseForStatement() ast.Statement {
 		p.expect(token.RPAREN)
 		body := p.parseStatement()
 		var left ast.Expression
-		if es, ok := initStmt.(*ast.ExpressionStatement); ok {
+		if vd, ok := initStmt.(*ast.VariableDeclaration); ok && len(vd.Declarations) > 0 {
+			left = vd.Declarations[0].Name
+		} else if es, ok := initStmt.(*ast.ExpressionStatement); ok {
 			left = es.Expression
 		}
 		return &ast.ForInStatement{

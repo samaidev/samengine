@@ -356,6 +356,54 @@ func (i *Interpreter) execute() (value.Value, error) {
 		// --- Function calls ---
 		case bytecode.OP_CALL:
 			argCount := int(ins.Operand)
+			if argCount == -1 {
+				// Spread call: stack has [argsArray, callee]
+				callee := i.pop()
+				argsArr := i.pop()
+				var args []value.Value
+				if argsArr.IsObject() && argsArr.Object().IsArray {
+					args = argsArr.Object().ArrayData
+				} else {
+					args = []value.Value{}
+				}
+				if !callee.IsFunction() {
+					i.push(value.Undefined())
+					continue
+				}
+				fn := callee.Function()
+				if fn.IsNative {
+					i.push(fn.Native(value.Undefined(), args))
+					continue
+				}
+				if fn.Closure != nil {
+					if bf, ok := fn.Closure.Bytecode.(*bytecode.Function); ok {
+						newFrame := &Frame{
+							fn:      bf,
+							pc:      0,
+							locals:  make([]value.Value, bf.LocalCount),
+							thisVal: value.Undefined(),
+						}
+						for j := 0; j < bf.ParamCount && j < len(args); j++ {
+							newFrame.locals[j] = args[j]
+						}
+						if bf.SelfSlot >= 0 && bf.SelfSlot < len(newFrame.locals) {
+							newFrame.locals[bf.SelfSlot] = callee
+						}
+						if len(bf.UpvalueInfos) > 0 && fn.Closure != nil && fn.Closure.Upvalues != nil {
+							newFrame.upvalues = fn.Closure.Upvalues
+						}
+						if bf.IsArrow {
+							newFrame.thisVal = frame.thisVal
+						}
+						i.pushFrame(newFrame)
+						frame = newFrame
+						code = frame.fn.Instructions
+						continue
+					}
+				}
+				i.push(value.Undefined())
+				continue
+			}
 			callee := i.pop()
 			args := make([]value.Value, argCount)
 			for j := argCount - 1; j >= 0; j-- {
@@ -550,6 +598,52 @@ func (i *Interpreter) execute() (value.Value, error) {
 			i.push(frame.thisVal)
 		case bytecode.OP_PUSH_NEW_TARGET:
 			i.push(value.Undefined())
+
+		case bytecode.OP_SPREAD:
+			v := i.pop()
+			if v.IsObject() {
+				obj := v.Object()
+				if obj.IsArray {
+					// Append elements to the array on stack (below v)
+					// Stack before: [..., arr, v] -> after pop v: [..., arr]
+					// We need to append to arr
+					if len(i.stack) > 0 && i.stack[i.sp-1].IsObject() && i.stack[i.sp-1].Object().IsArray {
+						arr := i.stack[i.sp-1].Object()
+						arr.ArrayData = append(arr.ArrayData, obj.ArrayData...)
+					} else {
+						// No array on stack, push elements individually
+						for _, elem := range obj.ArrayData {
+							i.push(elem)
+						}
+					}
+				} else {
+					for _, key := range obj.Keys() {
+						i.push(value.String(key))
+					}
+				}
+			}
+		case bytecode.OP_GET_KEYS:
+			v := i.pop()
+			if v.IsObject() {
+				obj := v.Object()
+				keys := obj.Keys()
+				arr := value.NewArray(nil)
+				for _, k := range keys {
+					arr.ArrayData = append(arr.ArrayData, value.String(k))
+				}
+				i.push(value.ObjectVal(arr))
+			} else {
+				i.push(value.ObjectVal(value.NewArray(nil)))
+			}
+		case bytecode.OP_ARRAY_PUSH:
+			v := i.pop()
+			arr := i.pop()
+			if arr.IsObject() && arr.Object().IsArray {
+				arr.Object().ArrayData = append(arr.Object().ArrayData, v)
+				i.push(arr)
+			} else {
+				i.push(value.Undefined())
+			}
 
 		// --- Exceptions ---
 		case bytecode.OP_PUSH_HANDLER:

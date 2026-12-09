@@ -488,3 +488,31 @@ func TestArrowFunction(t *testing.T) {
     if err != nil { t.Fatalf("error: %v", err) }
     if result.Number() != 8 { t.Errorf("got %v, want 8", result.Number()) }
 }
+
+func TestForIn(t *testing.T) {
+    v := New()
+    result, err := v.Run(`var obj = {a: 1, b: 2, c: 3}; var sum = 0; for (var k in obj) { sum += obj[k] } sum`)
+    if err != nil { t.Fatalf("error: %v", err) }
+    if result.Number() != 6 { t.Errorf("got %v, want 6", result.Number()) }
+}
+
+func TestForOf(t *testing.T) {
+    v := New()
+    result, err := v.Run(`var arr = [10, 20, 30]; var sum = 0; for (var v of arr) { sum += v } sum`)
+    if err != nil { t.Fatalf("error: %v", err) }
+    if result.Number() != 60 { t.Errorf("got %v, want 60", result.Number()) }
+}
+
+func TestSpreadInArray(t *testing.T) {
+    v := New()
+    result, err := v.Run(`var a = [1, 2]; var b = [...a, 3, 4]; b.length`)
+    if err != nil { t.Fatalf("error: %v", err) }
+    if result.Number() != 4 { t.Errorf("got %v, want 4", result.Number()) }
+}
+
+func TestSpreadInCall(t *testing.T) {
+    v := New()
+    result, err := v.Run(`function sum(a, b, c) { return a + b + c } var args = [1, 2, 3]; sum(...args)`)
+    if err != nil { t.Fatalf("error: %v", err) }
+    if result.Number() != 6 { t.Errorf("got %v, want 6", result.Number()) }
+}

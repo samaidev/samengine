@@ -177,6 +177,8 @@ func (c *Compiler) compileStatement(node ast.Statement) {
 		c.compileFor(n)
 	case *ast.ReturnStatement:
 		c.compileReturn(n)
+	case *ast.ForInStatement:
+		c.compileForIn(n)
 	case *ast.BreakStatement:
 		if len(c.breakTargets) > 0 {
 			jmpPC := c.emit(bytecode.OP_JUMP, 0, 0)
@@ -339,6 +341,65 @@ func (c *Compiler) compileTry(n *ast.TryStatement) {
 	}
 }
 
+func (c *Compiler) compileForIn(n *ast.ForInStatement) {
+	// Compile the right side (object/array to iterate)
+	c.compileExpression(n.Right)
+	c.emit(bytecode.OP_GET_KEYS, 0, 0)  // push keys array
+	// Store keys array in a temp local
+	keysSlot := c.currentScope().declare("__forin_keys__")
+	c.emit(bytecode.OP_STORE_LOCAL, int32(keysSlot), 0)
+	// Store index counter in a temp local
+	idxSlot := c.currentScope().declare("__forin_idx__")
+	c.emit(bytecode.OP_PUSH_FLOAT, c.emitFloat(0), 0)
+	c.emit(bytecode.OP_STORE_LOCAL, int32(idxSlot), 0)
+	// Store keys length in a temp local
+	lenSlot := c.currentScope().declare("__forin_len__")
+	c.emit(bytecode.OP_LOAD_LOCAL, int32(keysSlot), 0)
+	c.emit(bytecode.OP_GET_PROPERTY, c.emitString("length"), 0)
+	c.emit(bytecode.OP_STORE_LOCAL, int32(lenSlot), 0)
+
+	// Loop start
+	loopStart := c.fn.CurrentPC()
+	// Check if idx < len
+	c.emit(bytecode.OP_LOAD_LOCAL, int32(idxSlot), 0)
+	c.emit(bytecode.OP_LOAD_LOCAL, int32(lenSlot), 0)
+	c.emit(bytecode.OP_LT, 0, 0)
+	exitJump := c.emit(bytecode.OP_JUMP_IF_FALSE, 0, 0)
+	// Get key = keys[idx]
+	c.emit(bytecode.OP_LOAD_LOCAL, int32(keysSlot), 0)
+	c.emit(bytecode.OP_LOAD_LOCAL, int32(idxSlot), 0)
+	c.emit(bytecode.OP_GET_ELEMENT, 0, 0)
+	// For for-of: get value = right[key]
+	if n.IsOf {
+		c.compileExpression(n.Right)
+		// stack: key, obj
+		c.emit(bytecode.OP_SWAP, 0, 0)  // obj, key
+		c.emit(bytecode.OP_GET_ELEMENT, 0, 0)  // value
+	}
+	// Assign to left
+	if ident, ok := n.Left.(*ast.Identifier); ok {
+		slot, ok2 := c.currentScope().resolve(ident.Name)
+		if !ok2 {
+			// Declare it if not found (for-in variable)
+			slot = c.currentScope().declare(ident.Name)
+		}
+		c.emit(bytecode.OP_STORE_LOCAL, int32(slot), 0)
+	} else {
+		c.emit(bytecode.OP_POP, 0, 0) // discard for non-ident left
+	}
+	// Compile body
+	c.compileStatement(n.Body)
+	// Increment idx
+	c.emit(bytecode.OP_LOAD_LOCAL, int32(idxSlot), 0)
+	c.emit(bytecode.OP_PUSH_FLOAT, c.emitFloat(1), 0)
+	c.emit(bytecode.OP_ADD, 0, 0)
+	c.emit(bytecode.OP_STORE_LOCAL, int32(idxSlot), 0)
+	// Jump back to loop start
+	c.emit(bytecode.OP_JUMP, int32(loopStart), 0)
+	// Patch exit
+	c.fn.Patch(exitJump, int32(c.fn.CurrentPC()))
+}
+
 func (c *Compiler) compileSwitch(n *ast.SwitchStatement) {
 	c.compileExpression(n.Discriminant)
 	var endJumps []int
@@ -471,6 +532,9 @@ func (c *Compiler) compileExpression(node ast.Expression) {
 				c.emit(bytecode.OP_POP, 0, 0)
 			}
 		}
+	case *ast.SpreadElement:
+		c.compileExpression(n.Argument)
+		c.emit(bytecode.OP_SPREAD, 0, 0)
 	case *ast.TemplateLiteral:
 		c.compileTemplateLiteral(n)
 	case *ast.ArrayExpression:
@@ -722,11 +786,53 @@ func (c *Compiler) compileConditional(n *ast.ConditionalExpression) {
 }
 
 func (c *Compiler) compileCall(n *ast.CallExpression) {
+	// Check if any argument is a spread
+	hasSpread := false
 	for _, arg := range n.Arguments {
-		c.compileExpression(arg)
+		if _, ok := arg.(*ast.SpreadElement); ok {
+			hasSpread = true
+			break
+		}
+	}
+	if hasSpread {
+		// Build args array, then use OP_CALL with spread
+		c.emit(bytecode.OP_NEW_ARRAY, 0, 0)
+		for _, arg := range n.Arguments {
+			if spread, ok := arg.(*ast.SpreadElement); ok {
+				c.compileExpression(spread.Argument)
+				c.emit(bytecode.OP_SPREAD, 0, 0)
+			} else {
+				c.compileExpression(arg)
+				c.emit(bytecode.OP_ARRAY_PUSH, 0, 0)
+			}
+		}
+		c.compileExpression(n.Callee)
+		// Use special call: argCount = -1 means spread from array on stack
+		c.emit(bytecode.OP_CALL, -1, 0)
+	} else {
+		for _, arg := range n.Arguments {
+			c.compileExpression(arg)
+		}
+		c.compileExpression(n.Callee)
+		c.emit(bytecode.OP_CALL, int32(len(n.Arguments)), 0)
+	}
+}
+
+func (c *Compiler) compileCallWithSpread(n *ast.CallExpression) {
+	// Build args array, then spread
+	c.emit(bytecode.OP_NEW_ARRAY, 0, 0)
+	for _, arg := range n.Arguments {
+		if spread, ok := arg.(*ast.SpreadElement); ok {
+			c.compileExpression(spread.Argument)
+			c.emit(bytecode.OP_SPREAD, 0, 0)
+		} else {
+			c.compileExpression(arg)
+			c.emit(bytecode.OP_ARRAY_PUSH, 0, 0)
+		}
 	}
 	c.compileExpression(n.Callee)
-	c.emit(bytecode.OP_CALL, int32(len(n.Arguments)), 0)
+	// TODO: need OP_CALL_SPREAD or flatten at runtime
+	c.emit(bytecode.OP_CALL, 0, 0)
 }
 
 func (c *Compiler) compileNew(n *ast.NewExpression) {
@@ -751,6 +857,30 @@ func (c *Compiler) compileMember(n *ast.MemberExpression) {
 }
 
 func (c *Compiler) compileArray(n *ast.ArrayExpression) {
+	// Check if any element is a spread
+	hasSpread := false
+	for _, elem := range n.Elements {
+		if _, ok := elem.(*ast.SpreadElement); ok {
+			hasSpread = true
+			break
+		}
+	}
+	if hasSpread {
+		c.emit(bytecode.OP_NEW_ARRAY, 0, 0)
+		for _, elem := range n.Elements {
+			if elem == nil {
+				c.emit(bytecode.OP_PUSH_UNDEFINED, 0, 0)
+				c.emit(bytecode.OP_ARRAY_PUSH, 0, 0)
+			} else if spread, ok := elem.(*ast.SpreadElement); ok {
+				c.compileExpression(spread.Argument)
+				c.emit(bytecode.OP_SPREAD, 0, 0)
+			} else {
+				c.compileExpression(elem)
+				c.emit(bytecode.OP_ARRAY_PUSH, 0, 0)
+			}
+		}
+		return
+	}
 	count := 0
 	for _, elem := range n.Elements {
 		if elem != nil {

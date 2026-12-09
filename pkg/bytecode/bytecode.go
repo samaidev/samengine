@@ -94,6 +94,9 @@ const (
 	OP_FOR_IN_SETUP
 	OP_FOR_IN_NEXT
 	OP_FOR_OF_NEXT
+	OP_SPREAD          // spread an iterable into the stack
+	OP_GET_KEYS        // get object keys as array
+	OP_ARRAY_PUSH      // push value to array on stack
 
 	// Exception handling
 	OP_THROW
@@ -186,6 +189,9 @@ var opcodeNames = [...]string{
 	OP_FOR_IN_SETUP:   "FOR_IN_SETUP",
 	OP_FOR_IN_NEXT:    "FOR_IN_NEXT",
 	OP_FOR_OF_NEXT:    "FOR_OF_NEXT",
+	OP_SPREAD:         "SPREAD",
+	OP_GET_KEYS:       "GET_KEYS",
+	OP_ARRAY_PUSH:     "ARRAY_PUSH",
 	OP_THROW:          "THROW",
 	OP_ENTER_TRY:      "ENTER_TRY",
 	OP_EXIT_TRY:       "EXIT_TRY",
