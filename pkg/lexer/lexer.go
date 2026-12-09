@@ -1,6 +1,7 @@
 package lexer
 
 import (
+	"strings"
 	"github.com/samaidev/samengine/pkg/token"
 )
 
@@ -11,6 +12,63 @@ type Lexer struct {
 	line   int
 	col    int
 	tokPos int // start of current token
+	prevTok token.TokenKind // previous token kind (for regex detection)
+}
+
+// isRegexStart determines if '/' starts a regex based on the previous token.
+func (l *Lexer) isRegexStart() bool {
+	switch l.prevTok {
+	case token.IDENT, token.NUMERIC, token.STRING, token.RPAREN, token.RBRACKET, token.RBRACE, token.TEMPLATE:
+		return false
+	default:
+		return true
+	}
+}
+
+// scanRegex scans a regex literal /pattern/flags
+func (l *Lexer) scanRegex(line, col int) token.Token {
+	l.pos++ // skip opening /
+	l.col++
+	var buf strings.Builder
+	buf.WriteByte('/')
+	inClass := false // inside [...]
+	for l.pos < len(l.src) {
+		ch := l.src[l.pos]
+		if ch == '\n' { break }
+		if ch == '\\' {
+			buf.WriteByte(ch)
+			l.pos++
+			l.col++
+			if l.pos < len(l.src) {
+				buf.WriteByte(l.src[l.pos])
+				l.pos++
+				l.col++
+			}
+			continue
+		}
+		if ch == '[' { inClass = true }
+		if ch == ']' { inClass = false }
+		if ch == '/' && !inClass {
+			buf.WriteByte(ch)
+			l.pos++
+			l.col++
+			// Scan flags
+			for l.pos < len(l.src) && isRegexFlag(l.src[l.pos]) {
+				buf.WriteByte(l.src[l.pos])
+				l.pos++
+				l.col++
+			}
+			return l.makeToken(token.REGEXP, buf.String(), line, col)
+		}
+		buf.WriteByte(ch)
+		l.pos++
+		l.col++
+	}
+	return l.makeToken(token.REGEXP, buf.String(), line, col)
+}
+
+func isRegexFlag(ch byte) bool {
+	return ch == 'g' || ch == 'i' || ch == 'm' || ch == 's' || ch == 'u' || ch == 'y' || ch == 'd'
 }
 
 // New creates a Lexer for the given source.
@@ -64,6 +122,7 @@ func (l *Lexer) All() []token.Token {
 }
 
 func (l *Lexer) makeToken(kind token.TokenKind, value string, line, col int) token.Token {
+	l.prevTok = kind
 	return token.Token{
 		Kind:   kind,
 		Value:  value,
@@ -393,6 +452,10 @@ func (l *Lexer) scanPunctuator(line, col int) token.Token {
 			l.advance()
 			l.advance()
 			return l.makeToken(token.SLASHEQ, "/=", line, col)
+		}
+		// Check if this is a regex literal
+		if l.isRegexStart() {
+			return l.scanRegex(line, col)
 		}
 		l.advance()
 		return l.makeToken(token.SLASH, "/", line, col)

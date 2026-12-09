@@ -1478,6 +1478,10 @@ func (p *Parser) parsePrimaryExpression() ast.Expression {
 		raw := p.current.Value
 		p.advance()
 		return &ast.Literal{BasePos: ast.BasePos{Loc: pos}, Value: val, Raw: raw}
+	case token.REGEXP:
+		raw := p.current.Value
+		p.advance()
+		return &ast.Literal{BasePos: ast.BasePos{Loc: pos}, Value: raw, Raw: raw}
 	case token.TRUE:
 		p.advance()
 		return &ast.Literal{BasePos: ast.BasePos{Loc: pos}, Value: true, Raw: "true"}

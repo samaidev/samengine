@@ -1,6 +1,7 @@
 package interpreter
 
 import (
+	"regexp"
 	"fmt"
 	"strconv"
 	"math"
@@ -1899,6 +1900,56 @@ func (i *Interpreter) execute() (value.Value, error) {
 				o.Setters[name] = fn.Function()
 			}
 			i.push(obj) // push obj back
+		case bytecode.OP_NEW_REGEX:
+			pattern := frame.fn.Constants[ins.Operand].(string)
+			// Create a RegExp object
+			reObj := value.NewObject()
+			reObj.Class = "RegExp"
+			reObj.Properties["source"] = value.String(pattern)
+			reObj.Properties["flags"] = value.String("")
+			// Try to compile the regex
+			// Strip leading / and trailing /flags
+			pat := pattern
+			flags := ""
+			if len(pat) > 0 && pat[0] == '/' {
+				// Find last /
+				lastSlash := -1
+				for i := len(pat) - 1; i > 0; i-- {
+					if pat[i] == '/' {
+						lastSlash = i
+						break
+					}
+				}
+				if lastSlash > 0 {
+					flags = pat[lastSlash+1:]
+					pat = pat[1:lastSlash]
+					reObj.Properties["source"] = value.String(pat)
+					reObj.Properties["flags"] = value.String(flags)
+				}
+			}
+			// Convert JS regex to Go regex
+			goPat := pat
+			// Compile and store the regex
+			if compiled, err := regexp.Compile(goPat); err == nil {
+				reObj.InternalData = map[string]interface{}{
+					"__regex__": compiled,
+					"__source__": pat,
+					"__flags__": flags,
+				}
+			} else {
+				reObj.InternalData = map[string]interface{}{
+					"__regex__": nil,
+					"__source__": pat,
+					"__flags__": flags,
+				}
+			}
+			// Set prototype from global RegExp
+			if regExpGlobal, ok := i.globals["RegExp"]; ok && regExpGlobal.IsObject() {
+				if proto, ok := regExpGlobal.Object().Properties["prototype"]; ok && proto.IsObject() {
+					reObj.Prototype = proto.Object()
+				}
+			}
+			i.push(value.ObjectVal(reObj))
 		case bytecode.OP_HALT:
 			if i.sp > 0 {
 				return i.pop(), nil
@@ -1981,7 +2032,7 @@ func (i *Interpreter) getStringProperty(str value.Value, name string) value.Valu
 	switch name {
 	case "length":
 		return value.Number(float64(len(strVal)))
-	case "charAt", "charCodeAt", "substring", "substr", "slice", "at", "indexOf", "toUpperCase", "toLowerCase", "includes", "split", "trim", "repeat", "replace", "replaceAll", "startsWith", "endsWith", "padStart", "padEnd", "concat", "toString", "valueOf", "localeCompare":
+	case "charAt", "charCodeAt", "substring", "substr", "slice", "at", "indexOf", "toUpperCase", "toLowerCase", "includes", "split", "trim", "repeat", "replace", "replaceAll", "startsWith", "endsWith", "padStart", "padEnd", "concat", "toString", "valueOf", "localeCompare", "match", "search":
 		return value.FunctionVal(&value.Function{
 			Name:     name,
 			IsNative: true,
@@ -2062,7 +2113,36 @@ func (i *Interpreter) getStringProperty(str value.Value, name string) value.Valu
 				case "repeat":
 					if len(args) > 0 { return value.String(strings.Repeat(s, int(args[0].ToNumber()))) }
 					return value.String(s)
-				case "replace":
+				case "match":
+				if len(args) == 0 { return value.Null() }
+				arg := args[0]
+				if arg.IsObject() && arg.Object().Class == "RegExp" {
+					if re, ok := arg.Object().InternalData["__regex__"].(*regexp.Regexp); ok && re != nil {
+						matches := re.FindStringSubmatch(s)
+						if matches == nil { return value.Null() }
+						arr := make([]value.Value, len(matches))
+						for i, m := range matches {
+							arr[i] = value.String(m)
+						}
+						return value.ObjectVal(value.NewArray(arr))
+					}
+				}
+				// Simple string match
+				idx := strings.Index(s, arg.ToString())
+				if idx < 0 { return value.Null() }
+				return value.ObjectVal(value.NewArray([]value.Value{value.String(arg.ToString())}))
+			case "search":
+				if len(args) == 0 { return value.Number(-1) }
+				arg := args[0]
+				if arg.IsObject() && arg.Object().Class == "RegExp" {
+					if re, ok := arg.Object().InternalData["__regex__"].(*regexp.Regexp); ok && re != nil {
+						loc := re.FindStringIndex(s)
+						if loc == nil { return value.Number(-1) }
+						return value.Number(float64(loc[0]))
+					}
+				}
+				return value.Number(float64(strings.Index(s, arg.ToString())))
+			case "replace":
 					if len(args) > 1 { return value.String(strings.Replace(s, args[0].ToString(), args[1].ToString(), 1)) }
 					return value.String(s)
 				case "startsWith":

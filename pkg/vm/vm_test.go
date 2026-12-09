@@ -1695,3 +1695,40 @@ func TestSetterOnly(t *testing.T) {
 	if err != nil { t.Fatalf("error: %v", err) }
 	if r.Number() != 10 { t.Errorf("got %v, want 10", r.Number()) }
 }
+
+func TestRegexLiteral(t *testing.T) {
+	v := New()
+	r, err := v.Run(`/abc/.source`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.ToString() != "abc" { t.Errorf("got %v, want abc", r.ToString()) }
+}
+
+func TestRegexTest(t *testing.T) {
+	v := New()
+	r, err := v.Run(`/abc/.test("xabcx")`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if !r.Bool() { t.Errorf("got %v, want true", r.Bool()) }
+}
+
+func TestStringMatch(t *testing.T) {
+	v := New()
+	r, err := v.Run(`"hello world".match(/world/)`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if !r.IsObject() || !r.Object().IsArray { t.Fatalf("expected array, got %v", r.Type()) }
+	if len(r.Object().ArrayData) < 1 { t.Fatalf("expected at least 1 match") }
+	if r.Object().ArrayData[0].ToString() != "world" { t.Errorf("got %v, want world", r.Object().ArrayData[0].ToString()) }
+}
+
+func TestStringSearch(t *testing.T) {
+	v := New()
+	r, err := v.Run(`"hello world".search(/world/)`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.Number() != 6 { t.Errorf("got %v, want 6", r.Number()) }
+}
+
+func TestDivisionNotRegex(t *testing.T) {
+	v := New()
+	r, err := v.Run(`20 / 4`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.Number() != 5 { t.Errorf("got %v, want 5", r.Number()) }
+}

@@ -3,6 +3,7 @@
 package runtime
 
 import (
+	"regexp"
 	"fmt"
 	"strconv"
 	"math"
@@ -1267,6 +1268,56 @@ func NewRealm() *Realm {
 	// JSON object
 	r.JSON = value.NewObject()
 	r.JSON.Class = "JSON"
+
+	// RegExp constructor
+	r.RegExp = value.NewObject()
+	r.RegExp.Class = "Function"
+	regExpProto := value.NewObject()
+	regExpProto.Class = "RegExp"
+	regExpProto.Properties["test"] = value.FunctionVal(value.NewFunction("test",
+		func(this value.Value, args []value.Value) value.Value {
+			if !this.IsObject() || this.Object().Class != "RegExp" {
+				return value.False()
+			}
+			re, ok := this.Object().InternalData["__regex__"].(*regexp.Regexp)
+			if !ok || re == nil {
+				return value.False()
+			}
+			if len(args) == 0 { return value.False() }
+			return value.Bool(re.MatchString(args[0].ToString()))
+		}))
+	regExpProto.Properties["exec"] = value.FunctionVal(value.NewFunction("exec",
+		func(this value.Value, args []value.Value) value.Value {
+			if !this.IsObject() || this.Object().Class != "RegExp" {
+				return value.Null()
+			}
+			re, ok := this.Object().InternalData["__regex__"].(*regexp.Regexp)
+			if !ok || re == nil {
+				return value.Null()
+			}
+			if len(args) == 0 { return value.Null() }
+			matches := re.FindStringSubmatch(args[0].ToString())
+			if matches == nil { return value.Null() }
+			arr := make([]value.Value, len(matches))
+			for i, m := range matches {
+				arr[i] = value.String(m)
+			}
+			result := value.NewArray(arr)
+			result.Properties["index"] = value.Number(float64(strings.Index(args[0].ToString(), matches[0])))
+			result.Properties["input"] = args[0]
+			return value.ObjectVal(result)
+		}))
+	regExpProto.Properties["toString"] = value.FunctionVal(value.NewFunction("toString",
+		func(this value.Value, args []value.Value) value.Value {
+			if !this.IsObject() { return value.String("/(?:)/") }
+			o := this.Object()
+			source := "/"
+			if s, ok := o.Properties["source"]; ok { source = "/" + s.ToString() }
+			flags := ""
+			if f, ok := o.Properties["flags"]; ok { flags = f.ToString() }
+			return value.String(source + "/" + flags)
+		}))
+	r.RegExp.Properties["prototype"] = value.ObjectVal(regExpProto)
 	r.JSON.Properties["stringify"] = value.FunctionVal(value.NewFunction("stringify",
 		func(this value.Value, args []value.Value) value.Value {
 			if len(args) == 0 {
@@ -1295,6 +1346,7 @@ func NewRealm() *Realm {
 			return jsonParse(args[0].ToString())
 		}))
 	r.Global.Properties["JSON"] = value.ObjectVal(r.JSON)
+	r.Global.Properties["RegExp"] = value.ObjectVal(r.RegExp)
 
 	// Global functions
 	r.Global.Properties["parseInt"] = value.FunctionVal(value.NewFunction("parseInt",

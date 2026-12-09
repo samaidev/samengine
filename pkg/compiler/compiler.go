@@ -733,6 +733,12 @@ func (c *Compiler) compileExpression(node ast.Expression) {
 }
 
 func (c *Compiler) compileLiteral(n *ast.Literal) {
+	// Check for regex literal
+	if raw, ok := n.Value.(string); ok && len(raw) > 0 && raw[0] == '/' {
+		idx := c.emitString(raw)
+		c.emit(bytecode.OP_NEW_REGEX, idx, 0)
+		return
+	}
 	switch v := n.Value.(type) {
 	case bool:
 		if v {
