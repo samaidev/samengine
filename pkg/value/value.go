@@ -1,0 +1,550 @@
+package value
+
+import (
+	"fmt"
+	"math"
+	"strconv"
+	"strings"
+)
+
+// Type represents the JavaScript type of a value.
+type Type int
+
+const (
+	TypeUndefined Type = iota
+	TypeNull
+	TypeBoolean
+	TypeNumber
+	TypeString
+	TypeBigInt
+	TypeSymbol
+	TypeObject
+	TypeFunction
+)
+
+func (t Type) String() string {
+	switch t {
+	case TypeUndefined:
+		return "undefined"
+	case TypeNull:
+		return "object" // typeof null === "object"
+	case TypeBoolean:
+		return "boolean"
+	case TypeNumber:
+		return "number"
+	case TypeString:
+		return "string"
+	case TypeBigInt:
+		return "bigint"
+	case TypeSymbol:
+		return "symbol"
+	case TypeObject:
+		return "object"
+	case TypeFunction:
+		return "function"
+	}
+	return "unknown"
+}
+
+// Value is a JavaScript value. All JS values in SamEngine are represented as Value.
+type Value struct {
+	tag   Type
+	num   float64
+	str   string
+	bool  bool
+	obj   *Object
+	fn    *Function
+	bigint string
+}
+
+// --- Constructors ---
+
+func Undefined() Value { return Value{tag: TypeUndefined} }
+func Null() Value      { return Value{tag: TypeNull} }
+func True() Value      { return Value{tag: TypeBoolean, bool: true} }
+func False() Value     { return Value{tag: TypeBoolean, bool: false} }
+func Number(n float64) Value { return Value{tag: TypeNumber, num: n} }
+func String(s string) Value  { return Value{tag: TypeString, str: s} }
+func Bool(b bool) Value      { return Value{tag: TypeBoolean, bool: b} }
+func ObjectVal(o *Object) Value { return Value{tag: TypeObject, obj: o} }
+func FunctionVal(f *Function) Value { return Value{tag: TypeFunction, fn: f} }
+func BigIntVal(s string) Value { return Value{tag: TypeBigInt, bigint: s} }
+
+// FromGoValue converts a Go interface{} to a Value.
+func FromGoValue(v interface{}) Value {
+	switch x := v.(type) {
+	case nil:
+		return Null()
+	case bool:
+		return Bool(x)
+	case float64:
+		return Number(x)
+	case float32:
+		return Number(float64(x))
+	case int:
+		return Number(float64(x))
+	case int32:
+		return Number(float64(x))
+	case int64:
+		return Number(float64(x))
+	case string:
+		return String(x)
+	case *Object:
+		return ObjectVal(x)
+	case *Function:
+		return FunctionVal(x)
+	case Value:
+		return x
+	}
+	return Undefined()
+}
+
+// --- Accessors ---
+
+func (v Value) Type() Type { return v.tag }
+func (v Value) IsUndefined() bool { return v.tag == TypeUndefined }
+func (v Value) IsNull() bool      { return v.tag == TypeNull }
+func (v Value) IsNullOrUndefined() bool { return v.tag == TypeNull || v.tag == TypeUndefined }
+func (v Value) IsBoolean() bool   { return v.tag == TypeBoolean }
+func (v Value) IsNumber() bool    { return v.tag == TypeNumber }
+func (v Value) IsString() bool    { return v.tag == TypeString }
+func (v Value) IsObject() bool    { return v.tag == TypeObject }
+func (v Value) IsFunction() bool  { return v.tag == TypeFunction }
+func (v Value) IsBigInt() bool    { return v.tag == TypeBigInt }
+
+func (v Value) Number() float64 { return v.num }
+func (v Value) String() string  { return v.str }
+func (v Value) Bool() bool      { return v.bool }
+func (v Value) Object() *Object { return v.obj }
+func (v Value) Function() *Function { return v.fn }
+
+// --- Conversions ---
+
+// ToBoolean implements the ToBoolean abstract operation.
+func (v Value) ToBoolean() bool {
+	switch v.tag {
+	case TypeUndefined, TypeNull:
+		return false
+	case TypeBoolean:
+		return v.bool
+	case TypeNumber:
+		return v.num != 0 && !math.IsNaN(v.num)
+	case TypeString:
+		return len(v.str) > 0
+	case TypeBigInt:
+		return v.bigint != "0"
+	case TypeSymbol, TypeObject, TypeFunction:
+		return true
+	}
+	return false
+}
+
+// ToNumber implements the ToNumber abstract operation.
+func (v Value) ToNumber() float64 {
+	switch v.tag {
+	case TypeUndefined:
+		return math.NaN()
+	case TypeNull:
+		return 0
+	case TypeBoolean:
+		if v.bool {
+			return 1
+		}
+		return 0
+	case TypeNumber:
+		return v.num
+	case TypeString:
+		s := strings.TrimSpace(v.str)
+		if s == "" {
+			return 0
+		}
+		if s == "Infinity" || s == "+Infinity" {
+			return math.Inf(1)
+		}
+		if s == "-Infinity" {
+			return math.Inf(-1)
+		}
+		n, err := strconv.ParseFloat(s, 64)
+		if err != nil {
+			return math.NaN()
+		}
+		return n
+	case TypeBigInt:
+		n, _ := strconv.ParseFloat(v.bigint, 64)
+		return n
+	}
+	return math.NaN()
+}
+
+// ToString implements the ToString abstract operation.
+func (v Value) ToString() string {
+	switch v.tag {
+	case TypeUndefined:
+		return "undefined"
+	case TypeNull:
+		return "null"
+	case TypeBoolean:
+		if v.bool {
+			return "true"
+		}
+		return "false"
+	case TypeNumber:
+		return numberToString(v.num)
+	case TypeString:
+		return v.str
+	case TypeBigInt:
+		return v.bigint + "n"
+	case TypeObject, TypeFunction:
+		if v.obj != nil {
+			if toStr, ok := v.obj.Get("toString"); ok {
+				if toStr.IsFunction() {
+					result := toStr.Function().Call(v)
+					if result.IsString() {
+						return result.String()
+					}
+				}
+			}
+			return "[object Object]"
+		}
+		if v.fn != nil {
+			return fmt.Sprintf("function %s() { [native code] }", v.fn.Name)
+		}
+		return "[object Object]"
+	}
+	return ""
+}
+
+// ToObject converts a primitive to its wrapper object.
+func (v Value) ToObject() *Object {
+	switch v.tag {
+	case TypeObject, TypeFunction:
+		if v.obj != nil {
+			return v.obj
+		}
+		if v.fn != nil {
+			return v.fn.AsObject()
+		}
+	case TypeNumber:
+		o := NewObject()
+		o.Class = "Number"
+		o.PrimitiveValue = v
+		return o
+	case TypeString:
+		o := NewObject()
+		o.Class = "String"
+		o.PrimitiveValue = v
+		return o
+	case TypeBoolean:
+		o := NewObject()
+		o.Class = "Boolean"
+		o.PrimitiveValue = v
+		return o
+	}
+	return nil
+}
+
+// --- Comparison ---
+
+// StrictEquals implements the Strict Equality Comparison.
+func (v Value) StrictEquals(other Value) bool {
+	if v.tag != other.tag {
+		return false
+	}
+	switch v.tag {
+	case TypeUndefined, TypeNull:
+		return true
+	case TypeBoolean:
+		return v.bool == other.bool
+	case TypeNumber:
+		if math.IsNaN(v.num) || math.IsNaN(other.num) {
+			return false
+		}
+		return v.num == other.num
+	case TypeString:
+		return v.str == other.str
+	case TypeBigInt:
+		return v.bigint == other.bigint
+	case TypeObject, TypeFunction:
+		return v.obj == other.obj && v.fn == other.fn
+	}
+	return false
+}
+
+// LooseEquals implements the Abstract Equality Comparison (==).
+func (v Value) LooseEquals(other Value) bool {
+	if v.tag == other.tag {
+		return v.StrictEquals(other)
+	}
+	// null == undefined
+	if (v.tag == TypeNull && other.tag == TypeUndefined) ||
+		(v.tag == TypeUndefined && other.tag == TypeNull) {
+		return true
+	}
+	// number == string
+	if v.tag == TypeNumber && other.tag == TypeString {
+		return v.num == other.ToNumber()
+	}
+	if v.tag == TypeString && other.tag == TypeNumber {
+		return v.ToNumber() == other.num
+	}
+	// boolean to number
+	if v.tag == TypeBoolean {
+		return Number(v.ToNumber()).LooseEquals(other)
+	}
+	if other.tag == TypeBoolean {
+		return v.LooseEquals(Number(other.ToNumber()))
+	}
+	// object to primitive
+	if (v.tag == TypeObject || v.tag == TypeFunction) &&
+		(other.tag == TypeNumber || other.tag == TypeString) {
+		return v.ToPrimitive().LooseEquals(other)
+	}
+	if (other.tag == TypeObject || other.tag == TypeFunction) &&
+		(v.tag == TypeNumber || v.tag == TypeString) {
+		return v.LooseEquals(other.ToPrimitive())
+	}
+	return false
+}
+
+// ToPrimitive converts to primitive via hint "default" → "number".
+func (v Value) ToPrimitive() Value {
+	if v.tag == TypeObject || v.tag == TypeFunction {
+		// Simplified: try valueOf, then toString
+		if v.obj != nil {
+			if valueOf, ok := v.obj.Get("valueOf"); ok && valueOf.IsFunction() {
+				result := valueOf.Function().Call(v)
+				if !result.IsObject() {
+					return result
+				}
+			}
+			if toStr, ok := v.obj.Get("toString"); ok && toStr.IsFunction() {
+				result := toStr.Function().Call(v)
+				if !result.IsObject() {
+					return result
+				}
+			}
+		}
+		return String("[object Object]")
+	}
+	return v
+}
+
+// --- Helpers ---
+
+func numberToString(n float64) string {
+	if math.IsNaN(n) {
+		return "NaN"
+	}
+	if math.IsInf(n, 1) {
+		return "Infinity"
+	}
+	if math.IsInf(n, -1) {
+		return "-Infinity"
+	}
+	if n == 0 {
+		return "0"
+	}
+	if n == math.Trunc(n) && math.Abs(n) < 1e21 {
+		return strconv.FormatInt(int64(n), 10)
+	}
+	return strconv.FormatFloat(n, 'g', -1, 64)
+}
+
+// --- Object ---
+
+// Object represents a JavaScript object.
+type Object struct {
+	Class          string
+	Properties     map[string]Value
+	PropertyOrder  []string
+	Prototype      *Object
+	Extensible     bool
+	PrimitiveValue Value
+	IsArray        bool
+	IsCallable     bool
+	ArrayData      []Value // for arrays
+	InternalData   map[string]interface{}
+}
+
+// NewObject creates a new empty object.
+func NewObject() *Object {
+	return &Object{
+		Class:      "Object",
+		Properties: make(map[string]Value),
+		Extensible: true,
+	}
+}
+
+// NewArray creates a new array object.
+func NewArray(elements []Value) *Object {
+	o := NewObject()
+	o.Class = "Array"
+	o.IsArray = true
+	o.ArrayData = elements
+	return o
+}
+
+// Get retrieves a property.
+func (o *Object) Get(name string) (Value, bool) {
+	if o == nil {
+		return Undefined(), false
+	}
+	if o.IsArray {
+		if idx, err := strconv.Atoi(name); err == nil && idx >= 0 && idx < len(o.ArrayData) {
+			return o.ArrayData[idx], true
+		}
+		switch name {
+		case "length":
+			return Number(float64(len(o.ArrayData))), true
+		}
+	}
+	if v, ok := o.Properties[name]; ok {
+		return v, true
+	}
+	if o.Prototype != nil {
+		return o.Prototype.Get(name)
+	}
+	return Undefined(), false
+}
+
+// Set sets a property.
+func (o *Object) Set(name string, v Value) {
+	if o == nil {
+		return
+	}
+	if o.IsArray && name == "length" {
+		newLen := int(v.ToNumber())
+		if newLen < len(o.ArrayData) {
+			o.ArrayData = o.ArrayData[:newLen]
+		} else {
+			for len(o.ArrayData) < newLen {
+				o.ArrayData = append(o.ArrayData, Undefined())
+			}
+		}
+		return
+	}
+	if o.IsArray {
+		if idx, err := strconv.Atoi(name); err == nil && idx >= 0 {
+			for len(o.ArrayData) <= idx {
+				o.ArrayData = append(o.ArrayData, Undefined())
+			}
+			o.ArrayData[idx] = v
+			return
+		}
+	}
+	if _, exists := o.Properties[name]; !exists {
+		o.PropertyOrder = append(o.PropertyOrder, name)
+	}
+	o.Properties[name] = v
+}
+
+// HasOwn checks if the object has an own property.
+func (o *Object) HasOwn(name string) bool {
+	if o == nil {
+		return false
+	}
+	if o.IsArray {
+		if idx, err := strconv.Atoi(name); err == nil && idx >= 0 && idx < len(o.ArrayData) {
+			return true
+		}
+		_, ok := o.Properties[name]
+		return ok
+	}
+	_, ok := o.Properties[name]
+	return ok
+}
+
+// HasProperty checks the prototype chain.
+func (o *Object) HasProperty(name string) bool {
+	if o == nil {
+		return false
+	}
+	if o.HasOwn(name) {
+		return true
+	}
+	if o.Prototype != nil {
+		return o.Prototype.HasProperty(name)
+	}
+	return false
+}
+
+// Delete removes a property.
+func (o *Object) Delete(name string) bool {
+	if o == nil {
+		return false
+	}
+	if _, ok := o.Properties[name]; !ok {
+		return true
+	}
+	delete(o.Properties, name)
+	for i, p := range o.PropertyOrder {
+		if p == name {
+			o.PropertyOrder = append(o.PropertyOrder[:i], o.PropertyOrder[i+1:]...)
+			break
+		}
+	}
+	return true
+}
+
+// Keys returns own property keys.
+func (o *Object) Keys() []string {
+	if o.IsArray {
+		keys := make([]string, 0, len(o.ArrayData)+len(o.Properties))
+		for i := range o.ArrayData {
+			keys = append(keys, strconv.Itoa(i))
+		}
+		keys = append(keys, o.PropertyOrder...)
+		return keys
+	}
+	return o.PropertyOrder
+}
+
+// --- Function ---
+
+// Function represents a JavaScript function.
+type Function struct {
+	Name       string
+	Native     func(this Value, args []Value) Value
+	Closure    *Closure
+	IsNative   bool
+	IsArrow    bool
+	IsConstructor bool
+	Prototype  *Object
+	Properties map[string]Value
+}
+
+// Closure holds the captured environment for a compiled function.
+type Closure struct {
+	Bytecode    interface{} // *bytecode.Function, typed as interface{} to avoid circular dep
+	Upvalues    []Value
+	Environment map[string]Value
+}
+
+// Call invokes the function with the given this value and arguments.
+func (f *Function) Call(this Value, args ...Value) Value {
+	if f.IsNative {
+		return f.Native(this, args)
+	}
+	// Non-native call would go through the VM — return undefined for now
+	return Undefined()
+}
+
+// AsObject wraps the function as an Object.
+func (f *Function) AsObject() *Object {
+	o := NewObject()
+	o.Class = "Function"
+	o.IsCallable = true
+	o.Properties["name"] = String(f.Name)
+	o.Properties["length"] = Number(float64(len(f.Properties)))
+	return o
+}
+
+// NewFunction creates a native function.
+func NewFunction(name string, native func(this Value, args []Value) Value) *Function {
+	return &Function{
+		Name:     name,
+		Native:   native,
+		IsNative: true,
+		Properties: make(map[string]Value),
+	}
+}

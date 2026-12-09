@@ -1,0 +1,597 @@
+// Package runtime provides the JavaScript runtime environment,
+// including the global object, built-in constructors, and realm management.
+package runtime
+
+import (
+	"fmt"
+	"math"
+	"strings"
+
+	"github.com/samaidev/samengine/pkg/value"
+)
+
+// Realm represents a JavaScript realm (global environment).
+type Realm struct {
+	Global     *value.Object
+	Object     *value.Object
+	Array      *value.Object
+	Function   *value.Object
+	String     *value.Object
+	Number     *value.Object
+	Boolean    *value.Object
+	Error      *value.Object
+	TypeError  *value.Object
+	RangeError *value.Object
+	SyntaxError *value.Object
+	Math       *value.Object
+	JSON       *value.Object
+	Date       *value.Object
+	RegExp     *value.Object
+	Map        *value.Object
+	Set        *value.Object
+	Promise    *value.Object
+	Symbol     *value.Object
+}
+
+// NewRealm creates a new JavaScript realm with all built-in objects.
+func NewRealm() *Realm {
+	r := &Realm{}
+	r.Global = value.NewObject()
+	r.Global.Class = "global"
+
+	// Create Object.prototype and Object constructor
+	r.Object = value.NewObject()
+	r.Object.Class = "Function"
+	r.Object.IsCallable = true
+	objectProto := value.NewObject()
+	objectProto.Class = "Object"
+	r.Object.Set("prototype", value.ObjectVal(objectProto))
+	r.Object.Properties["create"] = value.FunctionVal(value.NewFunction("create",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) == 0 || args[0].IsNull() {
+				return value.ObjectVal(value.NewObject())
+			}
+			if args[0].IsObject() {
+				o := value.NewObject()
+				o.Prototype = args[0].Object()
+				return value.ObjectVal(o)
+			}
+			return value.Undefined()
+		}))
+	r.Object.Properties["keys"] = value.FunctionVal(value.NewFunction("keys",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) == 0 || !args[0].IsObject() {
+				return value.ObjectVal(value.NewArray(nil))
+			}
+			keys := args[0].Object().Keys()
+			vals := make([]value.Value, len(keys))
+			for i, k := range keys {
+				vals[i] = value.String(k)
+			}
+			return value.ObjectVal(value.NewArray(vals))
+		}))
+	r.Object.Properties["assign"] = value.FunctionVal(value.NewFunction("assign",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) == 0 || !args[0].IsObject() {
+				return args[0]
+			}
+			target := args[0].Object()
+			for i := 1; i < len(args); i++ {
+				if !args[i].IsObject() {
+					continue
+				}
+				for _, key := range args[i].Object().Keys() {
+					if v, ok := args[i].Object().Get(key); ok {
+						target.Set(key, v)
+					}
+				}
+			}
+			return args[0]
+		}))
+
+	// Array constructor
+	r.Array = value.NewObject()
+	r.Array.Class = "Function"
+	r.Array.IsCallable = true
+	arrayProto := value.NewObject()
+	arrayProto.Class = "Array"
+	arrayProto.IsArray = true
+	r.Array.Set("prototype", value.ObjectVal(arrayProto))
+	r.Array.Properties["isArray"] = value.FunctionVal(value.NewFunction("isArray",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) > 0 && args[0].IsObject() && args[0].Object().IsArray {
+				return value.True()
+			}
+			return value.False()
+		}))
+	arrayProto.Properties["push"] = value.FunctionVal(value.NewFunction("push",
+		func(this value.Value, args []value.Value) value.Value {
+			if !this.IsObject() || !this.Object().IsArray {
+				return value.Undefined()
+			}
+			arr := this.Object()
+			arr.ArrayData = append(arr.ArrayData, args...)
+			return value.Number(float64(len(arr.ArrayData)))
+		}))
+	arrayProto.Properties["pop"] = value.FunctionVal(value.NewFunction("pop",
+		func(this value.Value, args []value.Value) value.Value {
+			if !this.IsObject() || !this.Object().IsArray {
+				return value.Undefined()
+			}
+			arr := this.Object()
+			if len(arr.ArrayData) == 0 {
+				return value.Undefined()
+			}
+			last := arr.ArrayData[len(arr.ArrayData)-1]
+			arr.ArrayData = arr.ArrayData[:len(arr.ArrayData)-1]
+			return last
+		}))
+	arrayProto.Properties["join"] = value.FunctionVal(value.NewFunction("join",
+		func(this value.Value, args []value.Value) value.Value {
+			if !this.IsObject() || !this.Object().IsArray {
+				return value.String("")
+			}
+			sep := ","
+			if len(args) > 0 && args[0].IsString() {
+				sep = args[0].String()
+			}
+			arr := this.Object()
+			parts := make([]string, len(arr.ArrayData))
+			for i, v := range arr.ArrayData {
+				if v.IsNullOrUndefined() {
+					parts[i] = ""
+				} else {
+					parts[i] = v.ToString()
+				}
+			}
+			return value.String(strings.Join(parts, sep))
+		}))
+	arrayProto.Properties["map"] = value.FunctionVal(value.NewFunction("map",
+		func(this value.Value, args []value.Value) value.Value {
+			if !this.IsObject() || !this.Object().IsArray || len(args) == 0 {
+				return value.Undefined()
+			}
+			callback := args[0]
+			if !callback.IsFunction() {
+				return value.Undefined()
+			}
+			arr := this.Object()
+			result := make([]value.Value, len(arr.ArrayData))
+			for i, v := range arr.ArrayData {
+				result[i] = callback.Function().Call(value.Undefined(), v, value.Number(float64(i)))
+			}
+			return value.ObjectVal(value.NewArray(result))
+		}))
+	arrayProto.Properties["filter"] = value.FunctionVal(value.NewFunction("filter",
+		func(this value.Value, args []value.Value) value.Value {
+			if !this.IsObject() || !this.Object().IsArray || len(args) == 0 {
+				return value.Undefined()
+			}
+			callback := args[0]
+			if !callback.IsFunction() {
+				return value.Undefined()
+			}
+			arr := this.Object()
+			var result []value.Value
+			for i, v := range arr.ArrayData {
+				if callback.Function().Call(value.Undefined(), v, value.Number(float64(i))).ToBoolean() {
+					result = append(result, v)
+				}
+			}
+			return value.ObjectVal(value.NewArray(result))
+		}))
+	arrayProto.Properties["forEach"] = value.FunctionVal(value.NewFunction("forEach",
+		func(this value.Value, args []value.Value) value.Value {
+			if !this.IsObject() || !this.Object().IsArray || len(args) == 0 {
+				return value.Undefined()
+			}
+			callback := args[0]
+			if !callback.IsFunction() {
+				return value.Undefined()
+			}
+			arr := this.Object()
+			for i, v := range arr.ArrayData {
+				callback.Function().Call(value.Undefined(), v, value.Number(float64(i)))
+			}
+			return value.Undefined()
+		}))
+
+	// Function constructor
+	r.Function = value.NewObject()
+	r.Function.Class = "Function"
+	r.Function.IsCallable = true
+
+	// String constructor
+	r.String = value.NewObject()
+	r.String.Class = "Function"
+	r.String.IsCallable = true
+	stringProto := value.NewObject()
+	stringProto.Class = "String"
+	r.String.Set("prototype", value.ObjectVal(stringProto))
+	stringProto.Properties["charAt"] = value.FunctionVal(value.NewFunction("charAt",
+		func(this value.Value, args []value.Value) value.Value {
+			s := this.ToString()
+			if len(args) > 0 {
+				idx := int(args[0].ToNumber())
+				if idx >= 0 && idx < len(s) {
+					return value.String(string(s[idx]))
+				}
+			}
+			return value.String("")
+		}))
+	stringProto.Properties["toUpperCase"] = value.FunctionVal(value.NewFunction("toUpperCase",
+		func(this value.Value, args []value.Value) value.Value {
+			return value.String(strings.ToUpper(this.ToString()))
+		}))
+	stringProto.Properties["toLowerCase"] = value.FunctionVal(value.NewFunction("toLowerCase",
+		func(this value.Value, args []value.Value) value.Value {
+			return value.String(strings.ToLower(this.ToString()))
+		}))
+	stringProto.Properties["split"] = value.FunctionVal(value.NewFunction("split",
+		func(this value.Value, args []value.Value) value.Value {
+			s := this.ToString()
+			if len(args) == 0 {
+				return value.ObjectVal(value.NewArray([]value.Value{value.String(s)}))
+			}
+			sep := args[0].ToString()
+			parts := strings.Split(s, sep)
+			vals := make([]value.Value, len(parts))
+			for i, p := range parts {
+				vals[i] = value.String(p)
+			}
+			return value.ObjectVal(value.NewArray(vals))
+		}))
+	stringProto.Properties["includes"] = value.FunctionVal(value.NewFunction("includes",
+		func(this value.Value, args []value.Value) value.Value {
+			s := this.ToString()
+			if len(args) > 0 {
+				return value.Bool(strings.Contains(s, args[0].ToString()))
+			}
+			return value.False()
+		}))
+	stringProto.Properties["indexOf"] = value.FunctionVal(value.NewFunction("indexOf",
+		func(this value.Value, args []value.Value) value.Value {
+			s := this.ToString()
+			if len(args) > 0 {
+				idx := strings.Index(s, args[0].ToString())
+				return value.Number(float64(idx))
+			}
+			return value.Number(-1)
+		}))
+	stringProto.Properties["slice"] = value.FunctionVal(value.NewFunction("slice",
+		func(this value.Value, args []value.Value) value.Value {
+			s := this.ToString()
+			start := 0
+			end := len(s)
+			if len(args) > 0 {
+				start = int(args[0].ToNumber())
+			}
+			if len(args) > 1 {
+				end = int(args[1].ToNumber())
+			}
+			if start < 0 {
+				start = len(s) + start
+			}
+			if end < 0 {
+				end = len(s) + end
+			}
+			if start < 0 {
+				start = 0
+			}
+			if end > len(s) {
+				end = len(s)
+			}
+			if start >= end {
+				return value.String("")
+			}
+			return value.String(s[start:end])
+		}))
+
+	// Number constructor
+	r.Number = value.NewObject()
+	r.Number.Class = "Function"
+	r.Number.IsCallable = true
+	r.Number.Properties["MAX_SAFE_INTEGER"] = value.Number(9007199254740991)
+	r.Number.Properties["MIN_SAFE_INTEGER"] = value.Number(-9007199254740991)
+	r.Number.Properties["MAX_VALUE"] = value.Number(math.MaxFloat64)
+	r.Number.Properties["MIN_VALUE"] = value.Number(5e-324)
+	r.Number.Properties["POSITIVE_INFINITY"] = value.Number(math.Inf(1))
+	r.Number.Properties["NEGATIVE_INFINITY"] = value.Number(math.Inf(-1))
+	r.Number.Properties["NaN"] = value.Number(math.NaN())
+	r.Number.Properties["isInteger"] = value.FunctionVal(value.NewFunction("isInteger",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) == 0 || !args[0].IsNumber() {
+				return value.False()
+			}
+			n := args[0].Number()
+			return value.Bool(!math.IsNaN(n) && !math.IsInf(n, 0) && n == math.Trunc(n))
+		}))
+	r.Number.Properties["isFinite"] = value.FunctionVal(value.NewFunction("isFinite",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) == 0 || !args[0].IsNumber() {
+				return value.False()
+			}
+			n := args[0].Number()
+			return value.Bool(!math.IsNaN(n) && !math.IsInf(n, 0))
+		}))
+	r.Number.Properties["isNaN"] = value.FunctionVal(value.NewFunction("isNaN",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) == 0 || !args[0].IsNumber() {
+				return value.False()
+			}
+			return value.Bool(math.IsNaN(args[0].Number()))
+		}))
+
+	// Boolean constructor
+	r.Boolean = value.NewObject()
+	r.Boolean.Class = "Function"
+	r.Boolean.IsCallable = true
+
+	// Error constructors
+	r.Error = makeErrorConstructor("Error")
+	r.TypeError = makeErrorConstructor("TypeError")
+	r.RangeError = makeErrorConstructor("RangeError")
+	r.SyntaxError = makeErrorConstructor("SyntaxError")
+
+	// Math object
+	r.Math = value.NewObject()
+	r.Math.Class = "Math"
+	r.Math.Properties["PI"] = value.Number(math.Pi)
+	r.Math.Properties["E"] = value.Number(math.E)
+	r.Math.Properties["LN2"] = value.Number(math.Ln2)
+	r.Math.Properties["LN10"] = value.Number(math.Log(10))
+	r.Math.Properties["sqrt2"] = value.Number(math.Sqrt2)
+	r.Math.Properties["abs"] = value.FunctionVal(value.NewFunction("abs",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) > 0 {
+				return value.Number(math.Abs(args[0].ToNumber()))
+			}
+			return value.Number(math.NaN())
+		}))
+	r.Math.Properties["floor"] = value.FunctionVal(value.NewFunction("floor",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) > 0 {
+				return value.Number(math.Floor(args[0].ToNumber()))
+			}
+			return value.Number(math.NaN())
+		}))
+	r.Math.Properties["ceil"] = value.FunctionVal(value.NewFunction("ceil",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) > 0 {
+				return value.Number(math.Ceil(args[0].ToNumber()))
+			}
+			return value.Number(math.NaN())
+		}))
+	r.Math.Properties["round"] = value.FunctionVal(value.NewFunction("round",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) > 0 {
+				return value.Number(math.Round(args[0].ToNumber()))
+			}
+			return value.Number(math.NaN())
+		}))
+	r.Math.Properties["sqrt"] = value.FunctionVal(value.NewFunction("sqrt",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) > 0 {
+				return value.Number(math.Sqrt(args[0].ToNumber()))
+			}
+			return value.Number(math.NaN())
+		}))
+	r.Math.Properties["pow"] = value.FunctionVal(value.NewFunction("pow",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) > 1 {
+				return value.Number(math.Pow(args[0].ToNumber(), args[1].ToNumber()))
+			}
+			return value.Number(math.NaN())
+		}))
+	r.Math.Properties["max"] = value.FunctionVal(value.NewFunction("max",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) == 0 {
+				return value.Number(math.Inf(-1))
+			}
+			max := args[0].ToNumber()
+			for _, a := range args[1:] {
+				n := a.ToNumber()
+				if math.IsNaN(n) {
+					return value.Number(math.NaN())
+				}
+				if n > max {
+					max = n
+				}
+			}
+			return value.Number(max)
+		}))
+	r.Math.Properties["min"] = value.FunctionVal(value.NewFunction("min",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) == 0 {
+				return value.Number(math.Inf(1))
+			}
+			min := args[0].ToNumber()
+			for _, a := range args[1:] {
+				n := a.ToNumber()
+				if math.IsNaN(n) {
+					return value.Number(math.NaN())
+				}
+				if n < min {
+					min = n
+				}
+			}
+			return value.Number(min)
+		}))
+	r.Math.Properties["random"] = value.FunctionVal(value.NewFunction("random",
+		func(this value.Value, args []value.Value) value.Value {
+			// Note: real implementation should use crypto/rand or runtime source
+			return value.Number(0.5) // placeholder
+		}))
+
+	// JSON object
+	r.JSON = value.NewObject()
+	r.JSON.Class = "JSON"
+	r.JSON.Properties["stringify"] = value.FunctionVal(value.NewFunction("stringify",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) == 0 {
+				return value.Undefined()
+			}
+			return value.String(jsonStringify(args[0]))
+		}))
+
+	// --- Set up global object ---
+	r.Global.Properties["Object"] = value.ObjectVal(r.Object)
+	r.Global.Properties["Array"] = value.ObjectVal(r.Array)
+	r.Global.Properties["Function"] = value.ObjectVal(r.Function)
+	r.Global.Properties["String"] = value.ObjectVal(r.String)
+	r.Global.Properties["Number"] = value.ObjectVal(r.Number)
+	r.Global.Properties["Boolean"] = value.ObjectVal(r.Boolean)
+	r.Global.Properties["Error"] = value.ObjectVal(r.Error)
+	r.Global.Properties["TypeError"] = value.ObjectVal(r.TypeError)
+	r.Global.Properties["RangeError"] = value.ObjectVal(r.RangeError)
+	r.Global.Properties["SyntaxError"] = value.ObjectVal(r.SyntaxError)
+	r.Global.Properties["Math"] = value.ObjectVal(r.Math)
+	r.Global.Properties["JSON"] = value.ObjectVal(r.JSON)
+
+	// Global functions
+	r.Global.Properties["parseInt"] = value.FunctionVal(value.NewFunction("parseInt",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) == 0 {
+				return value.Number(math.NaN())
+			}
+			s := strings.TrimSpace(args[0].ToString())
+			radix := 10
+			if len(args) > 1 && args[1].IsNumber() {
+				radix = int(args[1].ToNumber())
+			}
+			if radix == 0 {
+				radix = 10
+			}
+			var n int64
+			var err error
+			if radix == 10 {
+				n, err = parseInt64(s)
+			} else {
+				n, err = parseWithRadix(s, radix)
+			}
+			if err != nil {
+				return value.Number(math.NaN())
+			}
+			return value.Number(float64(n))
+		}))
+	r.Global.Properties["parseFloat"] = value.FunctionVal(value.NewFunction("parseFloat",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) == 0 {
+				return value.Number(math.NaN())
+			}
+			s := strings.TrimSpace(args[0].ToString())
+			n, err := parseFloat64(s)
+			if err != nil {
+				return value.Number(math.NaN())
+			}
+			return value.Number(n)
+		}))
+	r.Global.Properties["isNaN"] = value.FunctionVal(value.NewFunction("isNaN",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) == 0 {
+				return value.True()
+			}
+			return value.Bool(math.IsNaN(args[0].ToNumber()))
+		}))
+	r.Global.Properties["isFinite"] = value.FunctionVal(value.NewFunction("isFinite",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) == 0 {
+				return value.False()
+			}
+			n := args[0].ToNumber()
+			return value.Bool(!math.IsNaN(n) && !math.IsInf(n, 0))
+		}))
+	r.Global.Properties["console"] = value.ObjectVal(func() *value.Object {
+		c := value.NewObject()
+		c.Properties["log"] = value.FunctionVal(value.NewFunction("log",
+			func(this value.Value, args []value.Value) value.Value {
+				parts := make([]string, len(args))
+				for i, a := range args {
+					parts[i] = a.ToString()
+				}
+				fmt.Println(strings.Join(parts, " "))
+				return value.Undefined()
+			}))
+		c.Properties["error"] = c.Properties["log"]
+		c.Properties["warn"] = c.Properties["log"]
+		c.Properties["info"] = c.Properties["log"]
+		return c
+	}())
+
+	return r
+}
+
+func makeErrorConstructor(name string) *value.Object {
+	ctor := value.NewObject()
+	ctor.Class = "Function"
+	ctor.IsCallable = true
+	proto := value.NewObject()
+	proto.Class = "Error"
+	proto.Properties["name"] = value.String(name)
+	proto.Properties["message"] = value.String("")
+	ctor.Set("prototype", value.ObjectVal(proto))
+	ctor.Properties["constructor"] = value.FunctionVal(value.NewFunction(name,
+		func(this value.Value, args []value.Value) value.Value {
+			err := value.NewObject()
+			err.Class = "Error"
+			err.Prototype = proto
+			if len(args) > 0 {
+				err.Set("message", args[0])
+			}
+			return value.ObjectVal(err)
+		}))
+	return ctor
+}
+
+func jsonStringify(v value.Value) string {
+	switch {
+	case v.IsUndefined() || v.IsFunction():
+		return "null"
+	case v.IsNull():
+		return "null"
+	case v.IsBoolean():
+		if v.Bool() {
+			return "true"
+		}
+		return "false"
+	case v.IsNumber():
+		return v.ToString()
+	case v.IsString():
+		return "\"" + strings.ReplaceAll(v.String(), "\"", "\\\"") + "\""
+	case v.IsObject():
+		if v.Object().IsArray {
+			parts := make([]string, len(v.Object().ArrayData))
+			for i, elem := range v.Object().ArrayData {
+				parts[i] = jsonStringify(elem)
+			}
+			return "[" + strings.Join(parts, ",") + "]"
+		}
+		parts := make([]string, 0)
+		for _, key := range v.Object().Keys() {
+			if val, ok := v.Object().Get(key); ok {
+				parts = append(parts, "\""+key+"\":"+jsonStringify(val))
+			}
+		}
+		return "{" + strings.Join(parts, ",") + "}"
+	}
+	return "null"
+}
+
+func parseInt64(s string) (int64, error) {
+	var n int64
+	_, err := fmt.Sscanf(s, "%d", &n)
+	return n, err
+}
+
+func parseWithRadix(s string, radix int) (int64, error) {
+	var n int64
+	_, err := fmt.Sscanf(s, "%v", &n)
+	_ = radix
+	return n, err
+}
+
+func parseFloat64(s string) (float64, error) {
+	var n float64
+	_, err := fmt.Sscanf(s, "%f", &n)
+	return n, err
+}

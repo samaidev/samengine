@@ -1,0 +1,103 @@
+// Package vm ties together the lexer, parser, compiler, interpreter, JIT, and runtime
+// into a complete JavaScript execution pipeline.
+package vm
+
+import (
+	"fmt"
+
+	"github.com/samaidev/samengine/pkg/compiler"
+	"github.com/samaidev/samengine/pkg/interpreter"
+	"github.com/samaidev/samengine/pkg/jit"
+	"github.com/samaidev/samengine/pkg/parser"
+	"github.com/samaidev/samengine/pkg/runtime"
+	"github.com/samaidev/samengine/pkg/value"
+)
+
+// VM is the top-level JavaScript virtual machine.
+type VM struct {
+	realm       *runtime.Realm
+	interpreter *interpreter.Interpreter
+	jitCompiler *jit.Compiler
+	jitEnabled  bool
+}
+
+// New creates a new VM with a fresh realm and interpreter.
+func New() *VM {
+	realm := runtime.NewRealm()
+ interp := interpreter.New()
+
+	// Set up globals from the realm
+	for key, val := range realm.Global.Properties {
+		interp.SetGlobal(key, val)
+	}
+
+	vm := &VM{
+		realm:       realm,
+		interpreter: interp,
+		jitEnabled:  false,
+	}
+
+	return vm
+}
+
+// NewWithJIT creates a VM with JIT compilation enabled.
+func NewWithJIT(backend jit.Backend) *VM {
+	vm := New()
+	vm.jitCompiler = jit.NewCompiler(backend)
+	vm.jitEnabled = true
+	return vm
+}
+
+// Run parses, compiles, and executes JavaScript source code.
+// Returns the result value and any error.
+func (vm *VM) Run(src string) (value.Value, error) {
+	// 1. Parse
+	p := parser.New(src)
+	program, err := p.ParseProgram()
+	if err != nil {
+		return value.Undefined(), fmt.Errorf("parse error: %w", err)
+	}
+
+	// 2. Compile
+	fn, err := compiler.Compile(program)
+	if err != nil {
+		return value.Undefined(), fmt.Errorf("compile error: %w", err)
+	}
+
+	// 3. Execute
+	result, err := vm.interpreter.Run(fn)
+	if err != nil {
+		return value.Undefined(), fmt.Errorf("runtime error: %w", err)
+	}
+
+	return result, nil
+}
+
+// SetGlobal sets a global variable.
+func (vm *VM) SetGlobal(name string, v value.Value) {
+	vm.interpreter.SetGlobal(name, v)
+}
+
+// GetGlobal retrieves a global variable.
+func (vm *VM) GetGlobal(name string) value.Value {
+	return vm.interpreter.GetGlobal(name)
+}
+
+// Realm returns the JavaScript realm.
+func (vm *VM) Realm() *runtime.Realm {
+	return vm.realm
+}
+
+// IsJITEnabled reports whether JIT compilation is active.
+func (vm *VM) IsJITEnabled() bool {
+	return vm.jitEnabled
+}
+
+// JITStats returns JIT compilation statistics if JIT is enabled.
+func (vm *VM) JITStats() *jit.Stats {
+	if vm.jitCompiler == nil {
+		return nil
+	}
+	s := vm.jitCompiler.Stats()
+	return &s
+}

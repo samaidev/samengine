@@ -1,0 +1,301 @@
+package bytecode
+
+import "fmt"
+
+// Opcode represents a single bytecode operation.
+type Opcode uint8
+
+const (
+	// Stack operations
+	OP_PUSH_UNDEFINED Opcode = iota
+	OP_PUSH_NULL
+	OP_PUSH_TRUE
+	OP_PUSH_FALSE
+	OP_PUSH_FLOAT   // operand: float64 constant index
+	OP_PUSH_INT     // operand: int32 immediate
+	OP_PUSH_STRING  // operand: string constant index
+	OP_PUSH_FUNC    // operand: function index
+	OP_POP
+	OP_DUP
+	OP_SWAP
+
+	// Variables
+	OP_LOAD_LOCAL   // operand: local slot
+	OP_STORE_LOCAL  // operand: local slot
+	OP_LOAD_GLOBAL  // operand: name index
+	OP_STORE_GLOBAL // operand: name index
+	OP_LOAD_NAME    // operand: name index (scope-chain lookup)
+
+	// Arithmetic
+	OP_ADD
+	OP_SUB
+	OP_MUL
+	OP_DIV
+	OP_MOD
+	OP_EXP
+	OP_NEG
+	OP_POS
+
+	// Bitwise
+	OP_BITAND
+	OP_BITOR
+	OP_BITXOR
+	OP_BITNOT
+	OP_SHL
+	OP_SHR
+	OP_USHR
+
+	// Comparison
+	OP_EQ
+	OP_NEQ
+	OP_SEQ
+	OP_SNEQ
+	OP_LT
+	OP_GT
+	OP_LTE
+	OP_GTE
+
+	// Logical
+	OP_NOT
+	OP_AND  // short-circuit: jump if falsy
+	OP_OR   // short-circuit: jump if truthy
+	OP_NULLISH // ?? operator
+
+	// Control flow
+	OP_JUMP          // operand: instruction index
+	OP_JUMP_IF_TRUE  // operand: instruction index
+	OP_JUMP_IF_FALSE // operand: instruction index
+	OP_JUMP_IF_NULL  // operand: instruction index (for ??)
+	OP_LOOP
+
+	// Function calls
+	OP_CALL          // operand: arg count
+	OP_CALL_METHOD   // operand: arg count, method name index
+	OP_NEW           // operand: arg count
+	OP_RETURN
+	OP_RETURN_UNDEF
+
+	// Objects
+	OP_NEW_OBJECT
+	OP_NEW_ARRAY    // operand: element count
+	OP_GET_PROPERTY  // operand: property name index (or stack)
+	OP_SET_PROPERTY  // operand: property name index (or stack)
+	OP_GET_ELEMENT   // computed property
+	OP_SET_ELEMENT   // computed property
+	OP_DELETE_PROP
+
+	// Increment/Decrement
+	OP_INC
+	OP_DEC
+
+	// Iteration
+	OP_FOR_IN_SETUP
+	OP_FOR_IN_NEXT
+	OP_FOR_OF_NEXT
+
+	// Exception handling
+	OP_THROW
+	OP_ENTER_TRY     // operand: catch handler index
+	OP_EXIT_TRY
+	OP_ENTER_CATCH
+	OP_PUSH_HANDLER  // operand: catch jump target
+	OP_POP_HANDLER
+
+	// Type checks / conversions
+	OP_TYPEOF
+	OP_INSTANCEOF
+	OP_IN
+
+	// This
+	OP_PUSH_THIS
+	OP_PUSH_NEW_TARGET
+
+	// Misc
+	OP_DEBUGGER
+	OP_NOP
+	OP_HALT
+)
+
+var opcodeNames = [...]string{
+	OP_PUSH_UNDEFINED: "PUSH_UNDEFINED",
+	OP_PUSH_NULL:      "PUSH_NULL",
+	OP_PUSH_TRUE:      "PUSH_TRUE",
+	OP_PUSH_FALSE:     "PUSH_FALSE",
+	OP_PUSH_FLOAT:     "PUSH_FLOAT",
+	OP_PUSH_INT:       "PUSH_INT",
+	OP_PUSH_STRING:    "PUSH_STRING",
+	OP_PUSH_FUNC:      "PUSH_FUNC",
+	OP_POP:            "POP",
+	OP_DUP:            "DUP",
+	OP_SWAP:           "SWAP",
+	OP_LOAD_LOCAL:     "LOAD_LOCAL",
+	OP_STORE_LOCAL:    "STORE_LOCAL",
+	OP_LOAD_GLOBAL:    "LOAD_GLOBAL",
+	OP_STORE_GLOBAL:   "STORE_GLOBAL",
+	OP_LOAD_NAME:      "LOAD_NAME",
+	OP_ADD:            "ADD",
+	OP_SUB:            "SUB",
+	OP_MUL:            "MUL",
+	OP_DIV:            "DIV",
+	OP_MOD:            "MOD",
+	OP_EXP:            "EXP",
+	OP_NEG:            "NEG",
+	OP_POS:            "POS",
+	OP_BITAND:         "BITAND",
+	OP_BITOR:          "BITOR",
+	OP_BITXOR:         "BITXOR",
+	OP_BITNOT:         "BITNOT",
+	OP_SHL:            "SHL",
+	OP_SHR:            "SHR",
+	OP_USHR:           "USHR",
+	OP_EQ:             "EQ",
+	OP_NEQ:            "NEQ",
+	OP_SEQ:            "SEQ",
+	OP_SNEQ:           "SNEQ",
+	OP_LT:             "LT",
+	OP_GT:             "GT",
+	OP_LTE:            "LTE",
+	OP_GTE:            "GTE",
+	OP_NOT:            "NOT",
+	OP_AND:            "AND",
+	OP_OR:             "OR",
+	OP_NULLISH:        "NULLISH",
+	OP_JUMP:           "JUMP",
+	OP_JUMP_IF_TRUE:   "JUMP_IF_TRUE",
+	OP_JUMP_IF_FALSE:  "JUMP_IF_FALSE",
+	OP_JUMP_IF_NULL:   "JUMP_IF_NULL",
+	OP_LOOP:           "LOOP",
+	OP_CALL:           "CALL",
+	OP_CALL_METHOD:    "CALL_METHOD",
+	OP_NEW:            "NEW",
+	OP_RETURN:         "RETURN",
+	OP_RETURN_UNDEF:   "RETURN_UNDEF",
+	OP_NEW_OBJECT:     "NEW_OBJECT",
+	OP_NEW_ARRAY:      "NEW_ARRAY",
+	OP_GET_PROPERTY:   "GET_PROPERTY",
+	OP_SET_PROPERTY:   "SET_PROPERTY",
+	OP_GET_ELEMENT:    "GET_ELEMENT",
+	OP_SET_ELEMENT:    "SET_ELEMENT",
+	OP_DELETE_PROP:    "DELETE_PROP",
+	OP_INC:            "INC",
+	OP_DEC:            "DEC",
+	OP_FOR_IN_SETUP:   "FOR_IN_SETUP",
+	OP_FOR_IN_NEXT:    "FOR_IN_NEXT",
+	OP_FOR_OF_NEXT:    "FOR_OF_NEXT",
+	OP_THROW:          "THROW",
+	OP_ENTER_TRY:      "ENTER_TRY",
+	OP_EXIT_TRY:       "EXIT_TRY",
+	OP_ENTER_CATCH:    "ENTER_CATCH",
+	OP_PUSH_HANDLER:   "PUSH_HANDLER",
+	OP_POP_HANDLER:    "POP_HANDLER",
+	OP_TYPEOF:         "TYPEOF",
+	OP_INSTANCEOF:     "INSTANCEOF",
+	OP_IN:             "IN",
+	OP_PUSH_THIS:      "PUSH_THIS",
+	OP_PUSH_NEW_TARGET: "PUSH_NEW_TARGET",
+	OP_DEBUGGER:       "DEBUGGER",
+	OP_NOP:            "NOP",
+	OP_HALT:           "HALT",
+}
+
+func (op Opcode) String() string {
+	if int(op) < len(opcodeNames) && opcodeNames[op] != "" {
+		return opcodeNames[op]
+	}
+	return fmt.Sprintf("OP_%d", uint8(op))
+}
+
+// Instruction is a single bytecode instruction with an optional 32-bit operand.
+type Instruction struct {
+	Op      Opcode
+	Operand int32
+	Line    int
+}
+
+func (i Instruction) String() string {
+	return fmt.Sprintf("%-16s %d", i.Op, i.Operand)
+}
+
+// Function represents a compiled function in bytecode.
+type Function struct {
+	Name         string
+	Instructions []Instruction
+	Constants    []interface{} // float64, string, etc.
+	ParamCount   int
+	LocalCount   int
+	StackDepth   int
+	IsGenerator  bool
+	IsAsync      bool
+	SourceMap    map[int]int // instruction index → source line
+}
+
+// NewFunction creates a new bytecode function.
+func NewFunction(name string, paramCount int) *Function {
+	return &Function{
+		Name:       name,
+		ParamCount: paramCount,
+		SourceMap:  make(map[int]int),
+	}
+}
+
+// AddConstant appends a constant and returns its index.
+func (f *Function) AddConstant(v interface{}) int32 {
+	for i, c := range f.Constants {
+		if constantEquals(c, v) {
+			return int32(i)
+		}
+	}
+	f.Constants = append(f.Constants, v)
+	return int32(len(f.Constants) - 1)
+}
+
+// Emit appends an instruction and returns its index.
+func (f *Function) Emit(op Opcode, operand int32, line int) int {
+	idx := len(f.Instructions)
+	f.Instructions = append(f.Instructions, Instruction{Op: op, Operand: operand, Line: line})
+	if line > 0 {
+		f.SourceMap[idx] = line
+	}
+	return idx
+}
+
+// Patch updates the operand of an existing instruction (for backpatching jumps).
+func (f *Function) Patch(idx int, operand int32) {
+	if idx >= 0 && idx < len(f.Instructions) {
+		f.Instructions[idx].Operand = operand
+	}
+}
+
+// CurrentPC returns the index of the next instruction to be emitted.
+func (f *Function) CurrentPC() int {
+	return len(f.Instructions)
+}
+
+// Disassemble returns a human-readable listing of the bytecode.
+func (f *Function) Disassemble() string {
+	var sb fmt.Stringer = nil
+	_ = sb
+	result := fmt.Sprintf("Function: %s (params=%d, locals=%d)\n", f.Name, f.ParamCount, f.LocalCount)
+	for i, ins := range f.Instructions {
+		result += fmt.Sprintf("  %4d  %-16s %d  (line %d)\n", i, ins.Op, ins.Operand, ins.Line)
+	}
+	return result
+}
+
+func constantEquals(a, b interface{}) bool {
+	switch av := a.(type) {
+	case float64:
+		if bv, ok := b.(float64); ok {
+			return av == bv
+		}
+	case string:
+		if bv, ok := b.(string); ok {
+			return av == bv
+		}
+	case bool:
+		if bv, ok := b.(bool); ok {
+			return av == bv
+		}
+	}
+	return false
+}

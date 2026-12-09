@@ -1,0 +1,711 @@
+package compiler
+
+import (
+	"fmt"
+
+	"github.com/samaidev/samengine/pkg/ast"
+	"github.com/samaidev/samengine/pkg/bytecode"
+)
+
+// Compiler walks the AST and emits bytecode.
+type Compiler struct {
+	fn          *bytecode.Function
+	scopes      []*Scope
+	scopeIdx    int
+	stringPool  map[string]int32
+	floatPool   map[float64]int32
+}
+
+// Scope tracks variable bindings in a lexical scope.
+type Scope struct {
+	Names     map[string]int // name → local slot
+	NextSlot  int
+	Parent    *Scope
+	IsFunction bool
+}
+
+func newScope(parent *Scope, isFunction bool) *Scope {
+	return &Scope{
+		Names:      make(map[string]int),
+		Parent:     parent,
+		IsFunction: isFunction,
+	}
+}
+
+func (s *Scope) declare(name string) int {
+	if slot, ok := s.Names[name]; ok {
+		return slot
+	}
+	slot := s.NextSlot
+	s.Names[name] = slot
+	s.NextSlot++
+	return slot
+}
+
+func (s *Scope) resolve(name string) (int, bool) {
+	if slot, ok := s.Names[name]; ok {
+		return slot, true
+	}
+	if s.Parent != nil {
+		return s.Parent.resolve(name)
+	}
+	return 0, false
+}
+
+// New creates a Compiler for a top-level script.
+func New() *Compiler {
+	c := &Compiler{
+		fn:         bytecode.NewFunction("<main>", 0),
+		stringPool: make(map[string]int32),
+		floatPool:  make(map[float64]int32),
+	}
+	c.scopes = []*Scope{newScope(nil, true)}
+	return c
+}
+
+// Compile parses and compiles source into a bytecode Function.
+func Compile(program *ast.Program) (*bytecode.Function, error) {
+	c := New()
+	for _, stmt := range program.Body {
+		c.compileStatement(stmt)
+	}
+	c.emit(bytecode.OP_HALT, 0, 0)
+	c.fn.LocalCount = c.scopes[0].NextSlot
+	return c.fn, nil
+}
+
+// --- emit helpers ---
+
+func (c *Compiler) emit(op bytecode.Opcode, operand int32, line int) int {
+	return c.fn.Emit(op, operand, line)
+}
+
+func (c *Compiler) emitString(s string) int32 {
+	if idx, ok := c.stringPool[s]; ok {
+		return idx
+	}
+	idx := c.fn.AddConstant(s)
+	c.stringPool[s] = idx
+	return idx
+}
+
+func (c *Compiler) emitFloat(f float64) int32 {
+	if idx, ok := c.floatPool[f]; ok {
+		return idx
+	}
+	idx := c.fn.AddConstant(f)
+	c.floatPool[f] = idx
+	return idx
+}
+
+func (c *Compiler) currentScope() *Scope {
+	return c.scopes[len(c.scopes)-1]
+}
+
+func (c *Compiler) pushScope(isFunction bool) {
+	parent := c.currentScope()
+	c.scopes = append(c.scopes, newScope(parent, isFunction))
+}
+
+func (c *Compiler) popScope() {
+	c.scopes = c.scopes[:len(c.scopes)-1]
+}
+
+// --- Statement compilation ---
+
+func (c *Compiler) compileStatement(node ast.Statement) {
+	if node == nil {
+		return
+	}
+	switch n := node.(type) {
+	case *ast.ExpressionStatement:
+		c.compileExpression(n.Expression)
+		c.emit(bytecode.OP_POP, 0, 0)
+	case *ast.VariableDeclaration:
+		c.compileVariableDeclaration(n)
+	case *ast.FunctionDeclaration:
+		c.compileFunctionDeclaration(n)
+	case *ast.BlockStatement:
+		c.compileBlock(n)
+	case *ast.IfStatement:
+		c.compileIf(n)
+	case *ast.WhileStatement:
+		c.compileWhile(n)
+	case *ast.DoWhileStatement:
+		c.compileDoWhile(n)
+	case *ast.ForStatement:
+		c.compileFor(n)
+	case *ast.ReturnStatement:
+		c.compileReturn(n)
+	case *ast.BreakStatement:
+		c.emit(bytecode.OP_JUMP, 0, 0) // backpatched by loop
+	case *ast.ContinueStatement:
+		c.emit(bytecode.OP_JUMP, 0, 0) // backpatched by loop
+	case *ast.ThrowStatement:
+		c.compileExpression(n.Argument)
+		c.emit(bytecode.OP_THROW, 0, 0)
+	case *ast.TryStatement:
+		c.compileTry(n)
+	case *ast.SwitchStatement:
+		c.compileSwitch(n)
+	case *ast.EmptyStatement:
+		// nothing
+	case *ast.DebuggerStatement:
+		c.emit(bytecode.OP_DEBUGGER, 0, 0)
+	default:
+		// Unhandled statement type — emit NOP
+		c.emit(bytecode.OP_NOP, 0, 0)
+	}
+}
+
+func (c *Compiler) compileVariableDeclaration(n *ast.VariableDeclaration) {
+	for _, d := range n.Declarations {
+		slot := c.currentScope().declare(d.Name.Name)
+		if d.Init != nil {
+			c.compileExpression(d.Init)
+			c.emit(bytecode.OP_STORE_LOCAL, int32(slot), 0)
+		}
+	}
+}
+
+func (c *Compiler) compileFunctionDeclaration(n *ast.FunctionDeclaration) {
+	// Compile function body into a sub-function
+	subFn := bytecode.NewFunction(n.Name.Name, len(n.Params))
+	c.pushScope(true)
+	for i, param := range n.Params {
+		slot := c.currentScope().declare(param.Name)
+		_ = i
+		_ = slot
+	}
+	// Compile body in sub-function context
+	prevFn := c.fn
+	c.fn = subFn
+	for _, stmt := range n.Body.Body {
+		c.compileStatement(stmt)
+	}
+	c.emit(bytecode.OP_RETURN_UNDEF, 0, 0)
+	c.fn = prevFn
+	c.popScope()
+
+	subFn.LocalCount = c.currentScope().NextSlot
+	idx := c.fn.AddConstant(subFn)
+	slot := c.currentScope().declare(n.Name.Name)
+	c.emit(bytecode.OP_PUSH_FUNC, idx, 0)
+	c.emit(bytecode.OP_STORE_LOCAL, int32(slot), 0)
+}
+
+func (c *Compiler) compileBlock(n *ast.BlockStatement) {
+	c.pushScope(false)
+	for _, stmt := range n.Body {
+		c.compileStatement(stmt)
+	}
+	c.popScope()
+}
+
+func (c *Compiler) compileIf(n *ast.IfStatement) {
+	c.compileExpression(n.Test)
+	jumpFalse := c.emit(bytecode.OP_JUMP_IF_FALSE, 0, 0)
+	c.compileStatement(n.Consequent)
+	if n.Alternate != nil {
+		jumpEnd := c.emit(bytecode.OP_JUMP, 0, 0)
+		c.fn.Patch(jumpFalse, int32(c.fn.CurrentPC()))
+		c.compileStatement(n.Alternate)
+		c.fn.Patch(jumpEnd, int32(c.fn.CurrentPC()))
+	} else {
+		c.fn.Patch(jumpFalse, int32(c.fn.CurrentPC()))
+	}
+}
+
+func (c *Compiler) compileWhile(n *ast.WhileStatement) {
+	loopStart := c.fn.CurrentPC()
+	c.compileExpression(n.Test)
+	jumpEnd := c.emit(bytecode.OP_JUMP_IF_FALSE, 0, 0)
+	c.compileStatement(n.Body)
+	c.emit(bytecode.OP_JUMP, int32(loopStart), 0)
+	c.fn.Patch(jumpEnd, int32(c.fn.CurrentPC()))
+}
+
+func (c *Compiler) compileDoWhile(n *ast.DoWhileStatement) {
+	loopStart := c.fn.CurrentPC()
+	c.compileStatement(n.Body)
+	c.compileExpression(n.Test)
+	c.emit(bytecode.OP_JUMP_IF_TRUE, int32(loopStart), 0)
+}
+
+func (c *Compiler) compileFor(n *ast.ForStatement) {
+	c.pushScope(false)
+	if n.Init != nil {
+		c.compileStatement(n.Init)
+	}
+	loopStart := c.fn.CurrentPC()
+	if n.Test != nil {
+		c.compileExpression(n.Test)
+		jumpEnd := c.emit(bytecode.OP_JUMP_IF_FALSE, 0, 0)
+		c.compileStatement(n.Body)
+		if n.Update != nil {
+			c.compileExpression(n.Update)
+			c.emit(bytecode.OP_POP, 0, 0)
+		}
+		c.emit(bytecode.OP_JUMP, int32(loopStart), 0)
+		c.fn.Patch(jumpEnd, int32(c.fn.CurrentPC()))
+	} else {
+		c.compileStatement(n.Body)
+		if n.Update != nil {
+			c.compileExpression(n.Update)
+			c.emit(bytecode.OP_POP, 0, 0)
+		}
+		c.emit(bytecode.OP_JUMP, int32(loopStart), 0)
+	}
+	c.popScope()
+}
+
+func (c *Compiler) compileReturn(n *ast.ReturnStatement) {
+	if n.Argument == nil {
+		c.emit(bytecode.OP_RETURN_UNDEF, 0, 0)
+		return
+	}
+	c.compileExpression(n.Argument)
+	c.emit(bytecode.OP_RETURN, 0, 0)
+}
+
+func (c *Compiler) compileTry(n *ast.TryStatement) {
+	catchTarget := c.emit(bytecode.OP_PUSH_HANDLER, 0, 0) // backpatch
+	c.compileStatement(n.Block)
+	c.emit(bytecode.OP_POP_HANDLER, 0, 0)
+	jumpEnd := c.emit(bytecode.OP_JUMP, 0, 0)
+	c.fn.Patch(catchTarget, int32(c.fn.CurrentPC()))
+	if n.Handler != nil {
+		c.emit(bytecode.OP_ENTER_CATCH, 0, 0)
+		if n.Handler.Param != nil {
+			slot := c.currentScope().declare(n.Handler.Param.Name)
+			c.emit(bytecode.OP_STORE_LOCAL, int32(slot), 0)
+		}
+		c.compileStatement(n.Handler.Body)
+	}
+	c.fn.Patch(jumpEnd, int32(c.fn.CurrentPC()))
+	if n.Finalizer != nil {
+		c.compileStatement(n.Finalizer)
+	}
+}
+
+func (c *Compiler) compileSwitch(n *ast.SwitchStatement) {
+	c.compileExpression(n.Discriminant)
+	var endJumps []int
+	for _, cas := range n.Cases {
+		if cas.Test != nil {
+			c.emit(bytecode.OP_DUP, 0, 0)
+			c.compileExpression(cas.Test)
+			c.emit(bytecode.OP_SEQ, 0, 0)
+			jumpNext := c.emit(bytecode.OP_JUMP_IF_FALSE, 0, 0)
+			for _, stmt := range cas.Consequent {
+				c.compileStatement(stmt)
+			}
+			endJumps = append(endJumps, c.emit(bytecode.OP_JUMP, 0, 0))
+			c.fn.Patch(jumpNext, int32(c.fn.CurrentPC()))
+		} else {
+			// default case
+			for _, stmt := range cas.Consequent {
+				c.compileStatement(stmt)
+			}
+		}
+	}
+	c.emit(bytecode.OP_POP, 0, 0)
+	for _, jump := range endJumps {
+		c.fn.Patch(jump, int32(c.fn.CurrentPC()))
+	}
+}
+
+// --- Expression compilation ---
+
+func (c *Compiler) compileExpression(node ast.Expression) {
+	if node == nil {
+		c.emit(bytecode.OP_PUSH_UNDEFINED, 0, 0)
+		return
+	}
+	switch n := node.(type) {
+	case *ast.Literal:
+		c.compileLiteral(n)
+	case *ast.Identifier:
+		c.compileIdentifier(n)
+	case *ast.BinaryExpression:
+		c.compileBinary(n)
+	case *ast.LogicalExpression:
+		c.compileLogical(n)
+	case *ast.UnaryExpression:
+		c.compileUnary(n)
+	case *ast.UpdateExpression:
+		c.compileUpdate(n)
+	case *ast.AssignmentExpression:
+		c.compileAssignment(n)
+	case *ast.ConditionalExpression:
+		c.compileConditional(n)
+	case *ast.CallExpression:
+		c.compileCall(n)
+	case *ast.NewExpression:
+		c.compileNew(n)
+	case *ast.MemberExpression:
+		c.compileMember(n)
+	case *ast.SequenceExpression:
+		for i, expr := range n.Expressions {
+			c.compileExpression(expr)
+			if i < len(n.Expressions)-1 {
+				c.emit(bytecode.OP_POP, 0, 0)
+			}
+		}
+	case *ast.ArrayExpression:
+		c.compileArray(n)
+	case *ast.ObjectExpression:
+		c.compileObject(n)
+	case *ast.ThisExpression:
+		c.emit(bytecode.OP_PUSH_THIS, 0, 0)
+	case *ast.FunctionExpression:
+		c.compileFunctionExpression(n)
+	case *ast.ArrowFunctionExpression:
+		c.compileArrowFunction(n)
+	default:
+		c.emit(bytecode.OP_PUSH_UNDEFINED, 0, 0)
+	}
+}
+
+func (c *Compiler) compileLiteral(n *ast.Literal) {
+	switch v := n.Value.(type) {
+	case bool:
+		if v {
+			c.emit(bytecode.OP_PUSH_TRUE, 0, 0)
+		} else {
+			c.emit(bytecode.OP_PUSH_FALSE, 0, 0)
+		}
+	case float64:
+		idx := c.emitFloat(v)
+		c.emit(bytecode.OP_PUSH_FLOAT, idx, 0)
+	case string:
+		idx := c.emitString(v)
+		c.emit(bytecode.OP_PUSH_STRING, idx, 0)
+	case nil:
+		c.emit(bytecode.OP_PUSH_NULL, 0, 0)
+	default:
+		c.emit(bytecode.OP_PUSH_UNDEFINED, 0, 0)
+	}
+}
+
+func (c *Compiler) compileIdentifier(n *ast.Identifier) {
+	if slot, ok := c.currentScope().resolve(n.Name); ok {
+		c.emit(bytecode.OP_LOAD_LOCAL, int32(slot), 0)
+	} else {
+		idx := c.emitString(n.Name)
+		c.emit(bytecode.OP_LOAD_GLOBAL, idx, 0)
+	}
+}
+
+func (c *Compiler) compileBinary(n *ast.BinaryExpression) {
+	c.compileExpression(n.Left)
+	c.compileExpression(n.Right)
+	switch n.Operator {
+	case "+":
+		c.emit(bytecode.OP_ADD, 0, 0)
+	case "-":
+		c.emit(bytecode.OP_SUB, 0, 0)
+	case "*":
+		c.emit(bytecode.OP_MUL, 0, 0)
+	case "/":
+		c.emit(bytecode.OP_DIV, 0, 0)
+	case "%":
+		c.emit(bytecode.OP_MOD, 0, 0)
+	case "**":
+		c.emit(bytecode.OP_EXP, 0, 0)
+	case "==":
+		c.emit(bytecode.OP_EQ, 0, 0)
+	case "!=":
+		c.emit(bytecode.OP_NEQ, 0, 0)
+	case "===":
+		c.emit(bytecode.OP_SEQ, 0, 0)
+	case "!==":
+		c.emit(bytecode.OP_SNEQ, 0, 0)
+	case "<":
+		c.emit(bytecode.OP_LT, 0, 0)
+	case ">":
+		c.emit(bytecode.OP_GT, 0, 0)
+	case "<=":
+		c.emit(bytecode.OP_LTE, 0, 0)
+	case ">=":
+		c.emit(bytecode.OP_GTE, 0, 0)
+	case "&":
+		c.emit(bytecode.OP_BITAND, 0, 0)
+	case "|":
+		c.emit(bytecode.OP_BITOR, 0, 0)
+	case "^":
+		c.emit(bytecode.OP_BITXOR, 0, 0)
+	case "<<":
+		c.emit(bytecode.OP_SHL, 0, 0)
+	case ">>":
+		c.emit(bytecode.OP_SHR, 0, 0)
+	case ">>>":
+		c.emit(bytecode.OP_USHR, 0, 0)
+	case "instanceof":
+		c.emit(bytecode.OP_INSTANCEOF, 0, 0)
+	case "in":
+		c.emit(bytecode.OP_IN, 0, 0)
+	}
+}
+
+func (c *Compiler) compileLogical(n *ast.LogicalExpression) {
+	c.compileExpression(n.Left)
+	switch n.Operator {
+	case "&&":
+		jump := c.emit(bytecode.OP_JUMP_IF_FALSE, 0, 0)
+		c.compileExpression(n.Right)
+		c.fn.Patch(jump, int32(c.fn.CurrentPC()))
+	case "||":
+		jump := c.emit(bytecode.OP_JUMP_IF_TRUE, 0, 0)
+		c.compileExpression(n.Right)
+		c.fn.Patch(jump, int32(c.fn.CurrentPC()))
+	case "??":
+		jump := c.emit(bytecode.OP_JUMP_IF_NULL, 0, 0)
+		c.compileExpression(n.Right)
+		c.fn.Patch(jump, int32(c.fn.CurrentPC()))
+	}
+}
+
+func (c *Compiler) compileUnary(n *ast.UnaryExpression) {
+	c.compileExpression(n.Argument)
+	switch n.Operator {
+	case "!":
+		c.emit(bytecode.OP_NOT, 0, 0)
+	case "-":
+		c.emit(bytecode.OP_NEG, 0, 0)
+	case "+":
+		c.emit(bytecode.OP_POS, 0, 0)
+	case "~":
+		c.emit(bytecode.OP_BITNOT, 0, 0)
+	case "typeof":
+		c.emit(bytecode.OP_TYPEOF, 0, 0)
+	case "void":
+		c.emit(bytecode.OP_POP, 0, 0)
+		c.emit(bytecode.OP_PUSH_UNDEFINED, 0, 0)
+	case "delete":
+		c.emit(bytecode.OP_DELETE_PROP, 0, 0)
+	}
+}
+
+func (c *Compiler) compileUpdate(n *ast.UpdateExpression) {
+	// For x++ / x--
+	if ident, ok := n.Argument.(*ast.Identifier); ok {
+		if slot, ok := c.currentScope().resolve(ident.Name); ok {
+			c.emit(bytecode.OP_LOAD_LOCAL, int32(slot), 0)
+			if n.Prefix {
+				if n.Operator == "++" {
+					c.emit(bytecode.OP_INC, 0, 0)
+				} else {
+					c.emit(bytecode.OP_DEC, 0, 0)
+				}
+				c.emit(bytecode.OP_STORE_LOCAL, int32(slot), 0)
+			} else {
+				c.emit(bytecode.OP_DUP, 0, 0)
+				if n.Operator == "++" {
+					c.emit(bytecode.OP_INC, 0, 0)
+				} else {
+					c.emit(bytecode.OP_DEC, 0, 0)
+				}
+				c.emit(bytecode.OP_STORE_LOCAL, int32(slot), 0)
+			}
+		}
+	}
+}
+
+func (c *Compiler) compileAssignment(n *ast.AssignmentExpression) {
+	if n.Operator == "=" {
+		c.compileExpression(n.Right)
+		if ident, ok := n.Left.(*ast.Identifier); ok {
+			if slot, ok := c.currentScope().resolve(ident.Name); ok {
+				c.emit(bytecode.OP_DUP, 0, 0)
+				c.emit(bytecode.OP_STORE_LOCAL, int32(slot), 0)
+			} else {
+				idx := c.emitString(ident.Name)
+				c.emit(bytecode.OP_DUP, 0, 0)
+				c.emit(bytecode.OP_STORE_GLOBAL, idx, 0)
+			}
+		} else if member, ok := n.Left.(*ast.MemberExpression); ok {
+			c.compileExpression(member.Object)
+			c.emit(bytecode.OP_SWAP, 0, 0)
+			if member.Computed {
+				c.compileExpression(member.Property)
+				c.emit(bytecode.OP_SET_ELEMENT, 0, 0)
+			} else {
+				if ident, ok := member.Property.(*ast.Identifier); ok {
+					idx := c.emitString(ident.Name)
+					c.emit(bytecode.OP_SET_PROPERTY, idx, 0)
+				}
+			}
+		}
+		return
+	}
+	// Compound assignment: x op= y → x = x op y
+	c.compileExpression(n.Left)
+	c.compileExpression(n.Right)
+	op := n.Operator[:len(n.Operator)-1] // strip '='
+	switch op {
+	case "+":
+		c.emit(bytecode.OP_ADD, 0, 0)
+	case "-":
+		c.emit(bytecode.OP_SUB, 0, 0)
+	case "*":
+		c.emit(bytecode.OP_MUL, 0, 0)
+	case "/":
+		c.emit(bytecode.OP_DIV, 0, 0)
+	case "%":
+		c.emit(bytecode.OP_MOD, 0, 0)
+	case "**":
+		c.emit(bytecode.OP_EXP, 0, 0)
+	case "&":
+		c.emit(bytecode.OP_BITAND, 0, 0)
+	case "|":
+		c.emit(bytecode.OP_BITOR, 0, 0)
+	case "^":
+		c.emit(bytecode.OP_BITXOR, 0, 0)
+	case "<<":
+		c.emit(bytecode.OP_SHL, 0, 0)
+	case ">>":
+		c.emit(bytecode.OP_SHR, 0, 0)
+	case ">>>":
+		c.emit(bytecode.OP_USHR, 0, 0)
+	}
+	// Store result
+	if ident, ok := n.Left.(*ast.Identifier); ok {
+		if slot, ok := c.currentScope().resolve(ident.Name); ok {
+			c.emit(bytecode.OP_DUP, 0, 0)
+			c.emit(bytecode.OP_STORE_LOCAL, int32(slot), 0)
+		}
+	}
+}
+
+func (c *Compiler) compileConditional(n *ast.ConditionalExpression) {
+	c.compileExpression(n.Test)
+	jumpFalse := c.emit(bytecode.OP_JUMP_IF_FALSE, 0, 0)
+	c.compileExpression(n.Consequent)
+	jumpEnd := c.emit(bytecode.OP_JUMP, 0, 0)
+	c.fn.Patch(jumpFalse, int32(c.fn.CurrentPC()))
+	c.compileExpression(n.Alternate)
+	c.fn.Patch(jumpEnd, int32(c.fn.CurrentPC()))
+}
+
+func (c *Compiler) compileCall(n *ast.CallExpression) {
+	for _, arg := range n.Arguments {
+		c.compileExpression(arg)
+	}
+	c.compileExpression(n.Callee)
+	c.emit(bytecode.OP_CALL, int32(len(n.Arguments)), 0)
+}
+
+func (c *Compiler) compileNew(n *ast.NewExpression) {
+	for _, arg := range n.Arguments {
+		c.compileExpression(arg)
+	}
+	c.compileExpression(n.Callee)
+	c.emit(bytecode.OP_NEW, int32(len(n.Arguments)), 0)
+}
+
+func (c *Compiler) compileMember(n *ast.MemberExpression) {
+	c.compileExpression(n.Object)
+	if n.Computed {
+		c.compileExpression(n.Property)
+		c.emit(bytecode.OP_GET_ELEMENT, 0, 0)
+	} else {
+		if ident, ok := n.Property.(*ast.Identifier); ok {
+			idx := c.emitString(ident.Name)
+			c.emit(bytecode.OP_GET_PROPERTY, idx, 0)
+		}
+	}
+}
+
+func (c *Compiler) compileArray(n *ast.ArrayExpression) {
+	count := 0
+	for _, elem := range n.Elements {
+		if elem != nil {
+			c.compileExpression(elem)
+			count++
+		} else {
+			c.emit(bytecode.OP_PUSH_UNDEFINED, 0, 0)
+			count++
+		}
+	}
+	c.emit(bytecode.OP_NEW_ARRAY, int32(count), 0)
+}
+
+func (c *Compiler) compileObject(n *ast.ObjectExpression) {
+	c.emit(bytecode.OP_NEW_OBJECT, 0, 0)
+	for _, prop := range n.Properties {
+		if prop.Spread {
+			continue
+		}
+		c.emit(bytecode.OP_DUP, 0, 0)
+		c.compileExpression(prop.Value)
+		if ident, ok := prop.Key.(*ast.Identifier); ok {
+			idx := c.emitString(ident.Name)
+			c.emit(bytecode.OP_SET_PROPERTY, idx, 0)
+		} else if lit, ok := prop.Key.(*ast.Literal); ok {
+			if s, ok := lit.Value.(string); ok {
+				idx := c.emitString(s)
+				c.emit(bytecode.OP_SET_PROPERTY, idx, 0)
+			}
+		}
+		c.emit(bytecode.OP_POP, 0, 0)
+	}
+}
+
+func (c *Compiler) compileFunctionExpression(n *ast.FunctionExpression) {
+	name := ""
+	if n.Name != nil {
+		name = n.Name.Name
+	}
+	subFn := bytecode.NewFunction(name, len(n.Params))
+	c.pushScope(true)
+	for _, param := range n.Params {
+		c.currentScope().declare(param.Name)
+	}
+	prevFn := c.fn
+	c.fn = subFn
+	for _, stmt := range n.Body.Body {
+		c.compileStatement(stmt)
+	}
+	c.emit(bytecode.OP_RETURN_UNDEF, 0, 0)
+	c.fn = prevFn
+	c.popScope()
+	subFn.LocalCount = c.currentScope().NextSlot
+	idx := c.fn.AddConstant(subFn)
+	c.emit(bytecode.OP_PUSH_FUNC, idx, 0)
+}
+
+func (c *Compiler) compileArrowFunction(n *ast.ArrowFunctionExpression) {
+	subFn := bytecode.NewFunction("<arrow>", len(n.Params))
+	c.pushScope(true)
+	for _, param := range n.Params {
+		c.currentScope().declare(param.Name)
+	}
+	prevFn := c.fn
+	c.fn = subFn
+	if block, ok := n.Body.(*ast.BlockStatement); ok {
+		for _, stmt := range block.Body {
+			c.compileStatement(stmt)
+		}
+		c.emit(bytecode.OP_RETURN_UNDEF, 0, 0)
+	} else {
+		// Expression body
+		c.compileExpression(n.Body.(ast.Expression))
+		c.emit(bytecode.OP_RETURN, 0, 0)
+	}
+	c.fn = prevFn
+	c.popScope()
+	subFn.LocalCount = c.currentScope().NextSlot
+	idx := c.fn.AddConstant(subFn)
+	c.emit(bytecode.OP_PUSH_FUNC, idx, 0)
+}
+
+// Error returns compilation errors if any.
+func (c *Compiler) Error() error {
+	return nil
+}
+
+// String returns a disassembly of the compiled function.
+func (c *Compiler) String() string {
+	return fmt.Sprintf("Compiled: %s (%d instructions)", c.fn.Name, len(c.fn.Instructions))
+}

@@ -1,0 +1,548 @@
+package interpreter
+
+import (
+	"fmt"
+	"math"
+
+	"github.com/samaidev/samengine/pkg/bytecode"
+	"github.com/samaidev/samengine/pkg/value"
+)
+
+// Interpreter is a register-based bytecode interpreter for SamEngine.
+type Interpreter struct {
+	globals   map[string]value.Value
+	stack     []value.Value
+	sp        int // stack pointer
+	frames    []*Frame
+	frameIdx  int
+	maxStack  int
+}
+
+// Frame represents a call frame.
+type Frame struct {
+	fn        *bytecode.Function
+	pc        int
+	locals    []value.Value
+	thisVal   value.Value
+}
+
+// New creates a new Interpreter.
+func New() *Interpreter {
+	return &Interpreter{
+		globals:  make(map[string]value.Value),
+		stack:    make([]value.Value, 256),
+		sp:       0,
+		frames:   make([]*Frame, 64),
+		frameIdx: -1,
+		maxStack: 256,
+	}
+}
+
+// SetGlobal sets a global variable.
+func (i *Interpreter) SetGlobal(name string, v value.Value) {
+	i.globals[name] = v
+}
+
+// GetGlobal retrieves a global variable.
+func (i *Interpreter) GetGlobal(name string) value.Value {
+	if v, ok := i.globals[name]; ok {
+		return v
+	}
+	return value.Undefined()
+}
+
+// Run executes a compiled bytecode function and returns the result.
+func (i *Interpreter) Run(fn *bytecode.Function) (value.Value, error) {
+	frame := &Frame{
+		fn:      fn,
+		pc:      0,
+		locals:  make([]value.Value, fn.LocalCount),
+		thisVal: value.Undefined(),
+	}
+	i.pushFrame(frame)
+	return i.execute()
+}
+
+// CallFunction calls a bytecode function with arguments.
+func (i *Interpreter) CallFunction(fn *bytecode.Function, thisVal value.Value, args []value.Value) (value.Value, error) {
+	frame := &Frame{
+		fn:      fn,
+		pc:      0,
+		locals:  make([]value.Value, fn.LocalCount),
+		thisVal: thisVal,
+	}
+	for j := 0; j < fn.ParamCount && j < len(args); j++ {
+		frame.locals[j] = args[j]
+	}
+	i.pushFrame(frame)
+	return i.execute()
+}
+
+func (i *Interpreter) pushFrame(f *Frame) {
+	i.frameIdx++
+	i.frames[i.frameIdx] = f
+}
+
+func (i *Interpreter) popFrame() *Frame {
+	f := i.frames[i.frameIdx]
+	i.frames[i.frameIdx] = nil
+	i.frameIdx--
+	return f
+}
+
+func (i *Interpreter) currentFrame() *Frame {
+	return i.frames[i.frameIdx]
+}
+
+// --- Stack operations ---
+
+func (i *Interpreter) push(v value.Value) {
+	if i.sp >= i.maxStack {
+		newStack := make([]value.Value, i.maxStack*2)
+		copy(newStack, i.stack)
+		i.stack = newStack
+		i.maxStack *= 2
+	}
+	i.stack[i.sp] = v
+	i.sp++
+}
+
+func (i *Interpreter) pop() value.Value {
+	i.sp--
+	return i.stack[i.sp]
+}
+
+func (i *Interpreter) peek() value.Value {
+	return i.stack[i.sp-1]
+}
+
+func (i *Interpreter) peekN(n int) value.Value {
+	return i.stack[i.sp-1-n]
+}
+
+// --- Execution ---
+
+func (i *Interpreter) execute() (value.Value, error) {
+	frame := i.currentFrame()
+	code := frame.fn.Instructions
+
+	for frame.pc < len(code) {
+		ins := code[frame.pc]
+		frame.pc++
+
+		switch ins.Op {
+		// --- Stack ---
+		case bytecode.OP_PUSH_UNDEFINED:
+			i.push(value.Undefined())
+		case bytecode.OP_PUSH_NULL:
+			i.push(value.Null())
+		case bytecode.OP_PUSH_TRUE:
+			i.push(value.True())
+		case bytecode.OP_PUSH_FALSE:
+			i.push(value.False())
+		case bytecode.OP_PUSH_FLOAT:
+			v := frame.fn.Constants[ins.Operand]
+			i.push(value.Number(v.(float64)))
+		case bytecode.OP_PUSH_INT:
+			i.push(value.Number(float64(ins.Operand)))
+		case bytecode.OP_PUSH_STRING:
+			v := frame.fn.Constants[ins.Operand]
+			i.push(value.String(v.(string)))
+		case bytecode.OP_PUSH_FUNC:
+			v := frame.fn.Constants[ins.Operand]
+			bf := v.(*bytecode.Function)
+			fn := &value.Function{
+				Name:     bf.Name,
+				IsNative: false,
+				Closure: &value.Closure{
+					Bytecode: bf,
+				},
+				Properties: make(map[string]value.Value),
+			}
+			i.push(value.FunctionVal(fn))
+		case bytecode.OP_POP:
+			i.pop()
+		case bytecode.OP_DUP:
+			i.push(i.peek())
+		case bytecode.OP_SWAP:
+			a := i.pop()
+			b := i.pop()
+			i.push(a)
+			i.push(b)
+
+		// --- Variables ---
+		case bytecode.OP_LOAD_LOCAL:
+			i.push(frame.locals[ins.Operand])
+		case bytecode.OP_STORE_LOCAL:
+			frame.locals[ins.Operand] = i.pop()
+		case bytecode.OP_LOAD_GLOBAL:
+			name := frame.fn.Constants[ins.Operand].(string)
+			i.push(i.GetGlobal(name))
+		case bytecode.OP_STORE_GLOBAL:
+			name := frame.fn.Constants[ins.Operand].(string)
+			i.globals[name] = i.pop()
+
+		// --- Arithmetic ---
+		case bytecode.OP_ADD:
+			r := i.pop()
+			l := i.pop()
+			// If both are numbers, do numeric addition
+			if l.IsNumber() && r.IsNumber() {
+				i.push(value.Number(l.Number() + r.Number()))
+			} else {
+				// String concatenation
+				i.push(value.String(l.ToString() + r.ToString()))
+			}
+		case bytecode.OP_SUB:
+			r := i.pop()
+			l := i.pop()
+			i.push(value.Number(l.ToNumber() - r.ToNumber()))
+		case bytecode.OP_MUL:
+			r := i.pop()
+			l := i.pop()
+			i.push(value.Number(l.ToNumber() * r.ToNumber()))
+		case bytecode.OP_DIV:
+			r := i.pop()
+			l := i.pop()
+			i.push(value.Number(l.ToNumber() / r.ToNumber()))
+		case bytecode.OP_MOD:
+			r := i.pop()
+			l := i.pop()
+			i.push(value.Number(math.Mod(l.ToNumber(), r.ToNumber())))
+		case bytecode.OP_EXP:
+			r := i.pop()
+			l := i.pop()
+			i.push(value.Number(math.Pow(l.ToNumber(), r.ToNumber())))
+		case bytecode.OP_NEG:
+			v := i.pop()
+			i.push(value.Number(-v.ToNumber()))
+		case bytecode.OP_POS:
+			v := i.pop()
+			i.push(value.Number(v.ToNumber()))
+
+		// --- Bitwise ---
+		case bytecode.OP_BITAND:
+			r := i.pop()
+			l := i.pop()
+			i.push(value.Number(float64(int32(l.ToNumber()) & int32(r.ToNumber()))))
+		case bytecode.OP_BITOR:
+			r := i.pop()
+			l := i.pop()
+			i.push(value.Number(float64(int32(l.ToNumber()) | int32(r.ToNumber()))))
+		case bytecode.OP_BITXOR:
+			r := i.pop()
+			l := i.pop()
+			i.push(value.Number(float64(int32(l.ToNumber()) ^ int32(r.ToNumber()))))
+		case bytecode.OP_BITNOT:
+			v := i.pop()
+			i.push(value.Number(float64(^int32(v.ToNumber()))))
+		case bytecode.OP_SHL:
+			r := i.pop()
+			l := i.pop()
+			i.push(value.Number(float64(int32(l.ToNumber()) << (uint32(r.ToNumber()) & 31))))
+		case bytecode.OP_SHR:
+			r := i.pop()
+			l := i.pop()
+			i.push(value.Number(float64(int32(l.ToNumber()) >> (uint32(r.ToNumber()) & 31))))
+		case bytecode.OP_USHR:
+			r := i.pop()
+			l := i.pop()
+			i.push(value.Number(float64(uint32(int32(l.ToNumber())) >> (uint32(r.ToNumber()) & 31))))
+
+		// --- Comparison ---
+		case bytecode.OP_EQ:
+			r := i.pop()
+			l := i.pop()
+			i.push(value.Bool(l.LooseEquals(r)))
+		case bytecode.OP_NEQ:
+			r := i.pop()
+			l := i.pop()
+			i.push(value.Bool(!l.LooseEquals(r)))
+		case bytecode.OP_SEQ:
+			r := i.pop()
+			l := i.pop()
+			i.push(value.Bool(l.StrictEquals(r)))
+		case bytecode.OP_SNEQ:
+			r := i.pop()
+			l := i.pop()
+			i.push(value.Bool(!l.StrictEquals(r)))
+		case bytecode.OP_LT:
+			r := i.pop()
+			l := i.pop()
+			i.push(value.Bool(l.ToNumber() < r.ToNumber()))
+		case bytecode.OP_GT:
+			r := i.pop()
+			l := i.pop()
+			i.push(value.Bool(l.ToNumber() > r.ToNumber()))
+		case bytecode.OP_LTE:
+			r := i.pop()
+			l := i.pop()
+			i.push(value.Bool(l.ToNumber() <= r.ToNumber()))
+		case bytecode.OP_GTE:
+			r := i.pop()
+			l := i.pop()
+			i.push(value.Bool(l.ToNumber() >= r.ToNumber()))
+
+		// --- Logical ---
+		case bytecode.OP_NOT:
+			v := i.pop()
+			i.push(value.Bool(!v.ToBoolean()))
+		case bytecode.OP_AND:
+			v := i.peek()
+			if !v.ToBoolean() {
+				frame.pc = int(ins.Operand)
+			} else {
+				i.pop()
+			}
+		case bytecode.OP_OR:
+			v := i.peek()
+			if v.ToBoolean() {
+				frame.pc = int(ins.Operand)
+			} else {
+				i.pop()
+			}
+		case bytecode.OP_NULLISH:
+			v := i.peek()
+			if v.IsNullOrUndefined() {
+				i.pop()
+			} else {
+				frame.pc = int(ins.Operand)
+			}
+
+		// --- Control flow ---
+		case bytecode.OP_JUMP:
+			frame.pc = int(ins.Operand)
+		case bytecode.OP_JUMP_IF_TRUE:
+			v := i.pop()
+			if v.ToBoolean() {
+				frame.pc = int(ins.Operand)
+			}
+		case bytecode.OP_JUMP_IF_FALSE:
+			v := i.pop()
+			if !v.ToBoolean() {
+				frame.pc = int(ins.Operand)
+			}
+		case bytecode.OP_JUMP_IF_NULL:
+			v := i.pop()
+			if v.IsNullOrUndefined() {
+				frame.pc = int(ins.Operand)
+			}
+
+		// --- Function calls ---
+		case bytecode.OP_CALL:
+			argCount := int(ins.Operand)
+			args := make([]value.Value, argCount)
+			for j := argCount - 1; j >= 0; j-- {
+				args[j] = i.pop()
+			}
+			callee := i.pop()
+			result := i.callValue(callee, value.Undefined(), args)
+			i.push(result)
+		case bytecode.OP_NEW:
+			argCount := int(ins.Operand)
+			args := make([]value.Value, argCount)
+			for j := argCount - 1; j >= 0; j-- {
+				args[j] = i.pop()
+			}
+			callee := i.pop()
+			// Create new object with prototype
+			obj := value.NewObject()
+			if callee.IsFunction() && callee.Function().Prototype != nil {
+				obj.Prototype = callee.Function().Prototype
+			}
+			result := i.callValue(callee, value.ObjectVal(obj), args)
+			if result.IsObject() {
+				i.push(result)
+			} else {
+				i.push(value.ObjectVal(obj))
+			}
+		case bytecode.OP_RETURN:
+			v := i.pop()
+			i.popFrame()
+			if i.frameIdx < 0 {
+				return v, nil
+			}
+			i.push(v)
+			frame = i.currentFrame()
+			code = frame.fn.Instructions
+		case bytecode.OP_RETURN_UNDEF:
+			i.popFrame()
+			if i.frameIdx < 0 {
+				return value.Undefined(), nil
+			}
+			i.push(value.Undefined())
+			frame = i.currentFrame()
+			code = frame.fn.Instructions
+
+		// --- Objects ---
+		case bytecode.OP_NEW_OBJECT:
+			i.push(value.ObjectVal(value.NewObject()))
+		case bytecode.OP_NEW_ARRAY:
+			count := int(ins.Operand)
+			elements := make([]value.Value, count)
+			for j := count - 1; j >= 0; j-- {
+				elements[j] = i.pop()
+			}
+			i.push(value.ObjectVal(value.NewArray(elements)))
+		case bytecode.OP_GET_PROPERTY:
+			obj := i.pop()
+			name := frame.fn.Constants[ins.Operand].(string)
+			if obj.IsObject() {
+				if v, ok := obj.Object().Get(name); ok {
+					i.push(v)
+				} else {
+					i.push(value.Undefined())
+				}
+			} else if obj.IsString() {
+				i.push(i.getStringProperty(obj, name))
+			} else {
+				i.push(value.Undefined())
+			}
+		case bytecode.OP_SET_PROPERTY:
+			val := i.pop()
+			obj := i.pop()
+			name := frame.fn.Constants[ins.Operand].(string)
+			if obj.IsObject() {
+				obj.Object().Set(name, val)
+			}
+			i.push(val)
+		case bytecode.OP_GET_ELEMENT:
+			idx := i.pop()
+			obj := i.pop()
+			if obj.IsObject() {
+				if v, ok := obj.Object().Get(idx.ToString()); ok {
+					i.push(v)
+				} else {
+					i.push(value.Undefined())
+				}
+			} else {
+				i.push(value.Undefined())
+			}
+		case bytecode.OP_SET_ELEMENT:
+			val := i.pop()
+			idx := i.pop()
+			obj := i.pop()
+			if obj.IsObject() {
+				obj.Object().Set(idx.ToString(), val)
+			}
+			i.push(val)
+		case bytecode.OP_DELETE_PROP:
+			i.pop()
+			i.push(value.Bool(true))
+
+		// --- Increment/Decrement ---
+		case bytecode.OP_INC:
+			v := i.pop()
+			i.push(value.Number(v.ToNumber() + 1))
+		case bytecode.OP_DEC:
+			v := i.pop()
+			i.push(value.Number(v.ToNumber() - 1))
+
+		// --- Type checks ---
+		case bytecode.OP_TYPEOF:
+			v := i.pop()
+			i.push(value.String(v.Type().String()))
+		case bytecode.OP_INSTANCEOF:
+			r := i.pop()
+			l := i.pop()
+			// Simplified instanceof check
+			i.push(value.Bool(false))
+			_ = r
+			_ = l
+		case bytecode.OP_IN:
+			r := i.pop()
+			l := i.pop()
+			if r.IsObject() {
+				i.push(value.Bool(r.Object().HasProperty(l.ToString())))
+			} else {
+				i.push(value.Bool(false))
+			}
+
+		// --- This ---
+		case bytecode.OP_PUSH_THIS:
+			i.push(frame.thisVal)
+		case bytecode.OP_PUSH_NEW_TARGET:
+			i.push(value.Undefined())
+
+		// --- Exceptions ---
+		case bytecode.OP_THROW:
+			v := i.pop()
+			return value.Undefined(), &RuntimeError{Value: v}
+
+		// --- Misc ---
+		case bytecode.OP_DEBUGGER:
+			// no-op
+		case bytecode.OP_NOP:
+			// no-op
+		case bytecode.OP_HALT:
+			return i.pop(), nil
+		}
+	}
+
+	// Fell off the end
+	if i.sp > 0 {
+		return i.pop(), nil
+	}
+	return value.Undefined(), nil
+}
+
+// callValue invokes a callable value.
+func (i *Interpreter) callValue(callee value.Value, thisVal value.Value, args []value.Value) value.Value {
+	if !callee.IsFunction() {
+		return value.Undefined()
+	}
+	fn := callee.Function()
+	if fn.IsNative {
+		return fn.Native(thisVal, args)
+	}
+	// Non-native: call via bytecode
+	if fn.Closure != nil {
+		if bf, ok := fn.Closure.Bytecode.(*bytecode.Function); ok {
+			result, err := i.CallFunction(bf, thisVal, args)
+			if err != nil {
+				return value.Undefined()
+			}
+			return result
+		}
+	}
+	return value.Undefined()
+}
+
+func (i *Interpreter) getStringProperty(str value.Value, name string) value.Value {
+	switch name {
+	case "length":
+		return value.Number(float64(len(str.String())))
+	case "charAt", "substring", "slice", "indexOf":
+		// Return native function bound to string
+		return value.FunctionVal(&value.Function{
+			Name:     name,
+			IsNative: true,
+			Native: func(this value.Value, args []value.Value) value.Value {
+				s := this.String()
+				switch name {
+				case "length":
+					return value.Number(float64(len(s)))
+				case "charAt":
+					if len(args) > 0 {
+						idx := int(args[0].ToNumber())
+						if idx >= 0 && idx < len(s) {
+							return value.String(string(s[idx]))
+						}
+					}
+					return value.String("")
+				}
+				return value.Undefined()
+			},
+		})
+	}
+	return value.Undefined()
+}
+
+// RuntimeError is a JavaScript runtime error.
+type RuntimeError struct {
+	Value value.Value
+}
+
+func (e *RuntimeError) Error() string {
+	return fmt.Sprintf("Uncaught %s", e.Value.ToString())
+}
