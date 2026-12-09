@@ -15,6 +15,7 @@ type Compiler struct {
 	stringPool  map[string]int32
 	floatPool   map[float64]int32
 	breakTargets [][]int
+	icCounter   int32
 }
 
 // Scope tracks variable bindings in a lexical scope.
@@ -105,6 +106,20 @@ func New() *Compiler {
 
 func (c *Compiler) emit(op bytecode.Opcode, operand int32, line int) int {
 	return c.fn.Emit(op, operand, line)
+}
+
+func (c *Compiler) allocICSlot() int32 {
+	slot := c.icCounter
+	c.icCounter++
+	return slot
+}
+
+func (c *Compiler) emitWithIC(op bytecode.Opcode, operand, aux, ic int32) int {
+	pc := c.fn.CurrentPC()
+	c.fn.Instructions = append(c.fn.Instructions, bytecode.Instruction{
+		Op: op, Operand: operand, Line: int(aux), ICSlot: ic,
+	})
+	return pc
 }
 
 func (c *Compiler) emitString(s string) int32 {
@@ -415,7 +430,8 @@ func (c *Compiler) compileDestructuring(pattern ast.Expression) {
 		for _, prop := range p.Properties {
 			c.emit(bytecode.OP_DUP, 0, 0)
 			nameIdx := c.emitString(prop.Key.Name)
-			c.emit(bytecode.OP_GET_PROPERTY, nameIdx, 0)
+			ic := c.allocICSlot()
+		c.emitWithIC(bytecode.OP_GET_PROPERTY, nameIdx, 0, ic)
 			// Now stack has the extracted value
 			// Check if value is a nested pattern
 			switch val := prop.Value.(type) {
@@ -528,7 +544,8 @@ func (c *Compiler) compileClass(n *ast.ClassDeclaration) {
 		c.compileExpression(method.Value)
 		if ident, ok := method.Key.(*ast.Identifier); ok {
 			nameIdx := c.emitString(ident.Name)
-			c.emit(bytecode.OP_SET_PROPERTY, nameIdx, 0)
+			ic2 := c.allocICSlot()
+		c.emitWithIC(bytecode.OP_SET_PROPERTY, nameIdx, 0, ic2)
 			c.emit(bytecode.OP_POP, 0, 0)
 		}
 	}

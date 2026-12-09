@@ -364,6 +364,8 @@ type Object struct {
 	IsCallable     bool
 	ArrayData      []Value // for arrays
 	InternalData   map[string]interface{}
+	HiddenClass    *HiddenClass
+	Slots          []Value // inline slots for hidden class optimization
 }
 
 // NewObject creates a new empty object.
@@ -372,6 +374,7 @@ func NewObject() *Object {
 		Class:      "Object",
 		Properties: make(map[string]Value),
 		Extensible: true,
+		HiddenClass: RootHiddenClass,
 	}
 }
 
@@ -398,6 +401,13 @@ func (o *Object) Get(name string) (Value, bool) {
 			return Number(float64(len(o.ArrayData))), true
 		}
 	}
+	// Fast path: HiddenClass slot lookup
+	if o.HiddenClass != nil && len(o.Slots) > 0 {
+		if slot := o.HiddenClass.SlotFor(name); slot >= 0 && slot < len(o.Slots) {
+			return o.Slots[slot], true
+		}
+	}
+	// Slow path: map lookup
 	if v, ok := o.Properties[name]; ok {
 		return v, true
 	}
@@ -431,6 +441,33 @@ func (o *Object) Set(name string, v Value) {
 			o.ArrayData[idx] = v
 			return
 		}
+	}
+	// HiddenClass fast path: if property exists in hidden class, use slot
+	if o.HiddenClass != nil {
+		if slot := o.HiddenClass.SlotFor(name); slot >= 0 {
+			if slot < len(o.Slots) {
+				o.Slots[slot] = v
+			} else {
+				// Grow slots
+				for len(o.Slots) <= slot {
+					o.Slots = append(o.Slots, Undefined())
+				}
+				o.Slots[slot] = v
+			}
+			// Also update Properties for backward compat
+			if _, exists := o.Properties[name]; !exists {
+				o.PropertyOrder = append(o.PropertyOrder, name)
+			}
+			o.Properties[name] = v
+			return
+		}
+		// New property: transition hidden class
+		o.HiddenClass = o.HiddenClass.AddProperty(name)
+		slot := o.HiddenClass.SlotFor(name)
+		for len(o.Slots) <= slot {
+			o.Slots = append(o.Slots, Undefined())
+		}
+		o.Slots[slot] = v
 	}
 	if _, exists := o.Properties[name]; !exists {
 		o.PropertyOrder = append(o.PropertyOrder, name)
@@ -498,6 +535,67 @@ func (o *Object) Keys() []string {
 	}
 	return o.PropertyOrder
 }
+
+// HiddenClass represents V8-style hidden classes for object shape optimization.
+// Each hidden class records the property layout (name -> slot index).
+// When a new property is added, a transition is created to a new hidden class.
+type HiddenClass struct {
+	ID           int
+	Parent       *HiddenClass
+	PropertyNames []string      // ordered property names
+	SlotMap      map[string]int // property name -> slot index
+	Transitions  map[string]*HiddenClass // property name -> next hidden class
+}
+
+var hiddenClassIDCounter = 0
+
+// RootHiddenClass is the empty hidden class (no properties).
+var RootHiddenClass = &HiddenClass{
+	ID:      0,
+	SlotMap: make(map[string]int),
+	Transitions: make(map[string]*HiddenClass),
+}
+
+// AddProperty transitions to a new hidden class by adding a property.
+func (hc *HiddenClass) AddProperty(name string) *HiddenClass {
+	if next, ok := hc.Transitions[name]; ok {
+		return next
+	}
+	hiddenClassIDCounter++
+	next := &HiddenClass{
+		ID:           hiddenClassIDCounter,
+		Parent:       hc,
+		PropertyNames: append(append([]string{}, hc.PropertyNames...), name),
+		SlotMap:      make(map[string]int),
+		Transitions:  make(map[string]*HiddenClass),
+	}
+	// Copy parent slots
+	for k, v := range hc.SlotMap {
+		next.SlotMap[k] = v
+	}
+	next.SlotMap[name] = len(next.PropertyNames) - 1
+	hc.Transitions[name] = next
+	return next
+}
+
+// SlotFor returns the slot index for a property name, or -1 if not found.
+func (hc *HiddenClass) SlotFor(name string) int {
+	if hc == nil {
+		return -1
+	}
+	if slot, ok := hc.SlotMap[name]; ok {
+		return slot
+	}
+	return -1
+}
+
+// InlineCacheEntry caches a property access for fast lookup.
+type InlineCacheEntry struct {
+	HiddenClassID int
+	Slot          int
+	Offset        int // for array-like access
+}
+
 
 // --- Function ---
 

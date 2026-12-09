@@ -18,6 +18,7 @@ type Interpreter struct {
 	frameIdx  int
 	maxStack  int
 	handlers  []handlerEntry
+	icCache   []value.InlineCacheEntry
 }
 
 // Frame represents a call frame.
@@ -35,6 +36,14 @@ type handlerEntry struct {
 	pc       int
 }
 
+// icSlot returns the IC cache entry for an instruction, creating one if needed.
+func (i *Interpreter) icSlot(idx int32) *value.InlineCacheEntry {
+	for int32(len(i.icCache)) <= idx {
+		i.icCache = append(i.icCache, value.InlineCacheEntry{HiddenClassID: -1, Slot: -1})
+	}
+	return &i.icCache[idx]
+}
+
 // New creates a new Interpreter.
 func New() *Interpreter {
 	return &Interpreter{
@@ -45,6 +54,7 @@ func New() *Interpreter {
 		frameIdx: -1,
 		maxStack: 256,
 		handlers: make([]handlerEntry, 0, 16),
+		icCache:  make([]value.InlineCacheEntry, 0, 64),
 	}
 }
 
@@ -523,7 +533,24 @@ func (i *Interpreter) execute() (value.Value, error) {
 			obj := i.pop()
 			name := frame.fn.Constants[ins.Operand].(string)
 			if obj.IsObject() {
-				if v, ok := obj.Object().Get(name); ok {
+				o := obj.Object()
+				// Inline cache fast path
+				if o.HiddenClass != nil && ins.ICSlot >= 0 {
+					ic := i.icSlot(ins.ICSlot)
+					if ic.HiddenClassID == o.HiddenClass.ID && ic.Slot >= 0 && ic.Slot < len(o.Slots) {
+						i.push(o.Slots[ic.Slot])
+						continue
+					}
+					// Cache miss: update cache
+					if slot := o.HiddenClass.SlotFor(name); slot >= 0 {
+						ic.HiddenClassID = o.HiddenClass.ID
+						ic.Slot = slot
+						i.push(o.Slots[slot])
+						continue
+					}
+				}
+				// Slow path
+				if v, ok := o.Get(name); ok {
 					i.push(v)
 				} else {
 					i.push(value.Undefined())
@@ -538,7 +565,33 @@ func (i *Interpreter) execute() (value.Value, error) {
 			obj := i.pop()
 			name := frame.fn.Constants[ins.Operand].(string)
 			if obj.IsObject() {
-				obj.Object().Set(name, val)
+				o := obj.Object()
+				// Inline cache fast path
+				if o.HiddenClass != nil && ins.ICSlot >= 0 {
+					ic := i.icSlot(ins.ICSlot)
+					if ic.HiddenClassID == o.HiddenClass.ID && ic.Slot >= 0 {
+						if ic.Slot < len(o.Slots) {
+							o.Slots[ic.Slot] = val
+							o.Properties[name] = val
+							i.push(val)
+							continue
+						}
+					}
+					// Cache miss: update cache
+					if slot := o.HiddenClass.SlotFor(name); slot >= 0 {
+						ic.HiddenClassID = o.HiddenClass.ID
+						ic.Slot = slot
+						for len(o.Slots) <= slot {
+							o.Slots = append(o.Slots, value.Undefined())
+						}
+						o.Slots[slot] = val
+						o.Properties[name] = val
+						i.push(val)
+						continue
+					}
+				}
+				// Slow path
+				o.Set(name, val)
 			}
 			i.push(val)
 		case bytecode.OP_GET_ELEMENT:

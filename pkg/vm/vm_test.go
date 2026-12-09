@@ -544,3 +544,24 @@ func TestDestructuringNested(t *testing.T) {
 	if err != nil { t.Fatalf("error: %v", err) }
 	if result.Number() != 3 { t.Errorf("got %v, want 3", result.Number()) }
 }
+
+func BenchmarkObjectAccess(b *testing.B) {
+	src := `var obj = {x: 1, y: 2, z: 3}; var sum = 0; for (var i = 0; i < 1000; i++) { sum += obj.x + obj.y + obj.z } sum`
+	v := New()
+	// Warmup
+	v.Run(src)
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		v := New()
+		v.Run(src)
+	}
+}
+
+func BenchmarkFunctionCalls(b *testing.B) {
+	src := `function fib(n) { if (n < 2) return n; return fib(n-1) + fib(n-2) } fib(15)`
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		v := New()
+		v.Run(src)
+	}
+}

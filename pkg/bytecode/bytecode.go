@@ -226,6 +226,7 @@ type Instruction struct {
 	Op      Opcode
 	Operand int32
 	Line    int
+	ICSlot  int32 // inline cache slot index (-1 = no cache)
 }
 
 func (i Instruction) String() string {
