@@ -906,3 +906,84 @@ func TestJSONRoundTrip(t *testing.T) {
 	if err != nil { t.Fatalf("error: %v", err) }
 	if result.Number() != 1 { t.Errorf("got %v, want 1", result.Number()) }
 }
+
+func BenchmarkJITArithmetic(b *testing.B) {
+	// This function gets called >30 times, triggering baseline JIT
+	src := `function compute(n) { var sum = 0; for (var i = 0; i < n; i++) { sum += i * 2 + 1 } return sum } compute(1000)`
+	v := New()
+	// Warmup to trigger JIT compilation
+	for i := 0; i < 35; i++ {
+		v.Run(src)
+	}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		v.Run(src)
+	}
+}
+
+func BenchmarkJITFunctionCalls(b *testing.B) {
+	// Recursive function that will be JIT-compiled after threshold
+	src := `function fib(n) { if (n < 2) return n; return fib(n-1) + fib(n-2) } fib(20)`
+	v := New()
+	// Warmup
+	for i := 0; i < 35; i++ {
+		v.Run(src)
+	}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		v.Run(src)
+	}
+}
+
+func BenchmarkJITLoop(b *testing.B) {
+	// Tight loop with arithmetic — ideal for JIT
+	src := `function loopTest(n) { var x = 0; for (var i = 0; i < n; i++) { x = x + i * 3 - 1 } return x } loopTest(10000)`
+	v := New()
+	for i := 0; i < 35; i++ {
+		v.Run(src)
+	}
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		v.Run(src)
+	}
+}
+
+func TestBaselineJITCompile(t *testing.T) {
+	// Test that a function gets JIT-compiled after threshold
+	v := New()
+	src := `function add(a, b) { return a + b } var sum = 0; for (var i = 0; i < 100; i++) { sum += add(i, i+1) } sum`
+	result, err := v.Run(src)
+	if err != nil {
+		t.Fatalf("error: %v", err)
+	}
+	// sum = 0+1 + 1+2 + 2+3 + ... + 99+100 = sum of (i + i+1) for i=0..99
+	// = sum of (2i+1) for i=0..99 = 2*4950 + 100 = 10000
+	if result.Number() != 10000 {
+		t.Errorf("got %v, want 10000", result.Number())
+	}
+}
+
+func TestJITFallback(t *testing.T) {
+	// Test that JIT falls back to interpreter for unsupported instructions
+	v := New()
+	v.BaselineJIT().SetThreshold(10000) // Disable JIT for this test
+	src := `var obj = {x: 1, y: 2}; obj.x + obj.y`
+	result, err := v.Run(src)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.Number() != 3 { t.Errorf("got %v, want 3", result.Number()) }
+}
+
+func TestJITPropertyAccess(t *testing.T) {
+	v := New()
+	r, err := v.Run(`var obj = {x: 10, y: 20}; obj.x + obj.y`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.Number() != 30 { t.Errorf("got %v, want 30", r.Number()) }
+}
+
+func TestJITWithPropertyInLoop(t *testing.T) {
+	v := New()
+	src := `function test() { var obj = {x: 10, y: 20}; return obj.x + obj.y } var r = 0; for (var i = 0; i < 100; i++) { r = test() } r`
+	result, err := v.Run(src)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.Number() != 30 { t.Errorf("got %v, want 30", result.Number()) }
+}

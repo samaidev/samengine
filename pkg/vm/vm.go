@@ -18,13 +18,15 @@ type VM struct {
 	realm       *runtime.Realm
 	interpreter *interpreter.Interpreter
 	jitCompiler *jit.Compiler
+	baselineJIT *jit.BaselineCompiler
 	jitEnabled  bool
 }
 
 // New creates a new VM with a fresh realm and interpreter.
 func New() *VM {
 	realm := runtime.NewRealm()
- interp := interpreter.New()
+	interp := interpreter.New()
+	baselineJIT := jit.NewBaselineCompiler()
 
 	// Set up globals from the realm
 	for key, val := range realm.Global.Properties {
@@ -32,18 +34,18 @@ func New() *VM {
 	}
 	// Set up prototypes
 	interp.SetArrayProto(realm.ArrayProto)
+	interp.SetBaselineJIT(baselineJIT)
 	// Set up callback function for calling bytecode functions from native code
 	realm.CallFunc = func(fn value.Value, this value.Value, args ...value.Value) value.Value {
 		return interp.CallValue(fn, this, args...)
 	}
 
-	vm := &VM{
+	return &VM{
 		realm:       realm,
 		interpreter: interp,
-		jitEnabled:  false,
+		baselineJIT: baselineJIT,
+		jitEnabled:  true,
 	}
-
-	return vm
 }
 
 // NewWithJIT creates a VM with JIT compilation enabled.
@@ -92,6 +94,11 @@ func (vm *VM) GetGlobal(name string) value.Value {
 // Realm returns the JavaScript realm.
 func (vm *VM) Realm() *runtime.Realm {
 	return vm.realm
+}
+
+// BaselineJIT returns the baseline JIT compiler.
+func (vm *VM) BaselineJIT() *jit.BaselineCompiler {
+	return vm.baselineJIT
 }
 
 // IsJITEnabled reports whether JIT compilation is active.

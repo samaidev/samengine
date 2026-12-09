@@ -253,6 +253,7 @@ type Function struct {
 	IsGenerator  bool
 	IsAsync      bool
 	SourceMap    map[int]int // instruction index → source line
+	CallCount    int64 // JIT: invocation counter (atomic)
 }
 
 // NewFunction creates a new bytecode function.
@@ -280,7 +281,7 @@ func (f *Function) AddConstant(v interface{}) int32 {
 // Emit appends an instruction and returns its index.
 func (f *Function) Emit(op Opcode, operand int32, line int) int {
 	idx := len(f.Instructions)
-	f.Instructions = append(f.Instructions, Instruction{Op: op, Operand: operand, Line: line})
+	f.Instructions = append(f.Instructions, Instruction{Op: op, Operand: operand, Line: line, ICSlot: -1})
 	if line > 0 {
 		f.SourceMap[idx] = line
 	}

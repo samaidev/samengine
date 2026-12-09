@@ -983,7 +983,8 @@ func (c *Compiler) compileMember(n *ast.MemberExpression) {
 	} else {
 		if ident, ok := n.Property.(*ast.Identifier); ok {
 			idx := c.emitString(ident.Name)
-			c.emit(bytecode.OP_GET_PROPERTY, idx, 0)
+			icSlot := c.allocICSlot()
+			c.emitWithIC(bytecode.OP_GET_PROPERTY, idx, 0, icSlot)
 		}
 	}
 }

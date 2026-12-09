@@ -23,6 +23,7 @@ type Interpreter struct {
 	framePool     []*Frame
 	arrayProto    *value.Object
 	returnFrameIdx int // when >= 0, execute() returns after frameIdx drops to this; -1 = disabled
+	baselineJIT   interface{} // *jit.BaselineCompiler (avoid circular import)
 }
 
 // Frame represents a call frame.
@@ -74,6 +75,10 @@ func (i *Interpreter) SetGlobal(name string, v value.Value) {
 
 func (i *Interpreter) SetArrayProto(o *value.Object) {
 	i.arrayProto = o
+}
+
+func (i *Interpreter) SetBaselineJIT(jit interface{}) {
+	i.baselineJIT = jit
 }
 
 // CallValue calls a function value with the given this and args.
@@ -133,6 +138,72 @@ func (i *Interpreter) CallValue(fn value.Value, this value.Value, args ...value.
 			i.frames[i.frameIdx] = savedFrame
 			savedFrame.pc = savedPC
 			return result
+		}
+	}
+	return value.Undefined()
+}
+
+// tryBaselineJIT attempts to execute a function via baseline JIT.
+// Returns (result, true) if executed via JIT, or (undefined, false) to fall back to interpreter.
+func (i *Interpreter) tryBaselineJIT(bf *bytecode.Function, fnVal value.Value, thisVal value.Value, args []value.Value) (value.Value, bool) {
+	// The baselineJIT field is interface{} to avoid circular import with jit package.
+	// We type-assert to a TryExecute interface at runtime.
+	type tryExecIface interface {
+		TryExecute(bf *bytecode.Function, this value.Value, args []value.Value, upvalues []value.Value) (value.Value, int, bool)
+	}
+
+	bc, ok := i.baselineJIT.(tryExecIface)
+	if !ok {
+		return value.Undefined(), false
+	}
+
+	// Collect upvalues from the function value
+	var upvalues []value.Value
+	if fnVal.IsFunction() {
+		fn := fnVal.Function()
+		if fn.Closure != nil {
+			upvalues = fn.Closure.Upvalues
+		}
+	}
+
+	result, _, ok2 := bc.TryExecute(bf, thisVal, args, upvalues)
+	return result, ok2
+}
+
+// GetPropertyForJIT retrieves a property from an object (for JIT bridge).
+func (i *Interpreter) GetPropertyForJIT(obj value.Value, key string) value.Value {
+	if obj.IsObject() {
+		v, ok := obj.Object().Get(key)
+		if ok {
+			return v
+		}
+	}
+	return value.Undefined()
+}
+
+// SetPropertyForJIT sets a property on an object (for JIT bridge).
+func (i *Interpreter) SetPropertyForJIT(obj value.Value, key string, val value.Value) {
+	if obj.IsObject() {
+		obj.Object().Set(key, val)
+	}
+}
+
+// NewObjectForJIT creates a new empty object (for JIT bridge).
+func (i *Interpreter) NewObjectForJIT() value.Value {
+	return value.ObjectVal(value.NewObject())
+}
+
+// NewArrayForJIT creates a new array (for JIT bridge).
+func (i *Interpreter) NewArrayForJIT(elements []value.Value) value.Value {
+	return value.ObjectVal(value.NewArray(elements))
+}
+
+// CallFunctionForJIT calls a function (for JIT bridge).
+func (i *Interpreter) CallFunctionForJIT(fn value.Value, this value.Value, args []value.Value) value.Value {
+	if fn.IsFunction() {
+		f := fn.Function()
+		if f.IsNative {
+			return f.Native(this, args)
 		}
 	}
 	return value.Undefined()
