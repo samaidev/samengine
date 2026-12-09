@@ -1165,6 +1165,21 @@ func (c *Compiler) compileObject(n *ast.ObjectExpression) {
 	c.emit(bytecode.OP_NEW_OBJECT, 0, 0)
 	for _, prop := range n.Properties {
 		if prop.Spread {
+			// Spread: copy properties from source object
+			c.emit(bytecode.OP_DUP, 0, 0)
+			c.compileExpression(prop.Value)
+			// TODO: implement OP_SPREAD_OBJECT
+			c.emit(bytecode.OP_POP, 0, 0)
+			continue
+		}
+		if prop.Computed {
+			// Computed property: { [expr]: value }
+			// Stack: [obj]
+			c.emit(bytecode.OP_DUP, 0, 0)           // [obj, obj]
+			c.compileExpression(prop.Key)            // [obj, obj, key]
+			c.compileExpression(prop.Value)          // [obj, obj, key, value]
+			c.emit(bytecode.OP_SET_ELEMENT, 0, 0)    // [obj, value] — pops [obj,key,val], pushes val
+			c.emit(bytecode.OP_POP, 0, 0)            // [obj]
 			continue
 		}
 		c.emit(bytecode.OP_DUP, 0, 0)
@@ -1176,6 +1191,14 @@ func (c *Compiler) compileObject(n *ast.ObjectExpression) {
 			if s, ok := lit.Value.(string); ok {
 				idx := c.emitString(s)
 				c.emit(bytecode.OP_SET_PROPERTY, idx, 0)
+			} else if n2, ok := lit.Value.(float64); ok {
+				// Numeric key
+				c.emit(bytecode.OP_POP, 0, 0) // undo dup
+				c.emit(bytecode.OP_POP, 0, 0) // undo value
+				c.emit(bytecode.OP_DUP, 0, 0) // obj
+				c.emit(bytecode.OP_PUSH_FLOAT, c.emitFloat(n2), 0) // obj, key
+				c.compileExpression(prop.Value) // obj, key, value
+				c.emit(bytecode.OP_SET_ELEMENT, 0, 0)
 			}
 		}
 		c.emit(bytecode.OP_POP, 0, 0)

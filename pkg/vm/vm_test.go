@@ -1261,3 +1261,23 @@ sum`)
 	if err != nil { t.Fatalf("error: %v", err) }
 	if r.Number() != 60 { t.Errorf("got %v, want 60", r.Number()) }
 }
+
+func TestComputedPropertyNames(t *testing.T) {
+	v := New()
+	r, err := v.Run(`var key = "dynamic";
+var obj = { [key]: 42, ["x" + "y"]: 99 };
+obj.dynamic + obj.xy`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.Number() != 141 { t.Errorf("got %v, want 141", r.Number()) }
+}
+
+func TestComputedPropertyMethod(t *testing.T) {
+	v := New()
+	r, err := v.Run(`var methodName = "greet";
+var obj = {
+  [methodName]: function() { return "hello" }
+};
+obj.greet()`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.String() != "hello" { t.Errorf("got %v, want hello", r.String()) }
+}
