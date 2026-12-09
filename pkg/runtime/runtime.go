@@ -91,6 +91,57 @@ func NewRealm() *Realm {
 			}
 			return args[0]
 		}))
+	r.Object.Properties["values"] = value.FunctionVal(value.NewFunction("values",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) == 0 || !args[0].IsObject() {
+				return value.ObjectVal(value.NewArray(nil))
+			}
+			o := args[0].Object()
+			if o.IsArray {
+				return value.ObjectVal(value.NewArray(o.ArrayData))
+			}
+			keys := o.Keys()
+			vals := make([]value.Value, len(keys))
+			for i, k := range keys {
+				v, _ := o.Get(k)
+				vals[i] = v
+			}
+			return value.ObjectVal(value.NewArray(vals))
+		}))
+	r.Object.Properties["entries"] = value.FunctionVal(value.NewFunction("entries",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) == 0 || !args[0].IsObject() {
+				return value.ObjectVal(value.NewArray(nil))
+			}
+			o := args[0].Object()
+			var entries []value.Value
+			if o.IsArray {
+				entries = make([]value.Value, len(o.ArrayData))
+				for i, v := range o.ArrayData {
+					pair := []value.Value{value.Number(float64(i)), v}
+					entries[i] = value.ObjectVal(value.NewArray(pair))
+				}
+			} else {
+				keys := o.Keys()
+				entries = make([]value.Value, len(keys))
+				for i, k := range keys {
+					v, _ := o.Get(k)
+					pair := []value.Value{value.String(k), v}
+					entries[i] = value.ObjectVal(value.NewArray(pair))
+				}
+			}
+			return value.ObjectVal(value.NewArray(entries))
+		}))
+	r.Object.Properties["freeze"] = value.FunctionVal(value.NewFunction("freeze",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) > 0 && args[0].IsObject() {
+				args[0].Object().Extensible = false
+			}
+			if len(args) > 0 {
+				return args[0]
+			}
+			return value.Undefined()
+		}))
 
 	// Array constructor
 	r.Array = value.NewObject()
@@ -101,6 +152,31 @@ func NewRealm() *Realm {
 	arrayProto.IsArray = true
 	r.ArrayProto = arrayProto
 	r.Array.Set("prototype", value.ObjectVal(arrayProto))
+	r.Array.Properties["isArray"] = value.FunctionVal(value.NewFunction("isArray",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) == 0 || !args[0].IsObject() {
+				return value.False()
+			}
+			return value.Bool(args[0].Object().IsArray)
+		}))
+	r.Array.Properties["from"] = value.FunctionVal(value.NewFunction("from",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) == 0 {
+				return value.ObjectVal(value.NewArray(nil))
+			}
+			if args[0].IsObject() && args[0].Object().IsArray {
+				return value.ObjectVal(value.NewArray(args[0].Object().ArrayData))
+			}
+			if args[0].IsString() {
+				s := args[0].String()
+				vals := make([]value.Value, len(s))
+				for i, ch := range s {
+					vals[i] = value.String(string(ch))
+				}
+				return value.ObjectVal(value.NewArray(vals))
+			}
+			return value.ObjectVal(value.NewArray(nil))
+		}))
 	r.Array.Properties["isArray"] = value.FunctionVal(value.NewFunction("isArray",
 		func(this value.Value, args []value.Value) value.Value {
 			if len(args) > 0 && args[0].IsObject() && args[0].Object().IsArray {
@@ -954,6 +1030,71 @@ func NewRealm() *Realm {
 	r.Set = setCtorObj
 	r.Global.Properties["Set"] = setCtorFn
 
+	// Promise constructor (simplified - synchronous resolution)
+	promiseProto := value.NewObject()
+	promiseProto.Class = "Promise"
+	promiseCtorObj := value.NewObject()
+	promiseCtorObj.Class = "Function"
+	promiseCtorObj.IsCallable = true
+	promiseCtorObj.Set("prototype", value.ObjectVal(promiseProto))
+	promiseCtorObj.Properties["resolve"] = value.FunctionVal(value.NewFunction("resolve",
+		func(this value.Value, args []value.Value) value.Value {
+			val := value.Undefined()
+			if len(args) > 0 { val = args[0] }
+			p := value.NewObject()
+			p.Class = "Promise"
+			p.Prototype = promiseProto
+			p.Properties["__value"] = val
+			p.Properties["__state"] = value.String("resolved")
+			return value.ObjectVal(p)
+		}))
+	promiseCtorObj.Properties["reject"] = value.FunctionVal(value.NewFunction("reject",
+		func(this value.Value, args []value.Value) value.Value {
+			val := value.Undefined()
+			if len(args) > 0 { val = args[0] }
+			p := value.NewObject()
+			p.Class = "Promise"
+			p.Prototype = promiseProto
+			p.Properties["__value"] = val
+			p.Properties["__state"] = value.String("rejected")
+			return value.ObjectVal(p)
+		}))
+	promiseCtorObj.Properties["all"] = value.FunctionVal(value.NewFunction("all",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) == 0 || !args[0].IsObject() || !args[0].Object().IsArray {
+				return value.ObjectVal(value.NewArray(nil))
+			}
+			return value.ObjectVal(value.NewArray(args[0].Object().ArrayData))
+		}))
+	promiseProto.Properties["then"] = value.FunctionVal(value.NewFunction("then",
+		func(this value.Value, args []value.Value) value.Value {
+			if !this.IsObject() { return this }
+			o := this.Object()
+			val, _ := o.Get("__value")
+			if len(args) > 0 && args[0].IsFunction() {
+				result := r.CallFunc(args[0], value.Undefined(), val)
+				p := value.NewObject()
+				p.Class = "Promise"
+				p.Prototype = promiseProto
+				p.Properties["__value"] = result
+				p.Properties["__state"] = value.String("resolved")
+				return value.ObjectVal(p)
+			}
+			return this
+		}))
+	promiseProto.Properties["catch"] = value.FunctionVal(value.NewFunction("catch",
+		func(this value.Value, args []value.Value) value.Value {
+			return this
+		}))
+	promiseProto.Properties["finally"] = value.FunctionVal(value.NewFunction("finally",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) > 0 && args[0].IsFunction() {
+				r.CallFunc(args[0], value.Undefined())
+			}
+			return this
+		}))
+	r.Promise = promiseCtorObj
+	r.Global.Properties["Promise"] = value.ObjectVal(promiseCtorObj)
 
 	return r
 }

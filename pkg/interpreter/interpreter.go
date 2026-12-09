@@ -263,6 +263,12 @@ func (i *Interpreter) execute() (value.Value, error) {
 				},
 				Properties: make(map[string]value.Value),
 			}
+			// Create prototype object for non-arrow functions
+			if !bf.IsArrow {
+				proto := value.NewObject()
+				proto.Properties["constructor"] = value.FunctionVal(fn)
+				fn.Properties["prototype"] = value.ObjectVal(proto)
+			}
 			// Initialize upvalues from current frame's locals
 			if len(bf.UpvalueInfos) > 0 {
 				fn.Closure.Upvalues = make([]value.Value, len(bf.UpvalueInfos))
@@ -647,7 +653,10 @@ func (i *Interpreter) execute() (value.Value, error) {
 			}
 			fn := callee.Function()
 			obj := value.NewObject()
-			if fn.Prototype != nil {
+			// Get prototype from function's "prototype" property
+			if proto, ok := fn.Properties["prototype"]; ok && proto.IsObject() {
+				obj.Prototype = proto.Object()
+			} else if fn.Prototype != nil {
 				obj.Prototype = fn.Prototype
 			}
 			if fn.IsNative {
@@ -662,29 +671,19 @@ func (i *Interpreter) execute() (value.Value, error) {
 				continue
 			}
 			if fn.Closure != nil {
-				if bf, ok := fn.Closure.Bytecode.(*bytecode.Function); ok {
-					newFrame := &Frame{
-						fn:      bf,
-						pc:      0,
-						locals:  make([]value.Value, bf.LocalCount),
-						thisVal: value.ObjectVal(obj),
+				if _, ok := fn.Closure.Bytecode.(*bytecode.Function); ok {
+					// Use CallValue to invoke the constructor
+					result := i.CallValue(callee, value.ObjectVal(obj), args...)
+					if result.IsObject() {
+						i.push(result)
+					} else {
+						i.push(value.ObjectVal(obj))
 					}
-					for j := 0; j < bf.ParamCount && j < len(args); j++ {
-						newFrame.locals[j] = args[j]
-					}
-					if bf.SelfSlot >= 0 && bf.SelfSlot < len(newFrame.locals) {
-						newFrame.locals[bf.SelfSlot] = callee
-					}
-					if len(bf.UpvalueInfos) > 0 && fn.Closure != nil && fn.Closure.Upvalues != nil {
-						newFrame.upvalues = fn.Closure.Upvalues
-					}
-					i.pushFrame(newFrame)
-						frame = newFrame
-						code = frame.fn.Instructions
-						continue
+					frame = i.currentFrame()
+					code = frame.fn.Instructions
+					continue
 				}
 			}
-			i.push(value.ObjectVal(obj))
 		case bytecode.OP_RETURN:
 			v := i.pop()
 			i.popFrame()
@@ -720,8 +719,25 @@ func (i *Interpreter) execute() (value.Value, error) {
 		case bytecode.OP_GET_PROPERTY:
 			obj := i.pop()
 			name := frame.fn.Constants[ins.Operand].(string)
-			if obj.IsObject() {
+			if obj.IsFunction() {
+				// Function properties (prototype, name, length, etc.)
+				fn := obj.Function()
+				if v, ok := fn.Properties[name]; ok {
+					i.push(v)
+				} else {
+					i.push(value.Undefined())
+				}
+			} else if obj.IsObject() {
 				o := obj.Object()
+				// __proto__ accessor
+				if name == "__proto__" {
+					if o.Prototype != nil {
+						i.push(value.ObjectVal(o.Prototype))
+					} else {
+						i.push(value.Null())
+					}
+					continue
+				}
 				// Inline cache fast path
 				if o.HiddenClass != nil && ins.ICSlot >= 0 {
 					ic := i.icSlot(ins.ICSlot)
@@ -752,8 +768,21 @@ func (i *Interpreter) execute() (value.Value, error) {
 			val := i.pop()
 			obj := i.pop()
 			name := frame.fn.Constants[ins.Operand].(string)
-			if obj.IsObject() {
+			if obj.IsFunction() {
+				fn := obj.Function()
+				fn.Properties[name] = val
+				i.push(val)
+			} else if obj.IsObject() {
 				o := obj.Object()
+				// __proto__ accessor
+				if name == "__proto__" {
+					if o.Prototype != nil {
+						i.push(value.ObjectVal(o.Prototype))
+					} else {
+						i.push(value.Null())
+					}
+					continue
+				}
 				// Inline cache fast path
 				if o.HiddenClass != nil && ins.ICSlot >= 0 {
 					ic := i.icSlot(ins.ICSlot)
@@ -821,10 +850,37 @@ func (i *Interpreter) execute() (value.Value, error) {
 		case bytecode.OP_INSTANCEOF:
 			r := i.pop()
 			l := i.pop()
-			// Simplified instanceof check
-			i.push(value.Bool(false))
-			_ = r
-			_ = l
+			if !l.IsObject() {
+				i.push(value.Bool(false))
+				continue
+			}
+			// Get constructor's prototype from either Function value or callable Object
+			var ctorProto *value.Object
+			if r.IsFunction() {
+				ctorFn := r.Function()
+				if proto, ok := ctorFn.Properties["prototype"]; ok && proto.IsObject() {
+					ctorProto = proto.Object()
+				}
+			} else if r.IsObject() {
+				if proto, ok := r.Object().Get("prototype"); ok && proto.IsObject() {
+					ctorProto = proto.Object()
+				}
+			}
+			if ctorProto == nil {
+				i.push(value.Bool(false))
+				continue
+			}
+			// Walk prototype chain
+			obj := l.Object()
+			found := false
+			for obj != nil {
+				if obj == ctorProto {
+					found = true
+					break
+				}
+				obj = obj.Prototype
+			}
+			i.push(value.Bool(found))
 		case bytecode.OP_IN:
 			r := i.pop()
 			l := i.pop()

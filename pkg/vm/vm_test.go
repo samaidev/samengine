@@ -677,3 +677,77 @@ func TestStringPadStart(t *testing.T) {
 	if err != nil { t.Fatalf("error: %v", err) }
 	if result.String() != "005" { t.Errorf("got %v, want '005'", result.String()) }
 }
+
+func TestObjectValues(t *testing.T) {
+	v := New()
+	result, err := v.Run(`Object.values({a:1, b:2}).length`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.Number() != 2 { t.Errorf("got %v, want 2", result.Number()) }
+}
+
+func TestObjectEntries(t *testing.T) {
+	v := New()
+	result, err := v.Run(`Object.entries({a:1, b:2}).length`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.Number() != 2 { t.Errorf("got %v, want 2", result.Number()) }
+}
+
+func TestArrayIsArray(t *testing.T) {
+	v := New()
+	result, err := v.Run(`Array.isArray([1,2,3])`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if !result.Bool() { t.Errorf("got %v, want true", result.Bool()) }
+}
+
+func TestArrayIsArrayFalse(t *testing.T) {
+	v := New()
+	result, err := v.Run(`Array.isArray({a:1})`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.Bool() { t.Errorf("got %v, want false", result.Bool()) }
+}
+
+func TestArrayFrom(t *testing.T) {
+	v := New()
+	result, err := v.Run(`Array.from("abc").length`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.Number() != 3 { t.Errorf("got %v, want 3", result.Number()) }
+}
+
+func TestObjectKeys(t *testing.T) {
+	v := New()
+	result, err := v.Run(`Object.keys({a:1, b:2, c:3}).length`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.Number() != 3 { t.Errorf("got %v, want 3", result.Number()) }
+}
+
+func TestPromiseResolve(t *testing.T) {
+	v := New()
+	result, err := v.Run(`Promise.resolve(42).then(function(x) { return x }).__value`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.Number() != 42 { t.Errorf("got %v, want 42", result.Number()) }
+}
+
+func TestInstanceOf(t *testing.T) {
+	v := New()
+	result, err := v.Run(`
+		function Animal() {}
+		var a = new Animal();
+		a instanceof Animal
+	`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if !result.Bool() { t.Errorf("got %v, want true", result.Bool()) }
+}
+
+func TestInstanceOfArray(t *testing.T) {
+	v := New()
+	result, err := v.Run(`[1,2,3] instanceof Array`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if !result.Bool() { t.Errorf("got %v, want true", result.Bool()) }
+}
+
+func TestInOperator(t *testing.T) {
+	v := New()
+	result, err := v.Run(`"a" in {a: 1}`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if !result.Bool() { t.Errorf("got %v, want true", result.Bool()) }
+}
