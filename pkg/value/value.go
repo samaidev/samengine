@@ -157,7 +157,7 @@ func (v Value) IsBigInt() bool    { return v.tag == TypeBigInt }
 func (v Value) IsSymbol() bool    { return v.tag == TypeSymbol }
 
 func (v Value) Number() float64 { return v.num }
-func (v Value) String() string  { return v.str }
+func (v Value) String() string  { return v.ToString() }
 func (v Value) Bool() bool      { return v.bool }
 func (v Value) Object() *Object { return v.obj }
 func (v Value) Function() *Function { return v.fn }
@@ -420,6 +420,8 @@ type Object struct {
 	HiddenClass    *HiddenClass
 	Slots          []Value // inline slots for hidden class optimization
 	ProxyData      *ProxyData // non-nil if this object is a Proxy
+	Getters        map[string]*Function
+	Setters        map[string]*Function
 }
 
 // ProxyData holds the handler and target for a Proxy object.

@@ -1178,6 +1178,38 @@ func (i *Interpreter) execute() (value.Value, error) {
 						continue
 					}
 				}
+				// Check for getter (using Getters map)
+				if o.Getters != nil {
+					if getter, ok := o.Getters[name]; ok {
+						result := i.CallValue(value.FunctionVal(getter), obj)
+						i.push(result)
+						frame = i.currentFrame()
+						code = frame.fn.Instructions
+						continue
+					}
+				}
+				// Check prototype chain for getters
+				proto := o.Prototype
+				for proto != nil {
+					if proto.Getters != nil {
+						if getter, ok := proto.Getters[name]; ok {
+							result := i.CallValue(value.FunctionVal(getter), obj)
+							i.push(result)
+							frame = i.currentFrame()
+							code = frame.fn.Instructions
+							continue
+						}
+					}
+					proto = proto.Prototype
+				}
+				// Check for getter
+				if getter, ok := o.Get("__get_" + name); ok && getter.IsFunction() {
+					result := i.CallValue(getter, obj)
+					i.push(result)
+					frame = i.currentFrame()
+					code = frame.fn.Instructions
+					continue
+				}
 				// Slow path
 				if v, ok := o.Get(name); ok {
 					i.push(v)
@@ -1268,6 +1300,30 @@ func (i *Interpreter) execute() (value.Value, error) {
 					p.Target.Set(name, val)
 					i.push(val)
 					continue
+				}
+				// Check for setter
+				if o.Setters != nil {
+					if setter, ok := o.Setters[name]; ok {
+						i.CallValue(value.FunctionVal(setter), obj, val)
+						i.push(val)
+						frame = i.currentFrame()
+						code = frame.fn.Instructions
+						continue
+					}
+				}
+				// Check prototype chain for setters
+				proto := o.Prototype
+				for proto != nil {
+					if proto.Setters != nil {
+						if setter, ok := proto.Setters[name]; ok {
+							i.CallValue(value.FunctionVal(setter), obj, val)
+							i.push(val)
+							frame = i.currentFrame()
+							code = frame.fn.Instructions
+							continue
+						}
+					}
+					proto = proto.Prototype
 				}
 				// __proto__ accessor
 				if name == "__proto__" {
@@ -1819,6 +1875,30 @@ func (i *Interpreter) execute() (value.Value, error) {
 				i.push(val)
 			}
 
+		case bytecode.OP_DEFINE_GETTER:
+			fn := i.pop()
+			obj := i.pop()
+			if obj.IsObject() && fn.IsFunction() {
+				o := obj.Object()
+				if o.Getters == nil {
+					o.Getters = make(map[string]*value.Function)
+				}
+				name := frame.fn.Constants[ins.Operand].(string)
+				o.Getters[name] = fn.Function()
+			}
+			i.push(obj) // push obj back
+		case bytecode.OP_DEFINE_SETTER:
+			fn := i.pop()
+			obj := i.pop()
+			if obj.IsObject() && fn.IsFunction() {
+				o := obj.Object()
+				if o.Setters == nil {
+					o.Setters = make(map[string]*value.Function)
+				}
+				name := frame.fn.Constants[ins.Operand].(string)
+				o.Setters[name] = fn.Function()
+			}
+			i.push(obj) // push obj back
 		case bytecode.OP_HALT:
 			if i.sp > 0 {
 				return i.pop(), nil

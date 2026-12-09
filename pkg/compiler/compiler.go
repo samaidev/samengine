@@ -1283,6 +1283,23 @@ func (c *Compiler) compileObject(n *ast.ObjectExpression) {
 			c.emit(bytecode.OP_SPREAD_OBJECT, 0, 0)  // [obj] — copies src props to obj
 			continue
 		}
+		if prop.Kind == "get" || prop.Kind == "set" {
+			c.compileExpression(prop.Value) // [obj, fn]
+			var idx int32
+			if ident, ok := prop.Key.(*ast.Identifier); ok {
+				idx = c.emitString(ident.Name)
+			} else if lit, ok := prop.Key.(*ast.Literal); ok {
+				if s, ok := lit.Value.(string); ok {
+					idx = c.emitString(s)
+				}
+			}
+			if prop.Kind == "get" {
+				c.emit(bytecode.OP_DEFINE_GETTER, idx, 0) // pops fn, obj stays
+			} else {
+				c.emit(bytecode.OP_DEFINE_SETTER, idx, 0) // pops fn, obj stays
+			}
+			continue
+		}
 		if prop.Computed {
 			// Computed property: { [expr]: value }
 			// Stack: [obj]
@@ -1296,7 +1313,15 @@ func (c *Compiler) compileObject(n *ast.ObjectExpression) {
 		c.emit(bytecode.OP_DUP, 0, 0)
 		c.compileExpression(prop.Value)
 		if ident, ok := prop.Key.(*ast.Identifier); ok {
-			idx := c.emitString(ident.Name)
+			var propName string
+			if prop.Kind == "get" {
+				propName = "__get_" + ident.Name
+			} else if prop.Kind == "set" {
+				propName = "__set_" + ident.Name
+			} else {
+				propName = ident.Name
+			}
+			idx := c.emitString(propName)
 			c.emit(bytecode.OP_SET_PROPERTY, idx, 0)
 		} else if lit, ok := prop.Key.(*ast.Literal); ok {
 			if s, ok := lit.Value.(string); ok {

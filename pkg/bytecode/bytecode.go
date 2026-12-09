@@ -137,6 +137,8 @@ const (
 	OP_JUMP_IF_NOT_NULLISH // if top of stack is NOT null/undefined, pop and jump (for ?.)
 	OP_SPREAD_OBJECT   // spread object properties: pops [src, dst], copies props from src to dst, pushes dst
 	OP_AWAIT           // await: pops promise, pushes resolved value (synchronous)
+	OP_DEFINE_GETTER    // define getter: pops [fn, obj], stores getter with string operand as key
+	OP_DEFINE_SETTER    // define setter: pops [fn, obj], stores setter with string operand as key
 )
 
 var opcodeNames = [...]string{
@@ -234,7 +236,12 @@ var opcodeNames = [...]string{
 	OP_EXPORT_NAMESPACE:  "EXPORT_NAMESPACE",
 	OP_YIELD:            "YIELD",
 	OP_YIELD_DELEGATE:   "YIELD_DELEGATE",
-	OP_GENERATOR_RESUME: "GENERATOR_RESUME",
+	OP_GENERATOR_RESUME:      "GENERATOR_RESUME",
+	OP_JUMP_IF_NOT_NULLISH:   "JUMP_IF_NOT_NULLISH",
+	OP_SPREAD_OBJECT:         "SPREAD_OBJECT",
+	OP_AWAIT:                 "AWAIT",
+	OP_DEFINE_GETTER:         "DEFINE_GETTER",
+	OP_DEFINE_SETTER:         "DEFINE_SETTER",
 }
 
 func (op Opcode) String() string {

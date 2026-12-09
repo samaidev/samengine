@@ -1440,12 +1440,63 @@ func NewRealm() *Realm {
 			}
 			return value.Undefined()
 		}))
+
+	// size property (stored as __get_size getter)
+	mapProto.Properties["__get_size"] = value.FunctionVal(value.NewFunction("__get_size",
+		func(this value.Value, args []value.Value) value.Value {
+			if !this.IsObject() { return value.Number(0) }
+			o := this.Object()
+			if o.InternalData == nil { return value.Number(0) }
+			entries, _ := o.InternalData["entries"].([]mapEntry)
+			return value.Number(float64(len(entries)))
+		}))
+	mapProto.Properties["__iterator"] = value.FunctionVal(value.NewFunction("__iterator",
+		func(this value.Value, args []value.Value) value.Value {
+			if !this.IsObject() { return value.Undefined() }
+			o := this.Object()
+			entries, _ := o.InternalData["entries"].([]mapEntry)
+			iter := value.NewObject()
+			idx := 0
+			iter.Properties["next"] = value.FunctionVal(value.NewFunction("next",
+				func(this value.Value, args []value.Value) value.Value {
+					result := value.NewObject()
+					if idx < len(entries) {
+						entry := entries[idx]
+						arr := value.NewObject()
+						arr.IsArray = true
+						arr.ArrayData = []value.Value{entry.key, entry.val}
+						result.Properties["value"] = value.ObjectVal(arr)
+						result.Properties["done"] = value.False()
+						idx++
+					} else {
+						result.Properties["value"] = value.Undefined()
+						result.Properties["done"] = value.True()
+					}
+					return value.ObjectVal(result)
+				}))
+			return value.ObjectVal(iter)
+		}))
 	mapCtor := value.NewFunction("Map",
 		func(this value.Value, args []value.Value) value.Value {
 			m := value.NewObject()
 			m.Class = "Map"
 			m.Prototype = mapProto
 			m.InternalData = map[string]interface{}{"entries": []mapEntry{}}
+			if len(args) > 0 && args[0].IsObject() {
+				arg := args[0].Object()
+				if arg.IsArray {
+					for _, entry := range arg.ArrayData {
+						if entry.IsObject() && entry.Object().IsArray {
+							elems := entry.Object().ArrayData
+							if len(elems) >= 2 {
+								entries, _ := m.InternalData["entries"].([]mapEntry)
+								entries = append(entries, mapEntry{key: elems[0], val: elems[1]})
+								m.InternalData["entries"] = entries
+							}
+						}
+					}
+				}
+			}
 			return value.ObjectVal(m)
 		})
 	mapCtor.Prototype = mapProto
@@ -1512,12 +1563,62 @@ func NewRealm() *Realm {
 			}
 			return value.Undefined()
 		}))
+	// size property (stored as __get_size getter)
+	setProto.Properties["__get_size"] = value.FunctionVal(value.NewFunction("__get_size",
+		func(this value.Value, args []value.Value) value.Value {
+			if !this.IsObject() { return value.Number(0) }
+			o := this.Object()
+			if o.InternalData == nil { return value.Number(0) }
+			values, _ := o.InternalData["values"].([]value.Value)
+			return value.Number(float64(len(values)))
+		}))
+	setProto.Properties["__iterator"] = value.FunctionVal(value.NewFunction("__iterator",
+		func(this value.Value, args []value.Value) value.Value {
+			if !this.IsObject() { return value.Undefined() }
+			o := this.Object()
+			values, _ := o.InternalData["values"].([]value.Value)
+			// Create an iterator object with a next method
+			iter := value.NewObject()
+			idx := 0
+			iter.Properties["next"] = value.FunctionVal(value.NewFunction("next",
+				func(this value.Value, args []value.Value) value.Value {
+					result := value.NewObject()
+					if idx < len(values) {
+						result.Properties["value"] = values[idx]
+						result.Properties["done"] = value.False()
+						idx++
+					} else {
+						result.Properties["value"] = value.Undefined()
+						result.Properties["done"] = value.True()
+					}
+					return value.ObjectVal(result)
+				}))
+			return value.ObjectVal(iter)
+		}))
 	setCtor := value.NewFunction("Set",
 		func(this value.Value, args []value.Value) value.Value {
 			s := value.NewObject()
 			s.Class = "Set"
 			s.Prototype = setProto
 			s.InternalData = map[string]interface{}{"values": []value.Value{}}
+			// If an iterable is passed, add its elements
+			if len(args) > 0 && args[0].IsObject() {
+				arg := args[0].Object()
+				if arg.IsArray {
+					for _, v := range arg.ArrayData {
+						// Call s.add(v) — inline to avoid CallValue recursion
+						values, _ := s.InternalData["values"].([]value.Value)
+						dup := false
+						for _, existing := range values {
+							if v.LooseEquals(existing) { dup = true; break }
+						}
+						if !dup {
+							values = append(values, v)
+							s.InternalData["values"] = values
+						}
+					}
+				}
+			}
 			return value.ObjectVal(s)
 		})
 	setCtor.Prototype = setProto

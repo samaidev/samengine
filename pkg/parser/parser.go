@@ -1625,6 +1625,62 @@ func (p *Parser) parseObjectExpression() *ast.ObjectExpression {
 			continue
 		}
 
+		// Check for getter/setter: get prop() {...} / set prop(val) {...}
+		if p.current.Kind == token.IDENT && (p.current.Value == "get" || p.current.Value == "set") {
+			next := p.peek()
+			if next.Kind != token.COLON && next.Kind != token.LPAREN && next.Kind != token.COMMA && next.Kind != token.RBRACE && next.Kind != token.ASSIGN {
+				// It's a getter or setter
+				kind := p.current.Value // "get" or "set"
+				p.advance() // consume get/set
+
+				// Parse property key
+				if p.current.Kind == token.LBRACKET {
+					p.advance()
+					key = p.parseAssignmentExpression()
+					p.expect(token.RBRACKET)
+					computed = true
+				} else if p.current.Kind == token.STRING {
+					key = &ast.Literal{
+						BasePos: ast.BasePos{Loc: propPos},
+						Value:   parseStringValue(p.current.Value),
+						Raw:     p.current.Value,
+					}
+					p.advance()
+				} else if p.current.Kind == token.NUMERIC {
+					key = &ast.Literal{
+						BasePos: ast.BasePos{Loc: propPos},
+						Value:   parseNumericLiteral(p.current.Value),
+						Raw:     p.current.Value,
+					}
+					p.advance()
+				} else {
+					key = p.parseIdentifier()
+				}
+
+				// Parse function body
+				params, defaults, restParam := p.parseParamsExtended()
+				body := p.parseBlockStatement()
+				fn := &ast.FunctionExpression{
+					BasePos:   ast.BasePos{Loc: propPos},
+					Params:    params,
+					Defaults:  defaults,
+					RestParam: restParam,
+					Body:      body,
+				}
+				obj.Properties = append(obj.Properties, ast.Property{
+					BasePos:  ast.BasePos{Loc: propPos},
+					Key:      key,
+					Value:    fn,
+					Kind:     kind,
+					Computed: computed,
+				})
+				if !p.accept(token.COMMA) {
+					break
+				}
+				continue
+			}
+		}
+
 		if p.current.Kind == token.LBRACKET {
 			p.advance()
 			key = p.parseAssignmentExpression()
@@ -1645,6 +1701,55 @@ func (p *Parser) parseObjectExpression() *ast.ObjectExpression {
 			}
 			p.advance()
 		} else {
+			// Check for get/set accessor
+			if (p.current.Value == "get" || p.current.Value == "set") && p.peek().Kind != token.COLON {
+				accessor := p.current.Value
+				p.advance()
+				// Parse the property name
+				if p.current.Kind == token.STRING {
+					key = &ast.Literal{
+						BasePos: ast.BasePos{Loc: propPos},
+						Value:   parseStringValue(p.current.Value),
+						Raw:     p.current.Value,
+					}
+					p.advance()
+				} else if p.current.Kind == token.NUMERIC {
+					key = &ast.Literal{
+						BasePos: ast.BasePos{Loc: propPos},
+						Value:   parseNumericLiteral(p.current.Value),
+						Raw:     p.current.Value,
+					}
+					p.advance()
+				} else if p.current.Kind == token.LBRACKET {
+					p.advance()
+					key = p.parseAssignmentExpression()
+					p.expect(token.RBRACKET)
+					computed = true
+				} else {
+					key = p.parseIdentifier()
+				}
+				// Expect ( for method body
+				params, defaults, restParam := p.parseParamsExtended()
+				body := p.parseBlockStatement()
+				fn := &ast.FunctionExpression{
+					BasePos:   ast.BasePos{Loc: propPos},
+					Params:    params,
+					Defaults:  defaults,
+					RestParam: restParam,
+					Body:      body,
+				}
+				kind := "get"
+				if accessor == "set" { kind = "set" }
+				obj.Properties = append(obj.Properties, ast.Property{
+					BasePos:  ast.BasePos{Loc: propPos},
+					Key:      key,
+					Value:    fn,
+					Kind:     kind,
+					Computed: computed,
+				})
+				if !p.accept(token.COMMA) { break }
+				continue
+			}
 			key = p.parseIdentifier()
 		}
 

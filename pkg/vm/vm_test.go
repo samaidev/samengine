@@ -1674,3 +1674,24 @@ func TestAsyncAwaitResolve(t *testing.T) {
 	if err != nil { t.Fatalf("error: %v", err) }
 	_ = r
 }
+
+func TestGetterSetter(t *testing.T) {
+	v := New()
+	r, err := v.Run(`var o = {get x() { return 42 }}; o.x`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.Number() != 42 { t.Errorf("got %v, want 42", r.Number()) }
+}
+
+func TestGetterSetterPair(t *testing.T) {
+	v := New()
+	r, err := v.Run(`var _v = 0; var o = {get v() { return _v }, set v(val) { _v = val * 2 }}; o.v = 5; o.v`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.Number() != 10 { t.Errorf("got %v, want 10", r.Number()) }
+}
+
+func TestSetterOnly(t *testing.T) {
+	v := New()
+	r, err := v.Run(`var s = 0; var o = {set x(v) { s = v }}; o.x = 10; s`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.Number() != 10 { t.Errorf("got %v, want 10", r.Number()) }
+}
