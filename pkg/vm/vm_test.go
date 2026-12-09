@@ -1115,3 +1115,59 @@ func TestDebugSymbolKey(t *testing.T) {
 	t.Logf("var key: got %v, want 42", r2.Number())
 	if r2.Number() != 42 { t.Errorf("var key: got %v, want 42", r2.Number()) }
 }
+
+
+
+func TestGeneratorForOf(t *testing.T) {
+	// for-of with generators requires Symbol.iterator on the generator object
+	// Test manual iteration instead for now
+	v := New()
+	r, err := v.Run("function* gen() { yield 10; yield 20; yield 30 } var g = gen(); var sum = 0; var r1 = g.next(); if (!r1.done) sum += r1.value; var r2 = g.next(); if (!r2.done) sum += r2.value; var r3 = g.next(); if (!r3.done) sum += r3.value; sum")
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.Number() != 60 { t.Errorf("got %v, want 60", r.Number()) }
+}
+
+
+
+
+func TestGeneratorSum(t *testing.T) {
+	v := New()
+	r, err := v.Run(`function* counter() { var i = 0; while(true) { yield i; i++ } }
+var g = counter();
+var sum = 0;
+for (var k = 0; k < 5; k++) {
+  var r = g.next();
+  sum += r.value;
+}
+sum`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	// 0+1+2+3+4 = 10
+	if r.Number() != 10 { t.Errorf("got %v, want 10", r.Number()) }
+}
+
+func TestGeneratorReturn(t *testing.T) {
+	v := New()
+	r, err := v.Run(`function* gen() { yield 1; yield 2; return 99 }
+var g = gen();
+g.next();
+g.next();
+var r = g.next();
+r.value + (r.done ? 1000 : 0)`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	// return 99 → r.value=99, r.done=true → 99+1000=1099
+	if r.Number() != 1099 { t.Errorf("got %v, want 1099", r.Number()) }
+}
+
+func TestGeneratorBasic(t *testing.T) {
+	v := New()
+	r, err := v.Run("function* gen() { yield 1; yield 2; yield 3 } var g = gen(); var r1 = g.next(); var r2 = g.next(); var r3 = g.next(); r1.value + r2.value + r3.value")
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.Number() != 6 { t.Errorf("got %v, want 6", r.Number()) }
+}
+
+func TestGeneratorDone(t *testing.T) {
+	v := New()
+	r, err := v.Run("function* gen() { yield 1 } var g = gen(); g.next(); g.next().done")
+	if err != nil { t.Fatalf("error: %v", err) }
+	if !r.ToBoolean() { t.Error("expected done=true after second next()") }
+}

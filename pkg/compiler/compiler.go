@@ -246,6 +246,7 @@ func (c *Compiler) compileVariableDeclaration(n *ast.VariableDeclaration) {
 
 func (c *Compiler) compileFunctionDeclaration(n *ast.FunctionDeclaration) {
 	subFn := bytecode.NewFunction(n.Name.Name, len(n.Params))
+	subFn.IsGenerator = n.IsGenerator
 	c.pushScope(true)
 	paramSlots := make([]int, len(n.Params))
 	for i, param := range n.Params {
@@ -264,18 +265,15 @@ func (c *Compiler) compileFunctionDeclaration(n *ast.FunctionDeclaration) {
 		if i < len(n.Defaults) && n.Defaults[i] != nil {
 			c.emit(bytecode.OP_LOAD_LOCAL, int32(paramSlots[i]), 0)
 			jumpHasValue := c.emit(bytecode.OP_JUMP_IF_NOT_UNDEF, 0, 0)
-			// undefined path: OP_JUMP_IF_NOT_UNDEF already popped, eval default, store, jump past
 			c.compileExpression(n.Defaults[i])
 			c.emit(bytecode.OP_STORE_LOCAL, int32(paramSlots[i]), 0)
 			jumpEnd := c.emit(bytecode.OP_JUMP, 0, 0)
-			// defined path: value still on stack, store it
 			storePC := c.fn.CurrentPC()
 			c.emit(bytecode.OP_STORE_LOCAL, int32(paramSlots[i]), 0)
 			c.fn.Patch(jumpHasValue, int32(storePC))
 			c.fn.Patch(jumpEnd, int32(c.fn.CurrentPC()))
 		}
 	}
-	// Rest parameter
 	if n.RestParam != nil {
 		restSlot := c.currentScope().declare(n.RestParam.Name)
 		subFn.RestParamSlot = restSlot
@@ -645,9 +643,19 @@ func (c *Compiler) compileExpression(node ast.Expression) {
 				c.emit(bytecode.OP_POP, 0, 0)
 			}
 		}
-	case *ast.SpreadElement:
-		c.compileExpression(n.Argument)
-		c.emit(bytecode.OP_SPREAD, 0, 0)
+	case *ast.YieldExpression:
+		if n.Argument != nil {
+			c.compileExpression(n.Argument)
+		} else {
+			c.emit(bytecode.OP_PUSH_UNDEFINED, 0, 0)
+		}
+		if n.Delegate {
+			c.emit(bytecode.OP_YIELD_DELEGATE, 0, 0)
+		} else {
+			c.emit(bytecode.OP_YIELD, 0, 0)
+		}
+		// After yield resumes, push the value sent via next(arg)
+		c.emit(bytecode.OP_GENERATOR_RESUME, 0, 0)
 	case *ast.TemplateLiteral:
 		c.compileTemplateLiteral(n)
 	case *ast.ArrayExpression:
@@ -1062,6 +1070,7 @@ func (c *Compiler) compileFunctionExpression(n *ast.FunctionExpression) {
 		name = n.Name.Name
 	}
 	subFn := bytecode.NewFunction(name, len(n.Params))
+	subFn.IsGenerator = n.IsGenerator
 	c.pushScope(true)
 	paramSlots := make([]int, len(n.Params))
 	for i, param := range n.Params {
@@ -1274,4 +1283,26 @@ func (c *Compiler) compileExport(n *ast.ExportDeclaration) {
 		c.emit(bytecode.OP_IMPORT, srcIdx, 0)
 		c.emit(bytecode.OP_POP, 0, 0)
 	}
+}
+
+// compileYield compiles a yield expression.
+// yield expr → compile expr, emit OP_YIELD
+// yield (bare) → push undefined, emit OP_YIELD
+func (c *Compiler) compileYield(n *ast.YieldExpression) {
+	if n.Delegate {
+		// yield* — delegate to another iterable
+		if n.Argument != nil {
+			c.compileExpression(n.Argument)
+		} else {
+			c.emit(bytecode.OP_PUSH_UNDEFINED, 0, 0)
+		}
+		c.emit(bytecode.OP_YIELD_DELEGATE, 0, 0)
+		return
+	}
+	if n.Argument != nil {
+		c.compileExpression(n.Argument)
+	} else {
+		c.emit(bytecode.OP_PUSH_UNDEFINED, 0, 0)
+	}
+	c.emit(bytecode.OP_YIELD, 0, 0)
 }

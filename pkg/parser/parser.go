@@ -953,7 +953,33 @@ func (p *Parser) parseArrayPattern() *ast.ArrayPattern {
 }
 
 
+func (p *Parser) parseYieldExpression() ast.Expression {
+	pos := p.pos()
+	p.advance() // consume 'yield'
+
+	delegate := false
+	if p.current.Kind == token.STAR {
+		delegate = true
+		p.advance()
+	}
+
+	// yield with no argument (bare yield)
+	if p.current.Kind == token.SEMICOLON || p.current.Kind == token.RPAREN ||
+		p.current.Kind == token.RBRACE || p.current.Kind == token.RBRACKET ||
+		p.current.Kind == token.COMMA || p.current.Kind == token.EOF ||
+		p.current.Kind == token.COLON {
+		return &ast.YieldExpression{BasePos: ast.BasePos{Loc: pos}, Delegate: delegate}
+	}
+
+	arg := p.parseAssignmentExpression()
+	return &ast.YieldExpression{BasePos: ast.BasePos{Loc: pos}, Argument: arg, Delegate: delegate}
+}
+
 func (p *Parser) parseAssignmentExpression() ast.Expression {
+	// Check for yield expression
+	if p.current.Kind == token.YIELD {
+		return p.parseYieldExpression()
+	}
 	// Check for arrow function: ident =>
 	if p.current.Kind == token.IDENT && p.peek().Kind == token.ARROW {
 		return p.parseArrowFunction()
@@ -1131,6 +1157,29 @@ func (p *Parser) parseBinaryExpression(minPrec int) ast.Expression {
 }
 
 func (p *Parser) parseUnaryExpression() ast.Expression {
+	// Handle yield in generator context
+	if p.current.Kind == token.YIELD {
+		pos := p.pos()
+		p.advance()
+		delegate := false
+		if p.current.Kind == token.STAR {
+			delegate = true
+			p.advance()
+		}
+		// yield with no argument (bare yield)
+		var arg ast.Expression
+		if p.current.Kind != token.SEMICOLON && p.current.Kind != token.RPAREN &&
+			p.current.Kind != token.RBRACE && p.current.Kind != token.RBRACKET &&
+			p.current.Kind != token.COMMA && p.current.Kind != token.COLON &&
+			p.current.Kind != token.EOF {
+			arg = p.parseAssignmentExpression()
+		}
+		return &ast.YieldExpression{
+			BasePos:  ast.BasePos{Loc: pos},
+			Argument: arg,
+			Delegate: delegate,
+		}
+	}
 	switch p.current.Kind {
 	case token.NOT, token.TILDE, token.PLUS, token.MINUS,
 		token.TYPEOF, token.VOID, token.DELETE:

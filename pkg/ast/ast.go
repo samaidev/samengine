@@ -315,6 +315,19 @@ type ArrowFunctionExpression struct {
 func (e *ArrowFunctionExpression) nodeType() string { return "ArrowFunctionExpression" }
 func (e *ArrowFunctionExpression) expressionNode()  {}
 
+// --- Yield ---
+
+// YieldExpression represents a yield expression in a generator.
+type YieldExpression struct {
+	BasePos
+	Argument Expression // value to yield (nil for bare yield)
+	Delegate bool       // yield* (delegate to another iterable)
+}
+
+func (e *YieldExpression) nodeType() string { return "YieldExpression" }
+func (e *YieldExpression) expressionNode()  {}
+func (e *YieldExpression) statementNode()   {}
+
 // --- Class ---
 
 type ClassDeclaration struct {
@@ -589,3 +602,4 @@ type ExportDeclaration struct {
 func (d *ExportDeclaration) nodeType() string     { return "ExportDeclaration" }
 func (d *ExportDeclaration) statementNode()       {}
 func (d *ExportDeclaration) declarationNode()     {}
+

@@ -10,6 +10,12 @@ import (
 	"github.com/samaidev/samengine/pkg/value"
 )
 
+// genChannels holds the channels for generator pause/resume.
+type genChannels struct {
+	yieldChan  chan value.Value
+	resumeChan chan value.Value
+}
+
 // Interpreter is a register-based bytecode interpreter for SamEngine.
 type Interpreter struct {
 	globals       map[string]value.Value
@@ -25,6 +31,7 @@ type Interpreter struct {
 	returnFrameIdx int // when >= 0, execute() returns after frameIdx drops to this; -1 = disabled
 	baselineJIT   interface{} // *jit.BaselineCompiler (avoid circular import)
 	moduleSystem  interface{} // *module.System (avoid circular import)
+	genState      *value.GeneratorState // current generator being executed
 }
 
 // Frame represents a call frame.
@@ -35,6 +42,7 @@ type Frame struct {
 	thisVal   value.Value
 	upvalues  []value.Value
 	argCount  int
+	
 }
 
 // handlerEntry tracks a try/catch handler.
@@ -80,6 +88,123 @@ func (i *Interpreter) SetArrayProto(o *value.Object) {
 
 func (i *Interpreter) SetBaselineJIT(jit interface{}) {
 	i.baselineJIT = jit
+}
+
+// makeIteratorResult creates {value: v, done: d}
+func (i *Interpreter) makeIteratorResult(v value.Value, done bool) value.Value {
+	obj := value.NewObject()
+	obj.Properties["value"] = v
+	obj.Properties["done"] = value.Bool(done)
+	return value.ObjectVal(obj)
+}
+
+// createGenerator creates a generator object from a generator function.
+func (i *Interpreter) createGenerator(bf *bytecode.Function, upvalues []value.Value, thisVal value.Value, args []value.Value) value.Value {
+	gs := &value.GeneratorState{Done: false}
+	genObj := value.NewObject()
+
+	genState := gs
+
+	// next([value])
+	genObj.Properties["next"] = value.FunctionVal(value.NewFunction("next",
+		func(this value.Value, args []value.Value) value.Value {
+			if genState.Done {
+				return i.makeIteratorResult(value.Undefined(), true)
+			}
+			sentVal := value.Undefined()
+			if len(args) > 0 {
+				sentVal = args[0]
+			}
+			genState.SentValue = sentVal
+			return i.resumeGenerator(genState, bf, upvalues, thisVal, args)
+		}))
+
+	// return([value])
+	genObj.Properties["return"] = value.FunctionVal(value.NewFunction("return",
+		func(this value.Value, args []value.Value) value.Value {
+			genState.Done = true
+			val := value.Undefined()
+			if len(args) > 0 {
+				val = args[0]
+			}
+			return i.makeIteratorResult(val, true)
+		}))
+
+	// throw([value])
+	genObj.Properties["throw"] = value.FunctionVal(value.NewFunction("throw",
+		func(this value.Value, args []value.Value) value.Value {
+			genState.Done = true
+			return i.makeIteratorResult(value.Undefined(), true)
+		}))
+
+	// Symbol.iterator — returns self
+	genObj.Properties["__iterator"] = value.FunctionVal(value.NewFunction("[Symbol.iterator]",
+		func(this value.Value, args []value.Value) value.Value {
+			return value.ObjectVal(genObj)
+		}))
+
+	return value.ObjectVal(genObj)
+}
+
+// resumeGenerator resumes execution of a generator from its saved state.
+func (i *Interpreter) resumeGenerator(gs *value.GeneratorState, bf *bytecode.Function, upvalues []value.Value, thisVal value.Value, args []value.Value) value.Value {
+	// Set up locals
+	locals := make([]value.Value, bf.LocalCount)
+	for j := 0; j < bf.ParamCount && j < len(args); j++ {
+		locals[j] = args[j]
+	}
+
+	startPC := 0
+	if gs.Frame != nil {
+		// Resume from saved state
+		startPC = gs.Frame.PC
+		locals = gs.Frame.Locals
+		upvalues = gs.Frame.Upvalues
+		thisVal = gs.Frame.This
+	}
+
+	frame := &Frame{
+		fn:       bf,
+		pc:       startPC,
+		locals:   locals,
+		thisVal:  thisVal,
+		upvalues: upvalues,
+	}
+
+	// Save current generator state
+	prevGenState := i.genState
+	i.genState = gs
+
+	// Clear gs.Frame before executing — OP_YIELD will set it if the generator yields
+	// If gs.Frame remains nil after execute(), the generator completed
+	savedFrame := gs.Frame
+	gs.Frame = nil
+
+	i.pushFrame(frame)
+	result, err := i.execute()
+	// Only pop the frame if it's still on the stack (OP_YIELD returns without popping).
+	// OP_RETURN_UNDEF/OP_RETURN pop the frame themselves.
+	if i.frameIdx >= 0 && i.frames[i.frameIdx] == frame {
+		i.popFrame()
+	}
+
+	// Restore generator state
+	i.genState = prevGenState
+
+	if err != nil {
+		gs.Done = true
+		return i.makeIteratorResult(value.Undefined(), true)
+	}
+
+	// If gs.Frame was set during this execution, generator yielded
+	if gs.Frame != nil {
+		return i.makeIteratorResult(result, false)
+	}
+
+	// Generator completed (reached OP_RETURN/OP_HALT without yielding)
+	gs.Done = true
+	_ = savedFrame
+	return i.makeIteratorResult(result, true)
 }
 
 func (i *Interpreter) SetModuleSystem(ms interface{}) {
@@ -245,7 +370,6 @@ func (i *Interpreter) CallFunctionForJIT(fn value.Value, this value.Value, args 
 	return value.Undefined()
 }
 
-// GetGlobal retrieves a global variable.
 func (i *Interpreter) GetGlobal(name string) value.Value {
 	if v, ok := i.globals[name]; ok {
 		return v
@@ -364,8 +488,9 @@ func (i *Interpreter) execute() (value.Value, error) {
 			v := frame.fn.Constants[ins.Operand]
 			bf := v.(*bytecode.Function)
 			fn := &value.Function{
-				Name:     bf.Name,
-				IsNative: false,
+				Name:       bf.Name,
+				IsNative:   false,
+				IsGenerator: bf.IsGenerator,
 				Closure: &value.Closure{
 					Bytecode: bf,
 				},
@@ -637,6 +762,20 @@ func (i *Interpreter) execute() (value.Value, error) {
 			}
 			if fn.Closure != nil {
 				if bf, ok := fn.Closure.Bytecode.(*bytecode.Function); ok {
+					// Generator function: create generator object instead of executing
+					if bf.IsGenerator {
+						var genArgs []value.Value
+						if argCount > 0 {
+							genArgs = make([]value.Value, argCount)
+							copy(genArgs, i.stack[argsStart:argsStart+argCount])
+						}
+						genObj := i.createGenerator(bf, fn.Closure.Upvalues, value.Undefined(), genArgs)
+						i.sp = argsStart
+						i.push(genObj)
+						frame = i.currentFrame()
+						code = frame.fn.Instructions
+						continue
+					}
 					newFrame := &Frame{
 						fn:      bf,
 						pc:      0,
@@ -794,6 +933,12 @@ func (i *Interpreter) execute() (value.Value, error) {
 			}
 		case bytecode.OP_RETURN:
 			v := i.pop()
+			if i.genState != nil {
+				// Generator mode: return without popFrame (resumeGenerator handles it)
+				gs := i.genState
+				gs.Frame = nil // signal completion
+				return v, nil
+			}
 			i.popFrame()
 			if i.frameIdx < 0 || (i.returnFrameIdx >= 0 && i.frameIdx <= i.returnFrameIdx) {
 				return v, nil
@@ -802,6 +947,11 @@ func (i *Interpreter) execute() (value.Value, error) {
 			frame = i.currentFrame()
 			code = frame.fn.Instructions
 		case bytecode.OP_RETURN_UNDEF:
+			if i.genState != nil {
+				// Generator mode: return without popFrame
+				i.genState.Frame = nil
+				return value.Undefined(), nil
+			}
 			i.popFrame()
 			if i.frameIdx < 0 || (i.returnFrameIdx >= 0 && i.frameIdx <= i.returnFrameIdx) {
 				return value.Undefined(), nil
@@ -1125,6 +1275,45 @@ func (i *Interpreter) execute() (value.Value, error) {
 			// no-op
 		case bytecode.OP_NOP:
 			// no-op
+		case bytecode.OP_YIELD:
+			yieldVal := i.pop()
+			if i.genState != nil {
+				frame := i.currentFrame()
+				i.genState.Frame = &value.GeneratorFrame{
+					PC:       frame.pc,
+					Locals:   frame.locals,
+					Upvalues: frame.upvalues,
+					Fn:       frame.fn,
+					This:     frame.thisVal,
+				}
+				i.genState.Done = false
+					return yieldVal, nil
+			}
+			i.push(yieldVal)
+
+		case bytecode.OP_YIELD_DELEGATE:
+			yieldVal := i.pop()
+			if i.genState != nil {
+				frame := i.currentFrame()
+				i.genState.Frame = &value.GeneratorFrame{
+					PC:       frame.pc,
+					Locals:   frame.locals,
+					Upvalues: frame.upvalues,
+					Fn:       frame.fn,
+					This:     frame.thisVal,
+				}
+				i.genState.Done = false
+				return yieldVal, nil
+			}
+			i.push(yieldVal)
+
+		case bytecode.OP_GENERATOR_RESUME:
+			if i.genState != nil {
+				i.push(i.genState.SentValue)
+			} else {
+				i.push(value.Undefined())
+			}
+
 		case bytecode.OP_HALT:
 			if i.sp > 0 {
 				return i.pop(), nil
@@ -1348,3 +1537,4 @@ type RuntimeError struct {
 func (e *RuntimeError) Error() string {
 	return fmt.Sprintf("Uncaught %s", e.Value.ToString())
 }
+

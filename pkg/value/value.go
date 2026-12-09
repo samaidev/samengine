@@ -58,6 +58,28 @@ type Value struct {
 	sym    *Symbol
 }
 
+// GeneratorState holds the saved execution state of a generator.
+type GeneratorFrame struct {
+	PC          int
+	Locals      []Value
+	Stack       []Value
+	SP          int
+	Upvalues    []Value
+	Fn          interface{} // *bytecode.Function
+	This        Value
+	Args        []Value
+	YieldPC     int // PC to resume from after yield
+}
+
+type GeneratorState struct {
+	Frame     *GeneratorFrame // saved execution frame
+	Done      bool            // generator has completed
+	SentValue Value           // value sent via next(arg)
+	Status    string          // "suspended", "executing", "completed"
+}
+
+// Generator represents a JavaScript generator object.
+
 // Symbol represents a JavaScript Symbol.
 type Symbol struct {
 	Description string
@@ -391,6 +413,7 @@ type Object struct {
 	PrimitiveValue Value
 	IsArray        bool
 	IsCallable     bool
+	IsGenerator    bool
 	ArrayData      []Value // for arrays
 	InternalData   map[string]interface{}
 	HiddenClass    *HiddenClass
@@ -641,6 +664,7 @@ type Function struct {
 	Closure    *Closure
 	IsNative   bool
 	IsArrow    bool
+	IsGenerator   bool
 	IsConstructor bool
 	Prototype  *Object
 	Properties map[string]Value

@@ -128,6 +128,11 @@ const (
 	OP_EXPORT       // operand: name index — exports top of stack
 	OP_EXPORT_DEFAULT // exports top of stack as default
 	OP_EXPORT_NAMESPACE // operand: name index — exports all as namespace
+
+	// Generators
+	OP_YIELD          // yield value (on stack)
+	OP_YIELD_DELEGATE // yield* iterable (on stack)
+	OP_GENERATOR_RESUME // resume generator (operand: jump target after resume)
 )
 
 var opcodeNames = [...]string{
@@ -221,7 +226,10 @@ var opcodeNames = [...]string{
 	OP_IMPORT_SPEC:    "IMPORT_SPEC",
 	OP_EXPORT:         "EXPORT",
 	OP_EXPORT_DEFAULT: "EXPORT_DEFAULT",
-	OP_EXPORT_NAMESPACE: "EXPORT_NAMESPACE",
+	OP_EXPORT_NAMESPACE:  "EXPORT_NAMESPACE",
+	OP_YIELD:            "YIELD",
+	OP_YIELD_DELEGATE:   "YIELD_DELEGATE",
+	OP_GENERATOR_RESUME: "GENERATOR_RESUME",
 }
 
 func (op Opcode) String() string {

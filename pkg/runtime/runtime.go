@@ -1338,6 +1338,7 @@ func NewRealm() *Realm {
 	r.Promise = promiseCtorObj
 	r.Global.Properties["Promise"] = value.ObjectVal(promiseCtorObj)
 
+	
 	// --- Symbol ---
 	symbolCtor := value.NewObject()
 	symbolCtor.Class = "Function"
