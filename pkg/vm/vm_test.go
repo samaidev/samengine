@@ -751,3 +751,24 @@ func TestInOperator(t *testing.T) {
 	if err != nil { t.Fatalf("error: %v", err) }
 	if !result.Bool() { t.Errorf("got %v, want true", result.Bool()) }
 }
+
+func TestArraySort(t *testing.T) {
+	v := New()
+	result, err := v.Run(`[3,1,2].sort().join(",")`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.String() != "1,2,3" { t.Errorf("got %v, want '1,2,3'", result.String()) }
+}
+
+func TestArraySortWithComparator(t *testing.T) {
+	v := New()
+	result, err := v.Run(`[3,1,2].sort(function(a,b){ return b-a }).join(",")`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.String() != "3,2,1" { t.Errorf("got %v, want '3,2,1'", result.String()) }
+}
+
+func TestArrayReverse(t *testing.T) {
+	v := New()
+	result, err := v.Run(`[1,2,3].reverse().join(",")`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.String() != "3,2,1" { t.Errorf("got %v, want '3,2,1'", result.String()) }
+}

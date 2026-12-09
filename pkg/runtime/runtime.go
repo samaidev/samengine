@@ -428,6 +428,50 @@ func NewRealm() *Realm {
 			}
 			return value.ObjectVal(value.NewArray(result))
 		}))
+	arrayProto.Properties["sort"] = value.FunctionVal(value.NewFunction("sort",
+		func(this value.Value, args []value.Value) value.Value {
+			if !this.IsObject() || !this.Object().IsArray {
+				return this
+			}
+			arr := this.Object()
+			if len(arr.ArrayData) <= 1 {
+				return this
+			}
+			var compare func(a, b value.Value) bool
+			if len(args) > 0 && args[0].IsFunction() {
+				compare = func(a, b value.Value) bool {
+					result := r.CallFunc(args[0], value.Undefined(), a, b)
+					return result.ToNumber() < 0
+				}
+			} else {
+				compare = func(a, b value.Value) bool {
+					return a.ToString() < b.ToString()
+				}
+			}
+			// Simple insertion sort
+			data := arr.ArrayData
+			for i := 1; i < len(data); i++ {
+				key := data[i]
+				j := i - 1
+				for j >= 0 && compare(key, data[j]) {
+					data[j+1] = data[j]
+					j--
+				}
+				data[j+1] = key
+			}
+			return this
+		}))
+	arrayProto.Properties["reverse"] = value.FunctionVal(value.NewFunction("reverse",
+		func(this value.Value, args []value.Value) value.Value {
+			if !this.IsObject() || !this.Object().IsArray {
+				return this
+			}
+			arr := this.Object()
+			for i, j := 0, len(arr.ArrayData)-1; i < j; i, j = i+1, j-1 {
+				arr.ArrayData[i], arr.ArrayData[j] = arr.ArrayData[j], arr.ArrayData[i]
+			}
+			return this
+		}))
 
 	// Function constructor
 	r.Function = value.NewObject()
