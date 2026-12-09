@@ -67,7 +67,26 @@ func NewRealm() *Realm {
 			if len(args) == 0 || !args[0].IsObject() {
 				return value.ObjectVal(value.NewArray(nil))
 			}
-			keys := args[0].Object().Keys()
+			obj := args[0].Object()
+			// Proxy interception
+			if p := obj.GetProxy(); p != nil {
+				if p.Handler != nil {
+					if trap, ok := p.Handler.Get("ownKeys"); ok {
+						if trap.IsFunction() {
+							result := r.CallFunc(trap, value.ObjectVal(p.Handler),
+								value.ObjectVal(p.Target))
+							return result
+						}
+					}
+				}
+				keys := p.Target.Keys()
+				vals := make([]value.Value, len(keys))
+				for i, k := range keys {
+					vals[i] = value.String(k)
+				}
+				return value.ObjectVal(value.NewArray(vals))
+			}
+			keys := obj.Keys()
 			vals := make([]value.Value, len(keys))
 			for i, k := range keys {
 				vals[i] = value.String(k)

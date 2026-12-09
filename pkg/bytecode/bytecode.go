@@ -87,6 +87,7 @@ const (
 	OP_GET_ELEMENT   // computed property
 	OP_SET_ELEMENT   // computed property
 	OP_DELETE_PROP
+	OP_DELETE_ELEMENT // delete obj[key] (key on stack)
 
 	// Increment/Decrement
 	OP_INC
@@ -200,6 +201,7 @@ var opcodeNames = [...]string{
 	OP_GET_ELEMENT:    "GET_ELEMENT",
 	OP_SET_ELEMENT:    "SET_ELEMENT",
 	OP_DELETE_PROP:    "DELETE_PROP",
+	OP_DELETE_ELEMENT: "DELETE_ELEMENT",
 	OP_INC:            "INC",
 	OP_DEC:            "DEC",
 	OP_FOR_IN_SETUP:   "FOR_IN_SETUP",

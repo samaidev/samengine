@@ -1183,9 +1183,11 @@ func (i *Interpreter) execute() (value.Value, error) {
 				o := obj.Object()
 				// Proxy interception
 				if p := o.GetProxy(); p != nil {
+					fmt.Printf("DBG DEL: proxy found, name=%s\n", name)
 					if p.Handler != nil {
 						if trap, ok := p.Handler.Get("deleteProperty"); ok {
 							if trap.IsFunction() {
+								fmt.Printf("DBG DEL: calling deleteProperty trap\n")
 								i.CallValue(trap, value.ObjectVal(p.Handler),
 									value.ObjectVal(p.Target), value.String(name))
 								frame = i.currentFrame()
@@ -1297,6 +1299,124 @@ func (i *Interpreter) execute() (value.Value, error) {
 					}
 				}
 			}
+		case bytecode.OP_FOR_OF_NEXT:
+		// Stack: [iterable, idx]
+		// Pushes: [value, done]
+		idx := i.pop()
+		iterable := i.pop()
+		idxVal := int(idx.Number())
+
+		if iterable.IsObject() {
+			o := iterable.Object()
+			// Check if it's an iterator (has next method)
+			if nextFn, ok := o.Get("next"); ok && nextFn.IsFunction() {
+				// It's an iterator — call next()
+				result := i.CallValue(nextFn, iterable)
+				frame = i.currentFrame()
+				code = frame.fn.Instructions
+				if result.IsObject() {
+					rObj := result.Object()
+					done := false
+					if d, ok := rObj.Get("done"); ok && d.Bool() {
+						done = true
+					}
+					val := value.Undefined()
+					if v, ok := rObj.Get("value"); ok {
+						val = v
+					}
+					i.push(val)
+					if done {
+						i.push(value.True())
+					} else {
+						i.push(value.False())
+					}
+				} else {
+					i.push(value.Undefined())
+					i.push(value.True())
+				}
+				continue
+			}
+			// Array fast path
+			if o.IsArray {
+				if idxVal >= 0 && idxVal < len(o.ArrayData) {
+					i.push(o.ArrayData[idxVal])
+					i.push(value.False())
+				} else {
+					i.push(value.Undefined())
+					i.push(value.True())
+				}
+				continue
+			}
+			// String fast path
+			if iterable.IsString() {
+				s := iterable.String()
+				if idxVal >= 0 && idxVal < len(s) {
+					i.push(value.String(string(s[idxVal])))
+					i.push(value.False())
+				} else {
+					i.push(value.Undefined())
+					i.push(value.True())
+				}
+				continue
+			}
+			// Check for Symbol.iterator / __iterator
+			if iterFn, ok := o.Get("__iterator"); ok && iterFn.IsFunction() {
+				// On first call (idx==0), create the iterator and cache it
+				var iterator value.Value
+				if cached, ok := o.Get("__cached_iter__"); ok && cached.IsObject() {
+					iterator = cached
+				} else {
+					iterator = i.CallValue(iterFn, iterable)
+					frame = i.currentFrame()
+					code = frame.fn.Instructions
+					o.Properties["__cached_iter__"] = iterator
+				}
+				if iterator.IsObject() {
+					if nextFn, ok := iterator.Object().Get("next"); ok && nextFn.IsFunction() {
+						result := i.CallValue(nextFn, iterator)
+						frame = i.currentFrame()
+						code = frame.fn.Instructions
+						if result.IsObject() {
+							rObj := result.Object()
+							done := false
+							if d, ok := rObj.Get("done"); ok && d.Bool() {
+								done = true
+							}
+							val := value.Undefined()
+							if v, ok := rObj.Get("value"); ok {
+								val = v
+							}
+							i.push(val)
+							if done {
+								i.push(value.True())
+							} else {
+								i.push(value.False())
+							}
+						} else {
+							i.push(value.Undefined())
+							i.push(value.True())
+						}
+						continue
+					}
+				}
+			}
+		}
+		// String fast path (iterable is string)
+		if iterable.IsString() {
+			s := iterable.String()
+			if idxVal >= 0 && idxVal < len(s) {
+				i.push(value.String(string(s[idxVal])))
+				i.push(value.False())
+			} else {
+				i.push(value.Undefined())
+				i.push(value.True())
+			}
+			continue
+		}
+		// Default: done
+		i.push(value.Undefined())
+		i.push(value.True())
+
 		case bytecode.OP_GET_KEYS:
 			v := i.pop()
 			if v.IsObject() {

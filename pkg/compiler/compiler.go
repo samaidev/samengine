@@ -392,6 +392,10 @@ func (c *Compiler) compileTry(n *ast.TryStatement) {
 }
 
 func (c *Compiler) compileForIn(n *ast.ForInStatement) {
+	if n.IsOf {
+		c.compileForOf(n)
+		return
+	}
 	// Compile the right side (object/array to iterate)
 	c.compileExpression(n.Right)
 	c.emit(bytecode.OP_GET_KEYS, 0, 0)  // push keys array
@@ -419,23 +423,15 @@ func (c *Compiler) compileForIn(n *ast.ForInStatement) {
 	c.emit(bytecode.OP_LOAD_LOCAL, int32(keysSlot), 0)
 	c.emit(bytecode.OP_LOAD_LOCAL, int32(idxSlot), 0)
 	c.emit(bytecode.OP_GET_ELEMENT, 0, 0)
-	// For for-of: get value = right[key]
-	if n.IsOf {
-		c.compileExpression(n.Right)
-		// stack: key, obj
-		c.emit(bytecode.OP_SWAP, 0, 0)  // obj, key
-		c.emit(bytecode.OP_GET_ELEMENT, 0, 0)  // value
-	}
 	// Assign to left
 	if ident, ok := n.Left.(*ast.Identifier); ok {
 		slot, ok2 := c.currentScope().resolve(ident.Name)
 		if !ok2 {
-			// Declare it if not found (for-in variable)
 			slot = c.currentScope().declare(ident.Name)
 		}
 		c.emit(bytecode.OP_STORE_LOCAL, int32(slot), 0)
 	} else {
-		c.emit(bytecode.OP_POP, 0, 0) // discard for non-ident left
+		c.emit(bytecode.OP_POP, 0, 0)
 	}
 	// Compile body
 	c.compileStatement(n.Body)
@@ -448,6 +444,54 @@ func (c *Compiler) compileForIn(n *ast.ForInStatement) {
 	c.emit(bytecode.OP_JUMP, int32(loopStart), 0)
 	// Patch exit
 	c.fn.Patch(exitJump, int32(c.fn.CurrentPC()))
+}
+
+// compileForOf compiles a for-of loop using the iterator protocol.
+// For arrays/strings: uses index-based iteration (fast path via OP_FOR_OF_NEXT).
+// For iterators/generators: calls next() directly.
+func (c *Compiler) compileForOf(n *ast.ForInStatement) {
+	// Compile the right side (iterable)
+	c.compileExpression(n.Right)
+	// Store iterable in a temp local
+	iterableSlot := c.currentScope().declare("__forof_iterable__")
+	c.emit(bytecode.OP_STORE_LOCAL, int32(iterableSlot), 0)
+	// Index counter for array/string fast path
+	idxSlot := c.currentScope().declare("__forof_idx__")
+	c.emit(bytecode.OP_PUSH_FLOAT, c.emitFloat(0), 0)
+	c.emit(bytecode.OP_STORE_LOCAL, int32(idxSlot), 0)
+
+	// Loop start
+	loopStart := c.fn.CurrentPC()
+	// OP_FOR_OF_NEXT: takes iterable + idx, pushes [value, done]
+	c.emit(bytecode.OP_LOAD_LOCAL, int32(iterableSlot), 0)
+	c.emit(bytecode.OP_LOAD_LOCAL, int32(idxSlot), 0)
+	c.emit(bytecode.OP_FOR_OF_NEXT, 0, 0)
+	// Stack: [value, done]
+	// Check done
+	doneJump := c.emit(bytecode.OP_JUMP_IF_TRUE, 0, 0)
+	// Not done — assign value to left
+	if ident, ok := n.Left.(*ast.Identifier); ok {
+		slot, ok2 := c.currentScope().resolve(ident.Name)
+		if !ok2 {
+			slot = c.currentScope().declare(ident.Name)
+		}
+		c.emit(bytecode.OP_STORE_LOCAL, int32(slot), 0)
+	} else {
+		c.emit(bytecode.OP_POP, 0, 0)
+	}
+	// Compile body
+	c.compileStatement(n.Body)
+	// Increment idx
+	c.emit(bytecode.OP_LOAD_LOCAL, int32(idxSlot), 0)
+	c.emit(bytecode.OP_PUSH_FLOAT, c.emitFloat(1), 0)
+	c.emit(bytecode.OP_ADD, 0, 0)
+	c.emit(bytecode.OP_STORE_LOCAL, int32(idxSlot), 0)
+	// Jump back to loop start
+	c.emit(bytecode.OP_JUMP, int32(loopStart), 0)
+	// Patch exit: pop value and done
+	c.fn.Patch(doneJump, int32(c.fn.CurrentPC()))
+	c.emit(bytecode.OP_POP, 0, 0) // pop done
+	c.emit(bytecode.OP_POP, 0, 0) // pop value
 }
 
 func (c *Compiler) compileDestructuring(pattern ast.Expression) {
@@ -781,6 +825,22 @@ func (c *Compiler) compileLogical(n *ast.LogicalExpression) {
 }
 
 func (c *Compiler) compileUnary(n *ast.UnaryExpression) {
+	// Handle delete specially — it needs to compile the object separately
+	if n.Operator == "delete" {
+		if me, ok := n.Argument.(*ast.MemberExpression); ok {
+			c.compileExpression(me.Object)
+			if me.Computed {
+				c.compileExpression(me.Property)
+				c.emit(bytecode.OP_DELETE_ELEMENT, 0, 0)
+			} else {
+				nameIdx := c.emitString(me.Property.(*ast.Identifier).Name)
+				c.emit(bytecode.OP_DELETE_PROP, nameIdx, 0)
+			}
+		} else {
+			c.emit(bytecode.OP_PUSH_TRUE, 0, 0)
+		}
+		return
+	}
 	c.compileExpression(n.Argument)
 	switch n.Operator {
 	case "!":
@@ -796,7 +856,6 @@ func (c *Compiler) compileUnary(n *ast.UnaryExpression) {
 	case "void":
 		c.emit(bytecode.OP_POP, 0, 0)
 		c.emit(bytecode.OP_PUSH_UNDEFINED, 0, 0)
-	case "delete":
 		// delete obj.prop or delete obj[expr]
 		if me, ok := n.Argument.(*ast.MemberExpression); ok {
 			c.compileExpression(me.Object)
