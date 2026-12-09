@@ -1291,73 +1291,146 @@ func NewRealm() *Realm {
 	r.Set = setCtorObj
 	r.Global.Properties["Set"] = setCtorFn
 
-	// Promise constructor (simplified - synchronous resolution)
-	promiseProto := value.NewObject()
-	promiseProto.Class = "Promise"
-	promiseCtorObj := value.NewObject()
-	promiseCtorObj.Class = "Function"
-	promiseCtorObj.IsCallable = true
-	promiseCtorObj.Set("prototype", value.ObjectVal(promiseProto))
-	promiseCtorObj.Properties["resolve"] = value.FunctionVal(value.NewFunction("resolve",
+	// --- WeakMap constructor ---
+	weakMapProto := value.NewObject()
+	weakMapProto.Class = "WeakMap"
+	weakMapProto.Properties["get"] = value.FunctionVal(value.NewFunction("get",
 		func(this value.Value, args []value.Value) value.Value {
-			val := value.Undefined()
-			if len(args) > 0 { val = args[0] }
-			p := value.NewObject()
-			p.Class = "Promise"
-			p.Prototype = promiseProto
-			p.Properties["__value"] = val
-			p.Properties["__state"] = value.String("resolved")
-			return value.ObjectVal(p)
-		}))
-	promiseCtorObj.Properties["reject"] = value.FunctionVal(value.NewFunction("reject",
-		func(this value.Value, args []value.Value) value.Value {
-			val := value.Undefined()
-			if len(args) > 0 { val = args[0] }
-			p := value.NewObject()
-			p.Class = "Promise"
-			p.Prototype = promiseProto
-			p.Properties["__value"] = val
-			p.Properties["__state"] = value.String("rejected")
-			return value.ObjectVal(p)
-		}))
-	promiseCtorObj.Properties["all"] = value.FunctionVal(value.NewFunction("all",
-		func(this value.Value, args []value.Value) value.Value {
-			if len(args) == 0 || !args[0].IsObject() || !args[0].Object().IsArray {
-				return value.ObjectVal(value.NewArray(nil))
+			if len(args) < 1 || !args[0].IsObject() {
+				return value.Undefined()
 			}
-			return value.ObjectVal(value.NewArray(args[0].Object().ArrayData))
-		}))
-	promiseProto.Properties["then"] = value.FunctionVal(value.NewFunction("then",
-		func(this value.Value, args []value.Value) value.Value {
-			if !this.IsObject() { return this }
 			o := this.Object()
-			val, _ := o.Get("__value")
-			if len(args) > 0 && args[0].IsFunction() {
-				result := r.CallFunc(args[0], value.Undefined(), val)
-				p := value.NewObject()
-				p.Class = "Promise"
-				p.Prototype = promiseProto
-				p.Properties["__value"] = result
-				p.Properties["__state"] = value.String("resolved")
-				return value.ObjectVal(p)
+			key := fmt.Sprintf("%p", args[0].Object())
+			if v, ok := o.InternalData["__weakmap__"].(map[string]value.Value); ok {
+				if val, ok2 := v[key]; ok2 {
+					return val
+				}
 			}
-			return this
+			return value.Undefined()
 		}))
-	promiseProto.Properties["catch"] = value.FunctionVal(value.NewFunction("catch",
+	weakMapProto.Properties["set"] = value.FunctionVal(value.NewFunction("set",
 		func(this value.Value, args []value.Value) value.Value {
-			return this
-		}))
-	promiseProto.Properties["finally"] = value.FunctionVal(value.NewFunction("finally",
-		func(this value.Value, args []value.Value) value.Value {
-			if len(args) > 0 && args[0].IsFunction() {
-				r.CallFunc(args[0], value.Undefined())
+			if len(args) < 2 || !args[0].IsObject() {
+				return this
 			}
+			o := this.Object()
+			key := fmt.Sprintf("%p", args[0].Object())
+			var wm map[string]value.Value
+			if v, ok := o.InternalData["__weakmap__"].(map[string]value.Value); ok {
+				wm = v
+			} else {
+				wm = make(map[string]value.Value)
+				if o.InternalData == nil {
+					o.InternalData = make(map[string]interface{})
+				}
+				o.InternalData["__weakmap__"] = wm
+			}
+			wm[key] = args[1]
 			return this
 		}))
-	r.Promise = promiseCtorObj
-	r.Global.Properties["Promise"] = value.ObjectVal(promiseCtorObj)
+	weakMapProto.Properties["has"] = value.FunctionVal(value.NewFunction("has",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) < 1 || !args[0].IsObject() {
+				return value.False()
+			}
+			o := this.Object()
+			key := fmt.Sprintf("%p", args[0].Object())
+			if v, ok := o.InternalData["__weakmap__"].(map[string]value.Value); ok {
+				_, ok2 := v[key]
+				return value.Bool(ok2)
+			}
+			return value.False()
+		}))
+	weakMapProto.Properties["delete"] = value.FunctionVal(value.NewFunction("delete",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) < 1 || !args[0].IsObject() {
+				return value.False()
+			}
+			o := this.Object()
+			key := fmt.Sprintf("%p", args[0].Object())
+			if v, ok := o.InternalData["__weakmap__"].(map[string]value.Value); ok {
+				if _, ok2 := v[key]; ok2 {
+					delete(v, key)
+					return value.True()
+				}
+			}
+			return value.False()
+		}))
+	weakMapCtor := value.NewFunction("WeakMap",
+		func(this value.Value, args []value.Value) value.Value {
+			wm := value.NewObject()
+			wm.Class = "WeakMap"
+			wm.Prototype = weakMapProto
+			wm.InternalData = map[string]interface{}{
+				"__weakmap__": make(map[string]value.Value),
+			}
+			return value.ObjectVal(wm)
+		})
+	r.Global.Properties["WeakMap"] = value.FunctionVal(weakMapCtor)
 
-	
+	// --- WeakSet constructor ---
+	weakSetProto := value.NewObject()
+	weakSetProto.Class = "WeakSet"
+	weakSetProto.Properties["add"] = value.FunctionVal(value.NewFunction("add",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) < 1 || !args[0].IsObject() {
+				return this
+			}
+			o := this.Object()
+			key := fmt.Sprintf("%p", args[0].Object())
+			var ws map[string]bool
+			if v, ok := o.InternalData["__weakset__"].(map[string]bool); ok {
+				ws = v
+			} else {
+				ws = make(map[string]bool)
+				if o.InternalData == nil {
+					o.InternalData = make(map[string]interface{})
+				}
+				o.InternalData["__weakset__"] = ws
+			}
+			ws[key] = true
+			return this
+		}))
+	weakSetProto.Properties["has"] = value.FunctionVal(value.NewFunction("has",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) < 1 || !args[0].IsObject() {
+				return value.False()
+			}
+			o := this.Object()
+			key := fmt.Sprintf("%p", args[0].Object())
+			if v, ok := o.InternalData["__weakset__"].(map[string]bool); ok {
+				return value.Bool(v[key])
+			}
+			return value.False()
+		}))
+	weakSetProto.Properties["delete"] = value.FunctionVal(value.NewFunction("delete",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) < 1 || !args[0].IsObject() {
+				return value.False()
+			}
+			o := this.Object()
+			key := fmt.Sprintf("%p", args[0].Object())
+			if v, ok := o.InternalData["__weakset__"].(map[string]bool); ok {
+				if v[key] {
+					delete(v, key)
+					return value.True()
+				}
+			}
+			return value.False()
+		}))
+	weakSetCtor := value.NewFunction("WeakSet",
+		func(this value.Value, args []value.Value) value.Value {
+			ws := value.NewObject()
+			ws.Class = "WeakSet"
+			ws.Prototype = weakSetProto
+			ws.InternalData = map[string]interface{}{
+				"__weakset__": make(map[string]bool),
+			}
+			return value.ObjectVal(ws)
+		})
+	r.Global.Properties["WeakSet"] = value.FunctionVal(weakSetCtor)
+
+
 	// --- Symbol ---
 	symbolCtor := value.NewObject()
 	symbolCtor.Class = "Function"

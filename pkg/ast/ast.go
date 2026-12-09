@@ -467,9 +467,10 @@ func (e *ConditionalExpression) expressionNode()  {}
 
 type CallExpression struct {
 	BasePos
-	Callee    Expression
-	Arguments []Expression
-	Optional  bool // for ?.()
+	Callee           Expression
+	Arguments        []Expression
+	Optional         bool // for ?.()
+	IsTaggedTemplate bool // true for tag`template`
 }
 
 func (e *CallExpression) nodeType() string { return "CallExpression" }

@@ -206,9 +206,32 @@ func (l *Lexer) scanTemplate(line, col int) token.Token {
 			break
 		}
 		if ch == '$' && l.peek(1) == '{' {
-			l.advance()
-			l.advance()
-			break
+			// Skip past ${...} — track brace depth to find matching }
+			l.advance() // skip $
+			l.advance() // skip {
+			depth := 1
+			for l.pos < len(l.src) && depth > 0 {
+				c2 := l.src[l.pos]
+				if c2 == '\\' {
+					l.advance()
+					if l.pos < len(l.src) { l.advance() }
+					continue
+				}
+				if c2 == '{' { depth++ }
+				if c2 == '}' { depth-- }
+				if c2 == '`' && depth > 0 {
+					// Nested template literal — skip it
+					l.advance()
+					for l.pos < len(l.src) && l.src[l.pos] != '`' {
+						if l.src[l.pos] == '\\' { l.advance(); if l.pos < len(l.src) { l.advance() }; continue }
+						l.advance()
+					}
+					if l.pos < len(l.src) { l.advance() }
+					continue
+				}
+				l.advance()
+			}
+			continue
 		}
 		l.advance()
 	}

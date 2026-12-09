@@ -1303,7 +1303,15 @@ func (p *Parser) parseCallAndMember(expr ast.Expression) ast.Expression {
 		switch p.current.Kind {
 		case token.DOT:
 			p.advance()
-			prop := p.parseIdentifier()
+			// Allow keywords as property names after dot (e.g., obj.delete, obj.class)
+			var prop *ast.Identifier
+			if p.current.Kind == token.IDENT {
+				prop = p.parseIdentifier()
+			} else {
+				// Use the literal value of the keyword as property name
+				prop = &ast.Identifier{BasePos: ast.BasePos{Loc: p.pos()}, Name: p.current.Value}
+				p.advance()
+			}
 			expr = &ast.MemberExpression{
 				BasePos:  ast.BasePos{Loc: p.pos()},
 				Object:   expr,
@@ -1361,9 +1369,10 @@ func (p *Parser) parseCallAndMember(expr ast.Expression) ast.Expression {
 		case token.TEMPLATE:
 			tmpl := p.parseTemplateLiteral()
 			expr = &ast.CallExpression{
-				BasePos:   ast.BasePos{Loc: p.pos()},
-				Callee:    expr,
-				Arguments: []ast.Expression{tmpl},
+				BasePos:           ast.BasePos{Loc: p.pos()},
+				Callee:            expr,
+				Arguments:         []ast.Expression{tmpl},
+				IsTaggedTemplate:  true,
 			}
 		default:
 			return expr
@@ -1615,14 +1624,76 @@ func (p *Parser) parseObjectExpression() *ast.ObjectExpression {
 func (p *Parser) parseTemplateLiteral() *ast.TemplateLiteral {
 	pos := p.pos()
 	tmpl := &ast.TemplateLiteral{BasePos: ast.BasePos{Loc: pos}}
+
+	// The lexer gives us the entire template as a single TEMPLATE token
+	// Value includes backticks: "`Hello ${1+2} World`"
 	raw := p.current.Value
-	p.advance()
-	quasi := &ast.TemplateElement{
-		BasePos: ast.BasePos{Loc: pos},
-		Raw:     raw,
-		Cooked:  raw,
+	// Strip leading backtick
+	if strings.HasPrefix(raw, "`") {
+		raw = raw[1:]
 	}
-	tmpl.Quasis = append(tmpl.Quasis, quasi)
+	// Strip trailing backtick
+	if strings.HasSuffix(raw, "`") {
+		raw = raw[:len(raw)-1]
+	}
+	p.advance() // consume TEMPLATE token
+
+	// Parse the raw string for ${...} expressions
+	i := 0
+	for i < len(raw) {
+		// Find next ${...}
+		idx := strings.Index(raw[i:], "${")
+		if idx < 0 {
+			// No more expressions — add the rest as a quasi
+			rest := raw[i:]
+			tmpl.Quasis = append(tmpl.Quasis, &ast.TemplateElement{
+				BasePos: ast.BasePos{Loc: pos},
+				Raw:     rest,
+				Cooked:  rest,
+			})
+			break
+		}
+		// Add the text before ${...} as a quasi
+		before := raw[i : i+idx]
+		tmpl.Quasis = append(tmpl.Quasis, &ast.TemplateElement{
+			BasePos: ast.BasePos{Loc: pos},
+			Raw:     before,
+			Cooked:  before,
+		})
+		// Find the closing }
+		start := i + idx + 2 // skip "${"
+		depth := 1
+		j := start
+		for j < len(raw) && depth > 0 {
+			if raw[j] == '{' {
+				depth++
+			} else if raw[j] == '}' {
+				depth--
+			}
+			if depth > 0 {
+				j++
+			}
+		}
+		if j >= len(raw) {
+			break // unterminated ${...}
+		}
+		exprSrc := raw[start:j]
+		// Parse the expression
+		exprParser := New(exprSrc)
+		expr := exprParser.parseExpression()
+		tmpl.Expressions = append(tmpl.Expressions, expr)
+		i = j + 1 // skip past "}"
+	}
+
+	// Ensure we have at least one quasi
+	if len(tmpl.Quasis) == 0 {
+		tmpl.Quasis = append(tmpl.Quasis, &ast.TemplateElement{
+			BasePos: ast.BasePos{Loc: pos},
+			Raw:     "",
+			Cooked:  "",
+		})
+	}
+
 	return tmpl
 }
 

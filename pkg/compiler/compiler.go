@@ -1029,6 +1029,13 @@ func (c *Compiler) compileConditional(n *ast.ConditionalExpression) {
 }
 
 func (c *Compiler) compileCall(n *ast.CallExpression) {
+	// Handle tagged template literals
+	if n.IsTaggedTemplate && len(n.Arguments) == 1 {
+		if tmpl, ok := n.Arguments[0].(*ast.TemplateLiteral); ok {
+			c.compileTaggedTemplate(n.Callee, tmpl)
+			return
+		}
+	}
 	// Check if this is a method call (callee is MemberExpression)
 	if member, ok := n.Callee.(*ast.MemberExpression); ok {
 		// Method call: push object as this, then get method
@@ -1082,6 +1089,29 @@ func (c *Compiler) compileCall(n *ast.CallExpression) {
 		c.compileExpression(n.Callee)
 		c.emit(bytecode.OP_CALL, int32(len(n.Arguments)), 0)
 	}
+}
+
+// compileTaggedTemplate compiles a tagged template literal: tag\`hello \${expr} world\`
+// The tag function receives (strings, ...expressions) where strings is a frozen array
+// of the template string segments.
+func (c *Compiler) compileTaggedTemplate(tag ast.Expression, tmpl *ast.TemplateLiteral) {
+	// Create the strings array: [quasi0, quasi1, ...]
+	c.emit(bytecode.OP_NEW_ARRAY, 0, 0)
+	for _, quasi := range tmpl.Quasis {
+		c.emit(bytecode.OP_DUP, 0, 0)
+		c.emit(bytecode.OP_PUSH_STRING, c.emitString(quasi.Cooked), 0)
+		c.emit(bytecode.OP_ARRAY_PUSH, 0, 0)
+	}
+	// Push expressions as additional arguments
+	argCount := 1 // strings array
+	for _, expr := range tmpl.Expressions {
+		c.compileExpression(expr)
+		argCount++
+	}
+	// Push tag function on top (OP_CALL expects callee on top)
+	c.compileExpression(tag)
+	// Stack: [strings, expr1, expr2, ..., tag]
+	c.emit(bytecode.OP_CALL, int32(argCount), 0)
 }
 
 func (c *Compiler) compileCallWithSpread(n *ast.CallExpression) {

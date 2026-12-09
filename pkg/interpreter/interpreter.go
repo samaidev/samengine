@@ -762,7 +762,6 @@ func (i *Interpreter) execute() (value.Value, error) {
 			}
 			if fn.Closure != nil {
 				if bf, ok := fn.Closure.Bytecode.(*bytecode.Function); ok {
-					// Generator function: create generator object instead of executing
 					if bf.IsGenerator {
 						var genArgs []value.Value
 						if argCount > 0 {
