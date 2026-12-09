@@ -59,3 +59,30 @@ cd samengine && /usr/bin/go test ./... -count=1 -timeout 60s
 - test262 compliance testing
 - Generational GC
 - goja compatibility API
+
+## 2026-12-09 Session: Getter/Setter + Regex + Math/Object/Array methods
+
+### Commits
+- `ee523f7` - Fix mutable upvalue boxes for closures + compound assignment upvalue/global + String.concat/toString/valueOf/localeCompare
+- `9dd6c9f` - Add async arrow functions support
+- `f5b292a` - Add Promise.race and Promise.allSettled
+- `90e58d4` - Add try/catch in async functions (await rejection handling)
+- `9404fd6` - feat: object getter/setter + Set/Map iterators + size getter + Value.String() fix
+- `483c1df` - Add regex literals, RegExp constructor, String.match/search
+
+### Features Added
+1. **Mutable Upvalue Boxes** - Closures can now modify outer variables (forEach, map, etc.)
+2. **Async Arrow Functions** - `async () => ...`, `async x => ...`
+3. **Promise.race / Promise.allSettled**
+4. **Try/catch in async functions** - await rejection handling
+5. **Getter/Setter** - `get x() {...}`, `set x(v) {...}` in object literals
+6. **Regex Literals** - `/pattern/flags` with proper division vs regex detection
+7. **RegExp constructor** - test(), exec(), toString()
+8. **String.match() / String.search()** - using Go regexp
+9. **Math methods** - trunc, sign, cbrt, hypot, expm1, log1p, log2, clz32, fround
+10. **Object methods** - fromEntries, getOwnPropertyNames, getOwnPropertyDescriptor, is
+11. **Array.prototype** - keys, values, entries
+12. **String methods** - concat, toString, valueOf, localeCompare
+
+### Test Count: 183 (173 VM + 10 ESM)
+### Opcode Count: 101 (0-100, including OP_NEW_REGEX)
