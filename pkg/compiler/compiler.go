@@ -216,6 +216,10 @@ func (c *Compiler) compileStatement(node ast.Statement) {
 		// nothing
 	case *ast.DebuggerStatement:
 		c.emit(bytecode.OP_DEBUGGER, 0, 0)
+	case *ast.ImportDeclaration:
+		c.compileImport(n)
+	case *ast.ExportDeclaration:
+		c.compileExport(n)
 	default:
 		// Unhandled statement type — emit NOP
 		c.emit(bytecode.OP_NOP, 0, 0)
@@ -1170,4 +1174,100 @@ func (c *Compiler) Error() error {
 // String returns a disassembly of the compiled function.
 func (c *Compiler) String() string {
 	return fmt.Sprintf("Compiled: %s (%d instructions)", c.fn.Name, len(c.fn.Instructions))
+}
+
+// compileImport compiles an import declaration.
+// For now, imports are resolved at the module level before execution.
+// The compiler emits OP_IMPORT to load the module namespace, then
+// stores individual exports into local/global variables.
+func (c *Compiler) compileImport(n *ast.ImportDeclaration) {
+	if len(n.Specifiers) == 0 {
+		// Side-effect only import: import "./module"
+		srcIdx := c.emitString(n.Source)
+		c.emit(bytecode.OP_IMPORT, srcIdx, 0)
+		c.emit(bytecode.OP_POP, 0, 0)
+		return
+	}
+
+	// Load module namespace object
+	srcIdx := c.emitString(n.Source)
+	c.emit(bytecode.OP_IMPORT, srcIdx, 0)
+
+	// For each specifier, extract the export and store it
+	for _, spec := range n.Specifiers {
+		if spec.IsNamespace {
+			// import * as foo from "./module"
+			// The namespace object is already on stack
+			slot := c.currentScope().declare(spec.Local)
+			c.emit(bytecode.OP_STORE_LOCAL, int32(slot), 0)
+			// Need to re-push module for next specifier
+			// But we already consumed it. Re-import.
+			if len(n.Specifiers) > 1 {
+				c.emit(bytecode.OP_IMPORT, srcIdx, 0)
+			}
+		} else if spec.IsDefault {
+			// import foo from "./module"
+			// Get default export from module namespace
+			defaultIdx := c.emitString("default")
+			c.emit(bytecode.OP_GET_PROPERTY, defaultIdx, 0)
+			slot := c.currentScope().declare(spec.Local)
+			c.emit(bytecode.OP_STORE_LOCAL, int32(slot), 0)
+			if len(n.Specifiers) > 1 {
+				c.emit(bytecode.OP_IMPORT, srcIdx, 0)
+			}
+		} else {
+			// import { foo } from "./module"
+			importedIdx := c.emitString(spec.Imported)
+			c.emit(bytecode.OP_GET_PROPERTY, importedIdx, 0)
+			slot := c.currentScope().declare(spec.Local)
+			c.emit(bytecode.OP_STORE_LOCAL, int32(slot), 0)
+			if len(n.Specifiers) > 1 {
+				c.emit(bytecode.OP_IMPORT, srcIdx, 0)
+			}
+		}
+	}
+}
+
+// compileExport compiles an export declaration.
+func (c *Compiler) compileExport(n *ast.ExportDeclaration) {
+	if n.IsDefault {
+		// export default <expression>
+		if exprStmt, ok := n.Declaration.(*ast.ExpressionStatement); ok {
+			c.compileExpression(exprStmt.Expression)
+			c.emit(bytecode.OP_EXPORT_DEFAULT, 0, 0)
+			return
+		}
+		// export default function/class declaration
+		c.compileStatement(n.Declaration)
+		c.emit(bytecode.OP_EXPORT_DEFAULT, 0, 0)
+		return
+	}
+
+	// export var/let/const/function/class
+	if n.Declaration != nil {
+		c.compileStatement(n.Declaration)
+		// Emit OP_EXPORT for each declared name
+		switch decl := n.Declaration.(type) {
+		case *ast.VariableDeclaration:
+			for _, d := range decl.Declarations {
+				ident := d.Name
+				c.compileIdentifier(ident)
+				nameIdx := c.emitString(ident.Name)
+				c.emit(bytecode.OP_EXPORT, nameIdx, 0)
+			}
+		case *ast.FunctionDeclaration:
+			if decl.Name != nil {
+				c.compileIdentifier(decl.Name)
+				nameIdx := c.emitString(decl.Name.Name)
+				c.emit(bytecode.OP_EXPORT, nameIdx, 0)
+			}
+		}
+	}
+
+	// re-export: export { foo } from "./module"
+	if n.Source != "" {
+		srcIdx := c.emitString(n.Source)
+		c.emit(bytecode.OP_IMPORT, srcIdx, 0)
+		c.emit(bytecode.OP_POP, 0, 0)
+	}
 }

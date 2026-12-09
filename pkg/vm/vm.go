@@ -5,6 +5,7 @@ package vm
 import (
 	"fmt"
 
+	"github.com/samaidev/samengine/pkg/bytecode"
 	"github.com/samaidev/samengine/pkg/compiler"
 	"github.com/samaidev/samengine/pkg/interpreter"
 	"github.com/samaidev/samengine/pkg/jit"
@@ -81,6 +82,11 @@ func (vm *VM) Run(src string) (value.Value, error) {
 	return result, nil
 }
 
+// RunBytecode executes a pre-compiled bytecode function.
+func (vm *VM) RunBytecode(fn *bytecode.Function) (value.Value, error) {
+	return vm.interpreter.Run(fn)
+}
+
 // SetGlobal sets a global variable.
 func (vm *VM) SetGlobal(name string, v value.Value) {
 	vm.interpreter.SetGlobal(name, v)
@@ -99,6 +105,11 @@ func (vm *VM) Realm() *runtime.Realm {
 // BaselineJIT returns the baseline JIT compiler.
 func (vm *VM) BaselineJIT() *jit.BaselineCompiler {
 	return vm.baselineJIT
+}
+
+// SetModuleSystem sets the ESM module system on the interpreter.
+func (vm *VM) SetModuleSystem(ms interface{}) {
+	vm.interpreter.SetModuleSystem(ms)
 }
 
 // IsJITEnabled reports whether JIT compilation is active.

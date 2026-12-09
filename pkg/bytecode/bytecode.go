@@ -121,6 +121,13 @@ const (
 	OP_DEBUGGER
 	OP_NOP
 	OP_HALT
+
+	// Modules (ESM)
+	OP_IMPORT       // operand: module source index — pushes module namespace object
+	OP_IMPORT_SPEC  // operand: specifier index — pushes specific export
+	OP_EXPORT       // operand: name index — exports top of stack
+	OP_EXPORT_DEFAULT // exports top of stack as default
+	OP_EXPORT_NAMESPACE // operand: name index — exports all as namespace
 )
 
 var opcodeNames = [...]string{
@@ -210,6 +217,11 @@ var opcodeNames = [...]string{
 	OP_DEBUGGER:       "DEBUGGER",
 	OP_NOP:            "NOP",
 	OP_HALT:           "HALT",
+	OP_IMPORT:         "IMPORT",
+	OP_IMPORT_SPEC:    "IMPORT_SPEC",
+	OP_EXPORT:         "EXPORT",
+	OP_EXPORT_DEFAULT: "EXPORT_DEFAULT",
+	OP_EXPORT_NAMESPACE: "EXPORT_NAMESPACE",
 }
 
 func (op Opcode) String() string {

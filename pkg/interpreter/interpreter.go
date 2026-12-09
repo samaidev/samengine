@@ -24,6 +24,7 @@ type Interpreter struct {
 	arrayProto    *value.Object
 	returnFrameIdx int // when >= 0, execute() returns after frameIdx drops to this; -1 = disabled
 	baselineJIT   interface{} // *jit.BaselineCompiler (avoid circular import)
+	moduleSystem  interface{} // *module.System (avoid circular import)
 }
 
 // Frame represents a call frame.
@@ -79,6 +80,10 @@ func (i *Interpreter) SetArrayProto(o *value.Object) {
 
 func (i *Interpreter) SetBaselineJIT(jit interface{}) {
 	i.baselineJIT = jit
+}
+
+func (i *Interpreter) SetModuleSystem(ms interface{}) {
+	i.moduleSystem = ms
 }
 
 // CallValue calls a function value with the given this and args.
@@ -168,6 +173,37 @@ func (i *Interpreter) tryBaselineJIT(bf *bytecode.Function, fnVal value.Value, t
 
 	result, _, ok2 := bc.TryExecute(bf, thisVal, args, upvalues)
 	return result, ok2
+}
+
+// loadModule loads a module by source path and returns its namespace object.
+func (i *Interpreter) loadModule(source string) value.Value {
+	if i.moduleSystem == nil {
+		// No module system configured — return empty object
+		return value.ObjectVal(value.NewObject())
+	}
+	type moduleLoader interface {
+		LoadModuleForInterpreter(source string) value.Value
+	}
+	loader, ok := i.moduleSystem.(moduleLoader)
+	if !ok {
+		return value.ObjectVal(value.NewObject())
+	}
+	return loader.LoadModuleForInterpreter(source)
+}
+
+// exportValue registers an export on the current module.
+func (i *Interpreter) exportValue(name string, val value.Value) {
+	if i.moduleSystem == nil {
+		return
+	}
+	type moduleExporter interface {
+		ExportValue(name string, val value.Value)
+	}
+	exporter, ok := i.moduleSystem.(moduleExporter)
+	if !ok {
+		return
+	}
+	exporter.ExportValue(name, val)
 }
 
 // GetPropertyForJIT retrieves a property from an object (for JIT bridge).
@@ -1047,7 +1083,50 @@ func (i *Interpreter) execute() (value.Value, error) {
 		case bytecode.OP_NOP:
 			// no-op
 		case bytecode.OP_HALT:
-			return i.pop(), nil
+			if i.sp > 0 {
+				return i.pop(), nil
+			}
+			return value.Undefined(), nil
+
+		// --- Modules (ESM) ---
+		case bytecode.OP_IMPORT:
+			// Load module and push its namespace object
+			source := frame.fn.Constants[ins.Operand].(string)
+			ns := i.loadModule(source)
+			i.push(ns)
+		case bytecode.OP_IMPORT_SPEC:
+			// Push a specific export from a module
+			spec := frame.fn.Constants[ins.Operand].(string)
+			// Module namespace is on stack; get the property
+			obj := i.pop()
+			if obj.IsObject() {
+				v, ok := obj.Object().Get(spec)
+				if ok {
+					i.push(v)
+				} else {
+					i.push(value.Undefined())
+				}
+			} else {
+				i.push(value.Undefined())
+			}
+		case bytecode.OP_EXPORT:
+			// Export top of stack as a named export
+			name := frame.fn.Constants[ins.Operand].(string)
+			val := i.pop()
+			i.exportValue(name, val)
+		case bytecode.OP_EXPORT_DEFAULT:
+			// Export top of stack as default export
+			val := i.pop()
+			i.exportValue("default", val)
+		case bytecode.OP_EXPORT_NAMESPACE:
+			// Export all properties of top of stack
+			obj := i.pop()
+			if obj.IsObject() {
+				for _, key := range obj.Object().Keys() {
+					v, _ := obj.Object().Get(key)
+					i.exportValue(key, v)
+				}
+			}
 		}
 	}
 
