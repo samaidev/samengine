@@ -719,15 +719,7 @@ func (i *Interpreter) execute() (value.Value, error) {
 		case bytecode.OP_GET_PROPERTY:
 			obj := i.pop()
 			name := frame.fn.Constants[ins.Operand].(string)
-			if obj.IsFunction() {
-				// Function properties (prototype, name, length, etc.)
-				fn := obj.Function()
-				if v, ok := fn.Properties[name]; ok {
-					i.push(v)
-				} else {
-					i.push(value.Undefined())
-				}
-			} else if obj.IsObject() {
+			if obj.IsObject() {
 				o := obj.Object()
 				// __proto__ accessor
 				if name == "__proto__" {
@@ -755,6 +747,14 @@ func (i *Interpreter) execute() (value.Value, error) {
 				}
 				// Slow path
 				if v, ok := o.Get(name); ok {
+					i.push(v)
+				} else {
+					i.push(value.Undefined())
+				}
+			} else if obj.IsFunction() {
+				// Function properties (prototype, name, length, etc.)
+				fn := obj.Function()
+				if v, ok := fn.Properties[name]; ok {
 					i.push(v)
 				} else {
 					i.push(value.Undefined())
