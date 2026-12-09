@@ -593,3 +593,87 @@ func TestRestParams(t *testing.T) {
 	if err != nil { t.Fatalf("error: %v", err) }
 	if result.Number() != 6 { t.Errorf("got %v, want 6", result.Number()) }
 }
+
+func TestArrayReduce(t *testing.T) {
+	v := New()
+	result, err := v.Run(`[1,2,3,4].reduce(function(a,b){ return a+b }, 0)`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.Number() != 10 { t.Errorf("got %v, want 10", result.Number()) }
+}
+
+func TestArrayFind(t *testing.T) {
+	v := New()
+	result, err := v.Run(`[1,2,3,4].find(function(x){ return x > 2 })`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.Number() != 3 { t.Errorf("got %v, want 3", result.Number()) }
+}
+
+func TestArrayIncludes(t *testing.T) {
+	v := New()
+	result, err := v.Run(`[1,2,3].includes(2)`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if !result.Bool() { t.Errorf("got %v, want true", result.Bool()) }
+}
+
+func TestArraySome(t *testing.T) {
+	v := New()
+	result, err := v.Run(`[1,2,3].some(function(x){ return x > 2 })`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if !result.Bool() { t.Errorf("got %v, want true", result.Bool()) }
+}
+
+func TestArrayEvery(t *testing.T) {
+	v := New()
+	result, err := v.Run(`[1,2,3].every(function(x){ return x > 0 })`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if !result.Bool() { t.Errorf("got %v, want true", result.Bool()) }
+}
+
+func TestArraySlice(t *testing.T) {
+	v := New()
+	result, err := v.Run(`[1,2,3,4,5].slice(1, 3).length`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.Number() != 2 { t.Errorf("got %v, want 2", result.Number()) }
+}
+
+func TestArrayConcat(t *testing.T) {
+	v := New()
+	result, err := v.Run(`[1,2].concat([3,4]).length`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.Number() != 4 { t.Errorf("got %v, want 4", result.Number()) }
+}
+
+func TestStringTrim(t *testing.T) {
+	v := New()
+	result, err := v.Run(`"  hello  ".trim()`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.String() != "hello" { t.Errorf("got %v, want 'hello'", result.String()) }
+}
+
+func TestStringReplace(t *testing.T) {
+	v := New()
+	result, err := v.Run(`"hello world".replace("world", "JS")`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.String() != "hello JS" { t.Errorf("got %v, want 'hello JS'", result.String()) }
+}
+
+func TestStringRepeat(t *testing.T) {
+	v := New()
+	result, err := v.Run(`"ab".repeat(3)`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.String() != "ababab" { t.Errorf("got %v, want 'ababab'", result.String()) }
+}
+
+func TestStringStartsWith(t *testing.T) {
+	v := New()
+	result, err := v.Run(`"hello".startsWith("he")`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if !result.Bool() { t.Errorf("got %v, want true", result.Bool()) }
+}
+
+func TestStringPadStart(t *testing.T) {
+	v := New()
+	result, err := v.Run(`"5".padStart(3, "0")`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.String() != "005" { t.Errorf("got %v, want '005'", result.String()) }
+}

@@ -250,6 +250,10 @@ func (c *Compiler) compileFunctionDeclaration(n *ast.FunctionDeclaration) {
 	selfSlot := c.currentScope().declare(n.Name.Name)
 	subFn.SelfSlot = selfSlot
 	prevFn := c.fn
+	prevStringPool := c.stringPool
+	prevFloatPool := c.floatPool
+	c.stringPool = make(map[string]int32)
+	c.floatPool = make(map[float64]int32)
 	c.fn = subFn
 	// Default parameters
 	for i := range n.Params {
@@ -279,6 +283,8 @@ func (c *Compiler) compileFunctionDeclaration(n *ast.FunctionDeclaration) {
 	}
 	c.emit(bytecode.OP_RETURN_UNDEF, 0, 0)
 	c.fn = prevFn
+	c.stringPool = prevStringPool
+	c.floatPool = prevFloatPool
 	subFn.LocalCount = c.currentScope().NextSlot
 	subFn.UpvalueInfos = c.currentScope().Upvalues
 	c.popScope()
@@ -536,6 +542,10 @@ func (c *Compiler) compileClass(n *ast.ClassDeclaration) {
 	subFn.SelfSlot = -1
 	c.pushScope(true)
 	prevFn := c.fn
+	prevStringPool := c.stringPool
+	prevFloatPool := c.floatPool
+	c.stringPool = make(map[string]int32)
+	c.floatPool = make(map[float64]int32)
 	c.fn = subFn
 	for _, method := range n.Body.Methods {
 		if method.Kind == "constructor" {
@@ -550,6 +560,8 @@ func (c *Compiler) compileClass(n *ast.ClassDeclaration) {
 	}
 	c.emit(bytecode.OP_RETURN_UNDEF, 0, 0)
 	c.fn = prevFn
+	c.stringPool = prevStringPool
+	c.floatPool = prevFloatPool
 	subFn.LocalCount = c.currentScope().NextSlot
 	subFn.UpvalueInfos = c.currentScope().Upvalues
 	c.popScope()
@@ -1051,6 +1063,10 @@ func (c *Compiler) compileFunctionExpression(n *ast.FunctionExpression) {
 		subFn.SelfSlot = selfSlot
 	}
 	prevFn := c.fn
+	prevStringPool := c.stringPool
+	prevFloatPool := c.floatPool
+	c.stringPool = make(map[string]int32)
+	c.floatPool = make(map[float64]int32)
 	c.fn = subFn
 	// Default parameters
 	for i := range n.Params {
@@ -1080,6 +1096,8 @@ func (c *Compiler) compileFunctionExpression(n *ast.FunctionExpression) {
 	}
 	c.emit(bytecode.OP_RETURN_UNDEF, 0, 0)
 	c.fn = prevFn
+	c.stringPool = prevStringPool
+	c.floatPool = prevFloatPool
 	subFn.LocalCount = c.currentScope().NextSlot
 	subFn.UpvalueInfos = c.currentScope().Upvalues
 	c.popScope()
@@ -1096,6 +1114,10 @@ func (c *Compiler) compileArrowFunction(n *ast.ArrowFunctionExpression) {
 		paramSlots[i] = c.currentScope().declare(param.Name)
 	}
 	prevFn := c.fn
+	prevStringPool := c.stringPool
+	prevFloatPool := c.floatPool
+	c.stringPool = make(map[string]int32)
+	c.floatPool = make(map[float64]int32)
 	c.fn = subFn
 	// Default parameters
 	for i := range n.Params {
@@ -1130,6 +1152,8 @@ func (c *Compiler) compileArrowFunction(n *ast.ArrowFunctionExpression) {
 		c.emit(bytecode.OP_RETURN, 0, 0)
 	}
 	c.fn = prevFn
+	c.stringPool = prevStringPool
+	c.floatPool = prevFloatPool
 	subFn.LocalCount = c.currentScope().NextSlot
 	subFn.UpvalueInfos = c.currentScope().Upvalues
 	c.popScope()

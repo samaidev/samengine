@@ -11,15 +11,17 @@ import (
 
 // Interpreter is a register-based bytecode interpreter for SamEngine.
 type Interpreter struct {
-	globals   map[string]value.Value
-	stack     []value.Value
-	sp        int // stack pointer
-	frames    []*Frame
-	frameIdx  int
-	maxStack  int
-	handlers  []handlerEntry
-	icCache   []value.InlineCacheEntry
-	framePool []*Frame
+	globals       map[string]value.Value
+	stack         []value.Value
+	sp            int // stack pointer
+	frames        []*Frame
+	frameIdx      int
+	maxStack      int
+	handlers      []handlerEntry
+	icCache       []value.InlineCacheEntry
+	framePool     []*Frame
+	arrayProto    *value.Object
+	returnFrameIdx int // when >= 0, execute() returns after frameIdx drops to this; -1 = disabled
 }
 
 // Frame represents a call frame.
@@ -51,21 +53,88 @@ func (i *Interpreter) icSlot(idx int32) *value.InlineCacheEntry {
 // New creates a new Interpreter.
 func New() *Interpreter {
 	return &Interpreter{
-		globals:  make(map[string]value.Value),
-		stack:    make([]value.Value, 256),
-		sp:       0,
-		frames:   make([]*Frame, 64),
-		frameIdx: -1,
-		maxStack: 256,
-		handlers: make([]handlerEntry, 0, 16),
-		icCache:   make([]value.InlineCacheEntry, 0, 64),
-		framePool: make([]*Frame, 0, 64),
+		globals:       make(map[string]value.Value),
+		stack:         make([]value.Value, 256),
+		sp:            0,
+		frames:        make([]*Frame, 64),
+		frameIdx:      -1,
+		maxStack:      256,
+		handlers:      make([]handlerEntry, 0, 16),
+		icCache:       make([]value.InlineCacheEntry, 0, 64),
+		framePool:     make([]*Frame, 0, 64),
+		returnFrameIdx: -1,
 	}
 }
 
 // SetGlobal sets a global variable.
 func (i *Interpreter) SetGlobal(name string, v value.Value) {
 	i.globals[name] = v
+}
+
+func (i *Interpreter) SetArrayProto(o *value.Object) {
+	i.arrayProto = o
+}
+
+// CallValue calls a function value with the given this and args.
+// Works for both native and bytecode functions.
+func (i *Interpreter) CallValue(fn value.Value, this value.Value, args ...value.Value) value.Value {
+	if !fn.IsFunction() {
+		return value.Undefined()
+	}
+	f := fn.Function()
+	if f.IsNative {
+		return f.Native(this, args)
+	}
+	if f.Closure != nil {
+		if bf, ok := f.Closure.Bytecode.(*bytecode.Function); ok {
+			newFrame := i.acquireFrame(bf)
+			newFrame.pc = 0
+			newFrame.thisVal = this
+			newFrame.argCount = len(args)
+			for j := 0; j < bf.ParamCount && j < len(args); j++ {
+				newFrame.locals[j] = args[j]
+			}
+			if bf.RestParamSlot >= 0 {
+				restCount := len(args) - bf.RestParamCount
+				if restCount < 0 { restCount = 0 }
+				restElems := make([]value.Value, restCount)
+				for j := 0; j < restCount; j++ {
+					restElems[j] = args[bf.RestParamCount+j]
+				}
+				restArr := value.NewArray(restElems)
+				if bf.RestParamSlot < len(newFrame.locals) {
+					newFrame.locals[bf.RestParamSlot] = value.ObjectVal(restArr)
+				}
+			}
+			if bf.SelfSlot >= 0 && bf.SelfSlot < len(newFrame.locals) {
+				newFrame.locals[bf.SelfSlot] = fn
+			}
+			if len(bf.UpvalueInfos) > 0 && f.Closure.Upvalues != nil {
+				newFrame.upvalues = f.Closure.Upvalues
+			}
+			if bf.IsArrow {
+				newFrame.thisVal = i.frames[i.frameIdx].thisVal
+			}
+			// Save current frame state
+			savedFrame := i.frames[i.frameIdx]
+			savedPC := savedFrame.pc
+			savedFrameIdx := i.frameIdx
+			i.pushFrame(newFrame)
+			// Set returnFrameIdx so execute() returns when the callback's frame is popped
+			oldReturnFrameIdx := i.returnFrameIdx
+			i.returnFrameIdx = savedFrameIdx
+			result, err := i.execute()
+			i.returnFrameIdx = oldReturnFrameIdx
+			if err != nil {
+				return value.Undefined()
+			}
+			// Restore frame state
+			i.frames[i.frameIdx] = savedFrame
+			savedFrame.pc = savedPC
+			return result
+		}
+	}
+	return value.Undefined()
 }
 
 // GetGlobal retrieves a global variable.
@@ -114,33 +183,11 @@ func (i *Interpreter) pushFrame(f *Frame) {
 }
 
 func (i *Interpreter) popFrame() {
-	f := i.frames[i.frameIdx]
 	i.frames[i.frameIdx] = nil
 	i.frameIdx--
-	if f != nil {
-		// Clear locals to avoid keeping references alive
-		for j := range f.locals {
-			f.locals[j] = value.Undefined()
-		}
-		i.framePool = append(i.framePool, f)
-	}
 }
 
 func (i *Interpreter) acquireFrame(fn *bytecode.Function) *Frame {
-	if len(i.framePool) > 0 {
-		f := i.framePool[len(i.framePool)-1]
-		i.framePool = i.framePool[:len(i.framePool)-1]
-		f.fn = fn
-		f.pc = 0
-		if cap(f.locals) < fn.LocalCount {
-			f.locals = make([]value.Value, fn.LocalCount)
-		} else {
-			f.locals = f.locals[:fn.LocalCount]
-		}
-		f.upvalues = nil
-		f.argCount = 0
-		return f
-	}
 	return &Frame{
 		fn:     fn,
 		locals: make([]value.Value, fn.LocalCount),
@@ -470,6 +517,8 @@ func (i *Interpreter) execute() (value.Value, error) {
 				}
 				i.sp = argsStart
 				i.push(fn.Native(value.Undefined(), args))
+				frame = i.currentFrame()
+				code = frame.fn.Instructions
 				continue
 			}
 			if fn.Closure != nil {
@@ -541,6 +590,8 @@ func (i *Interpreter) execute() (value.Value, error) {
 				}
 				i.sp = thisIdx
 				i.push(fn.Native(thisVal, args))
+				frame = i.currentFrame()
+				code = frame.fn.Instructions
 				continue
 			}
 			if fn.Closure != nil {
@@ -606,6 +657,8 @@ func (i *Interpreter) execute() (value.Value, error) {
 				} else {
 					i.push(value.ObjectVal(obj))
 				}
+				frame = i.currentFrame()
+				code = frame.fn.Instructions
 				continue
 			}
 			if fn.Closure != nil {
@@ -635,7 +688,7 @@ func (i *Interpreter) execute() (value.Value, error) {
 		case bytecode.OP_RETURN:
 			v := i.pop()
 			i.popFrame()
-			if i.frameIdx < 0 {
+			if i.frameIdx < 0 || (i.returnFrameIdx >= 0 && i.frameIdx <= i.returnFrameIdx) {
 				return v, nil
 			}
 			i.push(v)
@@ -643,7 +696,7 @@ func (i *Interpreter) execute() (value.Value, error) {
 			code = frame.fn.Instructions
 		case bytecode.OP_RETURN_UNDEF:
 			i.popFrame()
-			if i.frameIdx < 0 {
+			if i.frameIdx < 0 || (i.returnFrameIdx >= 0 && i.frameIdx <= i.returnFrameIdx) {
 				return value.Undefined(), nil
 			}
 			i.push(value.Undefined())
@@ -659,7 +712,11 @@ func (i *Interpreter) execute() (value.Value, error) {
 			for j := count - 1; j >= 0; j-- {
 				elements[j] = i.pop()
 			}
-			i.push(value.ObjectVal(value.NewArray(elements)))
+			arr := value.NewArray(elements)
+			if i.arrayProto != nil {
+				arr.Prototype = i.arrayProto
+			}
+			i.push(value.ObjectVal(arr))
 		case bytecode.OP_GET_PROPERTY:
 			obj := i.pop()
 			name := frame.fn.Constants[ins.Operand].(string)
@@ -898,7 +955,7 @@ func (i *Interpreter) getStringProperty(str value.Value, name string) value.Valu
 	switch name {
 	case "length":
 		return value.Number(float64(len(strVal)))
-	case "charAt", "substring", "slice", "indexOf", "toUpperCase", "toLowerCase", "includes", "split", "trim", "repeat", "replace", "startsWith", "endsWith":
+	case "charAt", "substring", "slice", "indexOf", "toUpperCase", "toLowerCase", "includes", "split", "trim", "repeat", "replace", "replaceAll", "startsWith", "endsWith", "padStart", "padEnd":
 		return value.FunctionVal(&value.Function{
 			Name:     name,
 			IsNative: true,
@@ -958,6 +1015,38 @@ func (i *Interpreter) getStringProperty(str value.Value, name string) value.Valu
 				case "endsWith":
 					if len(args) > 0 { return value.Bool(strings.HasSuffix(s, args[0].ToString())) }
 					return value.False()
+				case "replaceAll":
+					if len(args) > 1 { return value.String(strings.ReplaceAll(s, args[0].ToString(), args[1].ToString())) }
+					return value.String(s)
+				case "padStart":
+					if len(args) == 0 { return value.String(s) }
+					targetLen := int(args[0].ToNumber())
+					padStr := " "
+					if len(args) > 1 { padStr = args[1].ToString() }
+					if len(s) >= targetLen || len(padStr) == 0 { return value.String(s) }
+					needed := targetLen - len(s)
+					padding := strings.Repeat(padStr, needed/len(padStr)+1)[:needed]
+					return value.String(padding + s)
+				case "padEnd":
+					if len(args) == 0 { return value.String(s) }
+					targetLen := int(args[0].ToNumber())
+					padStr := " "
+					if len(args) > 1 { padStr = args[1].ToString() }
+					if len(s) >= targetLen || len(padStr) == 0 { return value.String(s) }
+					needed := targetLen - len(s)
+					padding := strings.Repeat(padStr, needed/len(padStr)+1)[:needed]
+					return value.String(s + padding)
+				case "substring":
+					start := 0
+					end := len(s)
+					if len(args) > 0 { start = int(args[0].ToNumber()) }
+					if len(args) > 1 { end = int(args[1].ToNumber()) }
+					if start < 0 { start = 0 }
+					if end < 0 { end = 0 }
+					if start > len(s) { start = len(s) }
+					if end > len(s) { end = len(s) }
+					if start > end { start, end = end, start }
+					return value.String(s[start:end])
 				}
 				return value.Undefined()
 			},

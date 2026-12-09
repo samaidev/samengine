@@ -15,6 +15,7 @@ type Realm struct {
 	Global     *value.Object
 	Object     *value.Object
 	Array      *value.Object
+	ArrayProto *value.Object
 	Function   *value.Object
 	String     *value.Object
 	Number     *value.Object
@@ -31,6 +32,8 @@ type Realm struct {
 	Set        *value.Object
 	Promise    *value.Object
 	Symbol     *value.Object
+	// CallFunc is set by the VM to enable calling bytecode functions from native code
+	CallFunc   func(fn value.Value, this value.Value, args ...value.Value) value.Value
 }
 
 // NewRealm creates a new JavaScript realm with all built-in objects.
@@ -96,6 +99,7 @@ func NewRealm() *Realm {
 	arrayProto := value.NewObject()
 	arrayProto.Class = "Array"
 	arrayProto.IsArray = true
+	r.ArrayProto = arrayProto
 	r.Array.Set("prototype", value.ObjectVal(arrayProto))
 	r.Array.Properties["isArray"] = value.FunctionVal(value.NewFunction("isArray",
 		func(this value.Value, args []value.Value) value.Value {
@@ -158,7 +162,7 @@ func NewRealm() *Realm {
 			arr := this.Object()
 			result := make([]value.Value, len(arr.ArrayData))
 			for i, v := range arr.ArrayData {
-				result[i] = callback.Function().Call(value.Undefined(), v, value.Number(float64(i)))
+				result[i] = r.CallFunc(callback, value.Undefined(), v, value.Number(float64(i)))
 			}
 			return value.ObjectVal(value.NewArray(result))
 		}))
@@ -174,7 +178,7 @@ func NewRealm() *Realm {
 			arr := this.Object()
 			var result []value.Value
 			for i, v := range arr.ArrayData {
-				if callback.Function().Call(value.Undefined(), v, value.Number(float64(i))).ToBoolean() {
+				if r.CallFunc(callback, value.Undefined(), v, value.Number(float64(i))).ToBoolean() {
 					result = append(result, v)
 				}
 			}
@@ -191,9 +195,162 @@ func NewRealm() *Realm {
 			}
 			arr := this.Object()
 			for i, v := range arr.ArrayData {
-				callback.Function().Call(value.Undefined(), v, value.Number(float64(i)))
+				r.CallFunc(callback, value.Undefined(), v, value.Number(float64(i)))
 			}
 			return value.Undefined()
+		}))
+	arrayProto.Properties["reduce"] = value.FunctionVal(value.NewFunction("reduce",
+		func(this value.Value, args []value.Value) value.Value {
+			if !this.IsObject() || !this.Object().IsArray || len(args) == 0 {
+				return value.Undefined()
+			}
+			callback := args[0]
+			if !callback.IsFunction() {
+				return value.Undefined()
+			}
+			arr := this.Object()
+			var acc value.Value
+			startIdx := 0
+			if len(args) >= 2 {
+				acc = args[1]
+			} else {
+				if len(arr.ArrayData) == 0 {
+					return value.Undefined()
+				}
+				acc = arr.ArrayData[0]
+				startIdx = 1
+			}
+			for i := startIdx; i < len(arr.ArrayData); i++ {
+				acc = r.CallFunc(callback, value.Undefined(), acc, arr.ArrayData[i], value.Number(float64(i)))
+			}
+			return acc
+		}))
+	arrayProto.Properties["find"] = value.FunctionVal(value.NewFunction("find",
+		func(this value.Value, args []value.Value) value.Value {
+			if !this.IsObject() || !this.Object().IsArray || len(args) == 0 {
+				return value.Undefined()
+			}
+			callback := args[0]
+			if !callback.IsFunction() {
+				return value.Undefined()
+			}
+			arr := this.Object()
+			for i, v := range arr.ArrayData {
+				if r.CallFunc(callback, value.Undefined(), v, value.Number(float64(i))).ToBoolean() {
+					return v
+				}
+			}
+			return value.Undefined()
+		}))
+	arrayProto.Properties["includes"] = value.FunctionVal(value.NewFunction("includes",
+		func(this value.Value, args []value.Value) value.Value {
+			if !this.IsObject() || !this.Object().IsArray || len(args) == 0 {
+				return value.False()
+			}
+			arr := this.Object()
+			for _, v := range arr.ArrayData {
+				if v.StrictEquals(args[0]) {
+					return value.True()
+				}
+			}
+			return value.False()
+		}))
+	arrayProto.Properties["indexOf"] = value.FunctionVal(value.NewFunction("indexOf",
+		func(this value.Value, args []value.Value) value.Value {
+			if !this.IsObject() || !this.Object().IsArray || len(args) == 0 {
+				return value.Number(-1)
+			}
+			arr := this.Object()
+			for i, v := range arr.ArrayData {
+				if v.StrictEquals(args[0]) {
+					return value.Number(float64(i))
+				}
+			}
+			return value.Number(-1)
+		}))
+	arrayProto.Properties["some"] = value.FunctionVal(value.NewFunction("some",
+		func(this value.Value, args []value.Value) value.Value {
+			if !this.IsObject() || !this.Object().IsArray || len(args) == 0 {
+				return value.False()
+			}
+			callback := args[0]
+			if !callback.IsFunction() {
+				return value.False()
+			}
+			arr := this.Object()
+			for i, v := range arr.ArrayData {
+				if r.CallFunc(callback, value.Undefined(), v, value.Number(float64(i))).ToBoolean() {
+					return value.True()
+				}
+			}
+			return value.False()
+		}))
+	arrayProto.Properties["every"] = value.FunctionVal(value.NewFunction("every",
+		func(this value.Value, args []value.Value) value.Value {
+			if !this.IsObject() || !this.Object().IsArray || len(args) == 0 {
+				return value.True()
+			}
+			callback := args[0]
+			if !callback.IsFunction() {
+				return value.True()
+			}
+			arr := this.Object()
+			for i, v := range arr.ArrayData {
+				if !r.CallFunc(callback, value.Undefined(), v, value.Number(float64(i))).ToBoolean() {
+					return value.False()
+				}
+			}
+			return value.True()
+		}))
+	arrayProto.Properties["slice"] = value.FunctionVal(value.NewFunction("slice",
+		func(this value.Value, args []value.Value) value.Value {
+			if !this.IsObject() || !this.Object().IsArray {
+				return value.Undefined()
+			}
+			arr := this.Object()
+			start := 0
+			end := len(arr.ArrayData)
+			if len(args) > 0 {
+				start = int(args[0].ToNumber())
+			}
+			if len(args) > 1 {
+				end = int(args[1].ToNumber())
+			}
+			if start < 0 {
+				start = len(arr.ArrayData) + start
+			}
+			if end < 0 {
+				end = len(arr.ArrayData) + end
+			}
+			if start < 0 {
+				start = 0
+			}
+			if end > len(arr.ArrayData) {
+				end = len(arr.ArrayData)
+			}
+			if start >= end {
+				return value.ObjectVal(value.NewArray([]value.Value{}))
+			}
+			result := make([]value.Value, end-start)
+			copy(result, arr.ArrayData[start:end])
+			return value.ObjectVal(value.NewArray(result))
+		}))
+	arrayProto.Properties["concat"] = value.FunctionVal(value.NewFunction("concat",
+		func(this value.Value, args []value.Value) value.Value {
+			if !this.IsObject() || !this.Object().IsArray {
+				return value.Undefined()
+			}
+			arr := this.Object()
+			result := make([]value.Value, len(arr.ArrayData))
+			copy(result, arr.ArrayData)
+			for _, arg := range args {
+				if arg.IsObject() && arg.Object().IsArray {
+					result = append(result, arg.Object().ArrayData...)
+				} else {
+					result = append(result, arg)
+				}
+			}
+			return value.ObjectVal(value.NewArray(result))
 		}))
 
 	// Function constructor
@@ -285,6 +442,122 @@ func NewRealm() *Realm {
 				return value.String("")
 			}
 			return value.String(s[start:end])
+		}))
+	stringProto.Properties["trim"] = value.FunctionVal(value.NewFunction("trim",
+		func(this value.Value, args []value.Value) value.Value {
+			return value.String(strings.TrimSpace(this.ToString()))
+		}))
+	stringProto.Properties["replace"] = value.FunctionVal(value.NewFunction("replace",
+		func(this value.Value, args []value.Value) value.Value {
+			s := this.ToString()
+			if len(args) < 2 {
+				return value.String(s)
+			}
+			old_ := args[0].ToString()
+			new_ := args[1].ToString()
+			return value.String(strings.Replace(s, old_, new_, 1))
+		}))
+	stringProto.Properties["replaceAll"] = value.FunctionVal(value.NewFunction("replaceAll",
+		func(this value.Value, args []value.Value) value.Value {
+			s := this.ToString()
+			if len(args) < 2 {
+				return value.String(s)
+			}
+			old_ := args[0].ToString()
+			new_ := args[1].ToString()
+			return value.String(strings.ReplaceAll(s, old_, new_))
+		}))
+	stringProto.Properties["repeat"] = value.FunctionVal(value.NewFunction("repeat",
+		func(this value.Value, args []value.Value) value.Value {
+			s := this.ToString()
+			if len(args) == 0 {
+				return value.String(s)
+			}
+			n := int(args[0].ToNumber())
+			if n <= 0 {
+				return value.String("")
+			}
+			return value.String(strings.Repeat(s, n))
+		}))
+	stringProto.Properties["startsWith"] = value.FunctionVal(value.NewFunction("startsWith",
+		func(this value.Value, args []value.Value) value.Value {
+			s := this.ToString()
+			if len(args) == 0 {
+				return value.False()
+			}
+			return value.Bool(strings.HasPrefix(s, args[0].ToString()))
+		}))
+	stringProto.Properties["endsWith"] = value.FunctionVal(value.NewFunction("endsWith",
+		func(this value.Value, args []value.Value) value.Value {
+			s := this.ToString()
+			if len(args) == 0 {
+				return value.False()
+			}
+			return value.Bool(strings.HasSuffix(s, args[0].ToString()))
+		}))
+	stringProto.Properties["substring"] = value.FunctionVal(value.NewFunction("substring",
+		func(this value.Value, args []value.Value) value.Value {
+			s := this.ToString()
+			start := 0
+			end := len(s)
+			if len(args) > 0 {
+				start = int(args[0].ToNumber())
+			}
+			if len(args) > 1 {
+				end = int(args[1].ToNumber())
+			}
+			if start < 0 {
+				start = 0
+			}
+			if end < 0 {
+				end = 0
+			}
+			if start > len(s) {
+				start = len(s)
+			}
+			if end > len(s) {
+				end = len(s)
+			}
+			if start > end {
+				start, end = end, start
+			}
+			return value.String(s[start:end])
+		}))
+	stringProto.Properties["padStart"] = value.FunctionVal(value.NewFunction("padStart",
+		func(this value.Value, args []value.Value) value.Value {
+			s := this.ToString()
+			if len(args) == 0 {
+				return value.String(s)
+			}
+			targetLen := int(args[0].ToNumber())
+			padStr := " "
+			if len(args) > 1 {
+				padStr = args[1].ToString()
+			}
+			if len(s) >= targetLen || len(padStr) == 0 {
+				return value.String(s)
+			}
+			needed := targetLen - len(s)
+			padding := strings.Repeat(padStr, needed/len(padStr)+1)[:needed]
+			return value.String(padding + s)
+		}))
+	stringProto.Properties["padEnd"] = value.FunctionVal(value.NewFunction("padEnd",
+		func(this value.Value, args []value.Value) value.Value {
+			s := this.ToString()
+			if len(args) == 0 {
+				return value.String(s)
+			}
+			targetLen := int(args[0].ToNumber())
+			padStr := " "
+			if len(args) > 1 {
+				padStr = args[1].ToString()
+			}
+			if len(s) >= targetLen || len(padStr) == 0 {
+				return value.String(s)
+			}
+			needed := targetLen - len(s)
+			padding := strings.Repeat(padStr, needed/len(padStr)+1)[:needed]
+			return value.String(s + padding)
 		}))
 
 	// Number constructor
@@ -588,7 +861,7 @@ func NewRealm() *Realm {
 			callback := args[0]
 			if !callback.IsFunction() { return value.Undefined() }
 			for _, e := range entries {
-				callback.Function().Native(value.Undefined(), []value.Value{e.val, e.key, this})
+				r.CallFunc(callback, value.Undefined(), e.val, e.key, this)
 			}
 			return value.Undefined()
 		}))
@@ -660,7 +933,7 @@ func NewRealm() *Realm {
 			callback := args[0]
 			if !callback.IsFunction() { return value.Undefined() }
 			for _, v := range values {
-				callback.Function().Native(value.Undefined(), []value.Value{v, v, this})
+				r.CallFunc(callback, value.Undefined(), v, v, this)
 			}
 			return value.Undefined()
 		}))

@@ -30,6 +30,12 @@ func New() *VM {
 	for key, val := range realm.Global.Properties {
 		interp.SetGlobal(key, val)
 	}
+	// Set up prototypes
+	interp.SetArrayProto(realm.ArrayProto)
+	// Set up callback function for calling bytecode functions from native code
+	realm.CallFunc = func(fn value.Value, this value.Value, args ...value.Value) value.Value {
+		return interp.CallValue(fn, this, args...)
+	}
 
 	vm := &VM{
 		realm:       realm,
