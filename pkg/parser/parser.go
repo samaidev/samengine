@@ -13,6 +13,8 @@ import (
 // Parser is a recursive-descent parser for ECMAScript.
 type Parser struct {
 	lex        *lexer.Lexer
+	tokens     []token.Token
+	posIdx     int
 	current    token.Token
 	peeked     bool
 	peekTok    token.Token
@@ -33,11 +35,24 @@ func (e SyntaxError) Error() string {
 
 // New creates a Parser for the given source.
 func New(src string) *Parser {
+	lx := lexer.New(src)
+	var tokens []token.Token
+	for {
+		tok := lx.Next()
+		tokens = append(tokens, tok)
+		if tok.Kind == token.EOF {
+			break
+		}
+	}
 	p := &Parser{
-		lex:        lexer.New(src),
+		lex:        lx,
+		tokens:     tokens,
+		posIdx:     0,
 		sourceType: "script",
 	}
-	p.advance()
+	if len(tokens) > 0 {
+		p.current = tokens[0]
+	}
 	return p
 }
 
@@ -71,17 +86,38 @@ func (p *Parser) advance() {
 	if p.peeked {
 		p.current = p.peekTok
 		p.peeked = false
+		p.posIdx++
 	} else {
-		p.current = p.lex.Next()
+		p.posIdx++
+		if p.posIdx < len(p.tokens) {
+			p.current = p.tokens[p.posIdx]
+		}
 	}
 }
 
 func (p *Parser) peek() token.Token {
 	if !p.peeked {
-		p.peekTok = p.lex.Next()
+		nextIdx := p.posIdx + 1
+		if nextIdx < len(p.tokens) {
+			p.peekTok = p.tokens[nextIdx]
+		} else {
+			p.peekTok = p.tokens[len(p.tokens)-1]
+		}
 		p.peeked = true
 	}
 	return p.peekTok
+}
+
+// peekAt returns the token at offset from current (1=next, 2=after next, etc.)
+func (p *Parser) peekAt(offset int) token.Token {
+	idx := p.posIdx + offset
+	if p.peeked {
+		idx = p.posIdx + offset
+	}
+	if idx < len(p.tokens) {
+		return p.tokens[idx]
+	}
+	return p.tokens[len(p.tokens)-1]
 }
 
 func (p *Parser) check(kind token.TokenKind) bool {
@@ -793,6 +829,10 @@ func (p *Parser) parseAssignmentExpression() ast.Expression {
 	if p.current.Kind == token.IDENT && p.peek().Kind == token.ARROW {
 		return p.parseArrowFunction()
 	}
+	// Check for arrow function: (params) => body
+	if p.current.Kind == token.LPAREN && p.isArrowFunctionParams() {
+		return p.parseParenArrowFunction()
+	}
 
 	left := p.parseConditionalExpression()
 
@@ -822,6 +862,57 @@ func (p *Parser) parseArrowFunction() *ast.ArrowFunctionExpression {
 	} else {
 		params = p.parseParams()
 	}
+	p.expect(token.ARROW)
+
+	var body ast.Node
+	if p.current.Kind == token.LBRACE {
+		body = p.parseBlockStatement()
+	} else {
+		body = p.parseAssignmentExpression()
+	}
+	return &ast.ArrowFunctionExpression{
+		BasePos: ast.BasePos{Loc: pos},
+		Params:  params,
+		Body:    body,
+	}
+}
+
+// isArrowFunctionParams checks if the current ( starts an arrow function param list.
+// It scans ahead: ( ident , ident ... ) =>
+func (p *Parser) isArrowFunctionParams() bool {
+	// We're at '('. Scan the token buffer to find matching ')' and check for '=>' after.
+	depth := 0
+	for i := p.posIdx; i < len(p.tokens); i++ {
+		switch p.tokens[i].Kind {
+		case token.LPAREN:
+			depth++
+		case token.RPAREN:
+			depth--
+			if depth == 0 {
+				// Check if next token is =>
+				if i+1 < len(p.tokens) && p.tokens[i+1].Kind == token.ARROW {
+					return true
+				}
+				return false
+			}
+		case token.EOF:
+			return false
+		}
+	}
+	return false
+}
+
+func (p *Parser) parseParenArrowFunction() *ast.ArrowFunctionExpression {
+	pos := p.pos()
+	p.expect(token.LPAREN)
+	var params []*ast.Identifier
+	for p.current.Kind != token.RPAREN {
+		params = append(params, p.parseIdentifier())
+		if p.current.Kind == token.COMMA {
+			p.advance()
+		}
+	}
+	p.expect(token.RPAREN)
 	p.expect(token.ARROW)
 
 	var body ast.Node

@@ -234,6 +234,7 @@ type Function struct {
 	ParamCount   int
 	LocalCount   int
 	SelfSlot     int // slot for function name (for recursion), -1 if none
+	IsArrow      bool // true for arrow functions
 	UpvalueInfos []UpvalueInfo // closure capture info
 	StackDepth   int
 	IsGenerator  bool

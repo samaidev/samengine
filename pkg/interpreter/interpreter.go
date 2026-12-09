@@ -17,6 +17,7 @@ type Interpreter struct {
 	frames    []*Frame
 	frameIdx  int
 	maxStack  int
+	handlers  []handlerEntry
 }
 
 // Frame represents a call frame.
@@ -28,6 +29,12 @@ type Frame struct {
 	upvalues  []value.Value
 }
 
+// handlerEntry tracks a try/catch handler.
+type handlerEntry struct {
+	frameIdx int
+	pc       int
+}
+
 // New creates a new Interpreter.
 func New() *Interpreter {
 	return &Interpreter{
@@ -37,6 +44,7 @@ func New() *Interpreter {
 		frames:   make([]*Frame, 64),
 		frameIdx: -1,
 		maxStack: 256,
+		handlers: make([]handlerEntry, 0, 16),
 	}
 }
 
@@ -544,8 +552,28 @@ func (i *Interpreter) execute() (value.Value, error) {
 			i.push(value.Undefined())
 
 		// --- Exceptions ---
+		case bytecode.OP_PUSH_HANDLER:
+			i.handlers = append(i.handlers, handlerEntry{frameIdx: i.frameIdx, pc: int(ins.Operand)})
+		case bytecode.OP_POP_HANDLER:
+			if len(i.handlers) > 0 {
+				i.handlers = i.handlers[:len(i.handlers)-1]
+			}
+		case bytecode.OP_ENTER_CATCH:
+			// no-op marker
 		case bytecode.OP_THROW:
 			v := i.pop()
+			if len(i.handlers) > 0 {
+				h := i.handlers[len(i.handlers)-1]
+				i.handlers = i.handlers[:len(i.handlers)-1]
+				for i.frameIdx > h.frameIdx {
+					i.popFrame()
+				}
+				frame = i.currentFrame()
+				frame.pc = h.pc
+				code = frame.fn.Instructions
+				i.push(v)
+				continue
+			}
 			return value.Undefined(), &RuntimeError{Value: v}
 
 		// --- Misc ---

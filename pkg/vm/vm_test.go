@@ -460,3 +460,31 @@ func TestClosureCapture(t *testing.T) {
     if err != nil { t.Fatalf("error: %v", err) }
     if result.Number() != 8 { t.Errorf("got %v, want 8", result.Number()) }
 }
+
+func TestTryCatch(t *testing.T) {
+    v := New()
+    result, err := v.Run(`try { throw 42 } catch(e) { e }`)
+    if err != nil { t.Fatalf("error: %v", err) }
+    if result.Number() != 42 { t.Errorf("got %v, want 42", result.Number()) }
+}
+
+func TestTryCatchFinally(t *testing.T) {
+    v := New()
+    result, err := v.Run(`var r = 0; try { r = 1 } catch(e) { r = 2 } finally { r = r + 10 } r`)
+    if err != nil { t.Fatalf("error: %v", err) }
+    if result.Number() != 11 { t.Errorf("got %v, want 11", result.Number()) }
+}
+
+func TestSwitchStatement(t *testing.T) {
+    v := New()
+    result, err := v.Run(`var x = 2; var r = 0; switch(x) { case 1: r = 10; break; case 2: r = 20; break; default: r = 0 } r`)
+    if err != nil { t.Fatalf("error: %v", err) }
+    if result.Number() != 20 { t.Errorf("got %v, want 20", result.Number()) }
+}
+
+func TestArrowFunction(t *testing.T) {
+    v := New()
+    result, err := v.Run(`var add = (a, b) => a + b; add(5, 3)`)
+    if err != nil { t.Fatalf("error: %v", err) }
+    if result.Number() != 8 { t.Errorf("got %v, want 8", result.Number()) }
+}

@@ -14,6 +14,7 @@ type Compiler struct {
 	scopeIdx    int
 	stringPool  map[string]int32
 	floatPool   map[float64]int32
+	breakTargets [][]int
 }
 
 // Scope tracks variable bindings in a lexical scope.
@@ -93,6 +94,7 @@ func New() *Compiler {
 		fn:         bytecode.NewFunction("<main>", 0),
 		stringPool: make(map[string]int32),
 		floatPool:  make(map[float64]int32),
+		breakTargets: make([][]int, 0, 8),
 	}
 	c.scopes = []*Scope{newScope(nil, true)}
 	return c
@@ -176,7 +178,12 @@ func (c *Compiler) compileStatement(node ast.Statement) {
 	case *ast.ReturnStatement:
 		c.compileReturn(n)
 	case *ast.BreakStatement:
-		c.emit(bytecode.OP_JUMP, 0, 0) // backpatched by loop
+		if len(c.breakTargets) > 0 {
+			jmpPC := c.emit(bytecode.OP_JUMP, 0, 0)
+			c.breakTargets[len(c.breakTargets)-1] = append(c.breakTargets[len(c.breakTargets)-1], jmpPC)
+		} else {
+			c.emit(bytecode.OP_JUMP, 0, 0)
+		}
 	case *ast.ContinueStatement:
 		c.emit(bytecode.OP_JUMP, 0, 0) // backpatched by loop
 	case *ast.ThrowStatement:
@@ -186,6 +193,8 @@ func (c *Compiler) compileStatement(node ast.Statement) {
 		c.compileTry(n)
 	case *ast.SwitchStatement:
 		c.compileSwitch(n)
+	case *ast.ClassDeclaration:
+		c.compileClass(n)
 	case *ast.EmptyStatement:
 		// nothing
 	case *ast.DebuggerStatement:
@@ -333,6 +342,8 @@ func (c *Compiler) compileTry(n *ast.TryStatement) {
 func (c *Compiler) compileSwitch(n *ast.SwitchStatement) {
 	c.compileExpression(n.Discriminant)
 	var endJumps []int
+	c.breakTargets = append(c.breakTargets, nil) // push break target level
+	btIdx := len(c.breakTargets) - 1
 	for _, cas := range n.Cases {
 		if cas.Test != nil {
 			c.emit(bytecode.OP_DUP, 0, 0)
@@ -345,16 +356,82 @@ func (c *Compiler) compileSwitch(n *ast.SwitchStatement) {
 			endJumps = append(endJumps, c.emit(bytecode.OP_JUMP, 0, 0))
 			c.fn.Patch(jumpNext, int32(c.fn.CurrentPC()))
 		} else {
-			// default case
 			for _, stmt := range cas.Consequent {
 				c.compileStatement(stmt)
 			}
+			endJumps = append(endJumps, c.emit(bytecode.OP_JUMP, 0, 0))
 		}
 	}
+	endPos := c.fn.CurrentPC()
 	c.emit(bytecode.OP_POP, 0, 0)
 	for _, jump := range endJumps {
-		c.fn.Patch(jump, int32(c.fn.CurrentPC()))
+		c.fn.Patch(jump, int32(endPos))
 	}
+	// Backpatch all break jumps to current PC (after OP_POP)
+	for _, jmpPC := range c.breakTargets[btIdx] {
+		c.fn.Patch(jmpPC, int32(c.fn.CurrentPC()))
+	}
+	c.breakTargets = c.breakTargets[:btIdx]
+}
+
+func (c *Compiler) compileClass(n *ast.ClassDeclaration) {
+	subFn := bytecode.NewFunction(n.Name.Name, 0)
+	subFn.SelfSlot = -1
+	c.pushScope(true)
+	prevFn := c.fn
+	c.fn = subFn
+	for _, method := range n.Body.Methods {
+		if method.Kind == "constructor" {
+			for _, param := range method.Value.Params {
+				c.currentScope().declare(param.Name)
+			}
+			for _, stmt := range method.Value.Body.Body {
+				c.compileStatement(stmt)
+			}
+			break
+		}
+	}
+	c.emit(bytecode.OP_RETURN_UNDEF, 0, 0)
+	c.fn = prevFn
+	subFn.LocalCount = c.currentScope().NextSlot
+	subFn.UpvalueInfos = c.currentScope().Upvalues
+	c.popScope()
+	idx := c.fn.AddConstant(subFn)
+	c.emit(bytecode.OP_PUSH_FUNC, idx, 0)
+	c.emit(bytecode.OP_DUP, 0, 0)
+	c.emit(bytecode.OP_NEW_OBJECT, 0, 0)
+	for _, method := range n.Body.Methods {
+		if method.Kind == "constructor" || method.Static { continue }
+		c.emit(bytecode.OP_DUP, 0, 0)
+		c.compileExpression(method.Value)
+		if ident, ok := method.Key.(*ast.Identifier); ok {
+			nameIdx := c.emitString(ident.Name)
+			c.emit(bytecode.OP_SET_PROPERTY, nameIdx, 0)
+			c.emit(bytecode.OP_POP, 0, 0)
+		}
+	}
+	protoIdx := c.emitString("prototype")
+	c.emit(bytecode.OP_SET_PROPERTY, protoIdx, 0)
+	c.emit(bytecode.OP_POP, 0, 0)
+	slot := c.currentScope().declare(n.Name.Name)
+	c.emit(bytecode.OP_PUSH_FUNC, idx, 0)
+	c.emit(bytecode.OP_STORE_LOCAL, int32(slot), 0)
+}
+
+func (c *Compiler) compileTemplateLiteral(n *ast.TemplateLiteral) {
+	first := true
+	for i, quasi := range n.Quasis {
+		if quasi.Cooked != "" {
+			c.emit(bytecode.OP_PUSH_STRING, c.emitString(quasi.Cooked), 0)
+			if !first { c.emit(bytecode.OP_ADD, 0, 0) }
+			first = false
+		}
+		if i < len(n.Expressions) {
+			c.compileExpression(n.Expressions[i])
+			if !first { c.emit(bytecode.OP_ADD, 0, 0) } else { first = false }
+		}
+	}
+	if first { c.emit(bytecode.OP_PUSH_STRING, c.emitString(""), 0) }
 }
 
 // --- Expression compilation ---
@@ -394,6 +471,8 @@ func (c *Compiler) compileExpression(node ast.Expression) {
 				c.emit(bytecode.OP_POP, 0, 0)
 			}
 		}
+	case *ast.TemplateLiteral:
+		c.compileTemplateLiteral(n)
 	case *ast.ArrayExpression:
 		c.compileArray(n)
 	case *ast.ObjectExpression:
@@ -732,6 +811,7 @@ func (c *Compiler) compileFunctionExpression(n *ast.FunctionExpression) {
 
 func (c *Compiler) compileArrowFunction(n *ast.ArrowFunctionExpression) {
 	subFn := bytecode.NewFunction("<arrow>", len(n.Params))
+	subFn.IsArrow = true
 	c.pushScope(true)
 	for _, param := range n.Params {
 		c.currentScope().declare(param.Name)
