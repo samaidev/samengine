@@ -142,6 +142,52 @@ func NewRealm() *Realm {
 			}
 			return value.Undefined()
 		}))
+	r.Object.Properties["create"] = value.FunctionVal(value.NewFunction("create",
+		func(this value.Value, args []value.Value) value.Value {
+			o := value.NewObject()
+			if len(args) > 0 && args[0].IsObject() {
+				o.Prototype = args[0].Object()
+			} else if len(args) > 0 && args[0].IsNull() {
+				// null prototype
+			}
+			if len(args) > 1 && args[1].IsObject() {
+				for _, key := range args[1].Object().Keys() {
+					desc, _ := args[1].Object().Get(key)
+					if desc.IsObject() {
+						if val, ok := desc.Object().Get("value"); ok {
+							o.Set(key, val)
+						}
+					} else {
+						o.Set(key, desc)
+					}
+				}
+			}
+			return value.ObjectVal(o)
+		}))
+	r.Object.Properties["getPrototypeOf"] = value.FunctionVal(value.NewFunction("getPrototypeOf",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) == 0 || !args[0].IsObject() {
+				return value.Null()
+			}
+			proto := args[0].Object().Prototype
+			if proto != nil {
+				return value.ObjectVal(proto)
+			}
+			return value.Null()
+		}))
+	r.Object.Properties["setPrototypeOf"] = value.FunctionVal(value.NewFunction("setPrototypeOf",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) < 2 || !args[0].IsObject() {
+				if len(args) > 0 { return args[0] }
+				return value.Undefined()
+			}
+			if args[1].IsObject() {
+				args[0].Object().Prototype = args[1].Object()
+			} else if args[1].IsNull() {
+				args[0].Object().Prototype = nil
+			}
+			return args[0]
+		}))
 
 	// Array constructor
 	r.Array = value.NewObject()
@@ -471,6 +517,82 @@ func NewRealm() *Realm {
 				arr.ArrayData[i], arr.ArrayData[j] = arr.ArrayData[j], arr.ArrayData[i]
 			}
 			return this
+		}))
+	arrayProto.Properties["flat"] = value.FunctionVal(value.NewFunction("flat",
+		func(this value.Value, args []value.Value) value.Value {
+			if !this.IsObject() || !this.Object().IsArray {
+				return value.ObjectVal(value.NewArray(nil))
+			}
+			depth := 1
+			if len(args) > 0 { depth = int(args[0].ToNumber()) }
+			var flatten func(data []value.Value, d int) []value.Value
+			flatten = func(data []value.Value, d int) []value.Value {
+				var result []value.Value
+				for _, v := range data {
+					if v.IsObject() && v.Object().IsArray && d > 0 {
+						result = append(result, flatten(v.Object().ArrayData, d-1)...)
+					} else {
+						result = append(result, v)
+					}
+				}
+				return result
+			}
+			return value.ObjectVal(value.NewArray(flatten(this.Object().ArrayData, depth)))
+		}))
+	arrayProto.Properties["flatMap"] = value.FunctionVal(value.NewFunction("flatMap",
+		func(this value.Value, args []value.Value) value.Value {
+			if !this.IsObject() || !this.Object().IsArray || len(args) == 0 {
+				return value.ObjectVal(value.NewArray(nil))
+			}
+			callback := args[0]
+			if !callback.IsFunction() {
+				return value.ObjectVal(value.NewArray(nil))
+			}
+			arr := this.Object()
+			var result []value.Value
+			for i, v := range arr.ArrayData {
+				mapped := r.CallFunc(callback, value.Undefined(), v, value.Number(float64(i)))
+				if mapped.IsObject() && mapped.Object().IsArray {
+					result = append(result, mapped.Object().ArrayData...)
+				} else {
+					result = append(result, mapped)
+				}
+			}
+			return value.ObjectVal(value.NewArray(result))
+		}))
+	arrayProto.Properties["findIndex"] = value.FunctionVal(value.NewFunction("findIndex",
+		func(this value.Value, args []value.Value) value.Value {
+			if !this.IsObject() || !this.Object().IsArray || len(args) == 0 {
+				return value.Number(-1)
+			}
+			callback := args[0]
+			if !callback.IsFunction() {
+				return value.Number(-1)
+			}
+			arr := this.Object()
+			for i, v := range arr.ArrayData {
+				if r.CallFunc(callback, value.Undefined(), v, value.Number(float64(i))).ToBoolean() {
+					return value.Number(float64(i))
+				}
+			}
+			return value.Number(-1)
+		}))
+	arrayProto.Properties["at"] = value.FunctionVal(value.NewFunction("at",
+		func(this value.Value, args []value.Value) value.Value {
+			if !this.IsObject() || !this.Object().IsArray {
+				return value.Undefined()
+			}
+			arr := this.Object()
+			if len(arr.ArrayData) == 0 {
+				return value.Undefined()
+			}
+			idx := 0
+			if len(args) > 0 { idx = int(args[0].ToNumber()) }
+			if idx < 0 { idx = len(arr.ArrayData) + idx }
+			if idx < 0 || idx >= len(arr.ArrayData) {
+				return value.Undefined()
+			}
+			return arr.ArrayData[idx]
 		}))
 
 	// Function constructor

@@ -772,3 +772,81 @@ func TestArrayReverse(t *testing.T) {
 	if err != nil { t.Fatalf("error: %v", err) }
 	if result.String() != "3,2,1" { t.Errorf("got %v, want '3,2,1'", result.String()) }
 }
+
+func TestArrayFlat(t *testing.T) {
+	v := New()
+	result, err := v.Run(`[1, [2, [3]]].flat().length`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.Number() != 3 { t.Errorf("got %v, want 3", result.Number()) }
+}
+
+func TestArrayFlatDeep(t *testing.T) {
+	v := New()
+	result, err := v.Run(`[1, [2, [3, [4]]]].flat(2).length`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.Number() != 4 { t.Errorf("got %v, want 4", result.Number()) }
+}
+
+func TestArrayFlatMap(t *testing.T) {
+	v := New()
+	result, err := v.Run(`[1, 2, 3].flatMap(function(x) { return [x, x*2] }).length`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.Number() != 6 { t.Errorf("got %v, want 6", result.Number()) }
+}
+
+func TestArrayFindIndex(t *testing.T) {
+	v := New()
+	result, err := v.Run(`[1, 2, 3].findIndex(function(x) { return x > 1 })`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.Number() != 1 { t.Errorf("got %v, want 1", result.Number()) }
+}
+
+func TestArrayAt(t *testing.T) {
+	v := New()
+	result, err := v.Run(`[1, 2, 3].at(-1)`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.Number() != 3 { t.Errorf("got %v, want 3", result.Number()) }
+}
+
+func TestObjectCreate(t *testing.T) {
+	v := New()
+	result, err := v.Run(`
+		var proto = { greet: function() { return "hello" } };
+		var obj = Object.create(proto);
+		obj.greet()
+	`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.String() != "hello" { t.Errorf("got %v, want 'hello'", result.String()) }
+}
+
+func TestObjectGetPrototypeOf(t *testing.T) {
+	v := New()
+	result, err := v.Run(`
+		var proto = { x: 1 };
+		var obj = Object.create(proto);
+		Object.getPrototypeOf(obj) === proto
+	`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if !result.Bool() { t.Errorf("got %v, want true", result.Bool()) }
+}
+
+func TestArraySortDefault(t *testing.T) {
+	v := New()
+	result, err := v.Run(`[3, 1, 2].sort()[0]`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.Number() != 1 { t.Errorf("got %v, want 1", result.Number()) }
+}
+
+func TestArraySortComparator(t *testing.T) {
+	v := New()
+	result, err := v.Run(`[3, 1, 2].sort(function(a, b) { return b - a })[0]`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.Number() != 3 { t.Errorf("got %v, want 3", result.Number()) }
+}
+
+func TestArrayReverseMethod(t *testing.T) {
+	v := New()
+	result, err := v.Run(`[1, 2, 3].reverse()[0]`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.Number() != 3 { t.Errorf("got %v, want 3", result.Number()) }
+}
