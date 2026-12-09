@@ -1621,3 +1621,41 @@ func TestAsyncArrowWithParam(t *testing.T) {
 	if err != nil { t.Fatalf("error: %v", err) }
 	if !r.IsFunction() { t.Errorf("expected function, got %v", r.Type()) }
 }
+
+func TestAsyncArrowFunction(t *testing.T) {
+	v := New()
+	r, err := v.Run(`(async () => 42)()`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if !r.IsObject() { t.Fatalf("expected Promise object, got %v", r.Type()) }
+	obj := r.Object()
+	if obj.Class != "Promise" { t.Errorf("expected Promise class, got %s", obj.Class) }
+	state := obj.InternalData["__state__"]
+	if state != "fulfilled" { t.Errorf("expected fulfilled, got %v", state) }
+}
+
+func TestAsyncArrowWithAwait(t *testing.T) {
+	v := New()
+	r, err := v.Run(`(async () => await Promise.resolve(10))()`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if !r.IsObject() { t.Fatalf("expected Promise object, got %v", r.Type()) }
+	obj := r.Object()
+	state := obj.InternalData["__state__"]
+	if state != "fulfilled" { t.Errorf("expected fulfilled, got %v", state) }
+	val, ok := obj.InternalData["__value__"].(value.Value)
+	if !ok { t.Fatalf("expected value.Value, got %T", obj.InternalData["__value__"]) }
+	if val.Number() != 10 { t.Errorf("expected 10, got %v", val.Number()) }
+}
+
+func TestPromiseRace(t *testing.T) {
+	v := New()
+	r, err := v.Run("Promise.race([Promise.resolve(1), Promise.resolve(2)]).then(function(v) { return v })")
+	if err != nil { t.Fatalf("error: %v", err) }
+	_ = r // Promise result
+}
+
+func TestPromiseAllSettled(t *testing.T) {
+	v := New()
+	r, err := v.Run("Promise.allSettled([Promise.resolve(1), Promise.reject('err')]).then(function(v) { return v.length })")
+	if err != nil { t.Fatalf("error: %v", err) }
+	_ = r
+}

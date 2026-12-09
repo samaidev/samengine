@@ -1871,6 +1871,102 @@ func NewRealm() *Realm {
 			return value.ObjectVal(newPromise)
 		}))
 
+	// Promise.race
+	promiseCtor.Properties["race"] = value.FunctionVal(value.NewFunction("race",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) < 1 || !args[0].IsObject() {
+				return value.Undefined()
+			}
+			arr := args[0].Object()
+			if !arr.IsArray {
+				return value.Undefined()
+			}
+			newPromise := createPromise(r)
+			for _, item := range arr.ArrayData {
+				if item.IsObject() && item.Object().Class == "Promise" {
+					resolveFn := value.NewFunction("resolve",
+						func(this value.Value, args []value.Value) value.Value {
+							if len(args) > 0 {
+								resolvePromise(newPromise, args[0], r)
+							}
+							return value.Undefined()
+						})
+					rejectFn := value.NewFunction("reject",
+						func(this value.Value, args []value.Value) value.Value {
+							if len(args) > 0 {
+								rejectPromise(newPromise, args[0], r)
+							}
+							return value.Undefined()
+						})
+					thenArgs := []value.Value{value.FunctionVal(resolveFn), value.FunctionVal(rejectFn)}
+					if thenProp, ok := item.Object().Get("then"); ok && thenProp.IsFunction() {
+						thenProp.Function().Native(item, thenArgs)
+					}
+				} else {
+					// Non-promise: resolve immediately
+					resolvePromise(newPromise, item, r)
+					break
+				}
+			}
+			return value.ObjectVal(newPromise)
+		}))
+
+	// Promise.allSettled
+	promiseCtor.Properties["allSettled"] = value.FunctionVal(value.NewFunction("allSettled",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) < 1 || !args[0].IsObject() {
+				return value.Undefined()
+			}
+			arr := args[0].Object()
+			if !arr.IsArray {
+				return value.Undefined()
+			}
+			results := make([]value.Value, len(arr.ArrayData))
+			pending := len(arr.ArrayData)
+			newPromise := createPromise(r)
+			for i, item := range arr.ArrayData {
+				idx := i
+				makeSettled := func(status string, val value.Value) {
+					resultObj := value.NewObject()
+					resultObj.Properties["status"] = value.String(status)
+					if status == "fulfilled" {
+						resultObj.Properties["value"] = val
+					} else {
+						resultObj.Properties["reason"] = val
+					}
+					results[idx] = value.ObjectVal(resultObj)
+					pending--
+					if pending == 0 {
+						resultArr := value.NewArray(results)
+						resolvePromise(newPromise, value.ObjectVal(resultArr), r)
+					}
+				}
+				if item.IsObject() && item.Object().Class == "Promise" {
+					resolveFn := value.NewFunction("resolve",
+						func(this value.Value, args []value.Value) value.Value {
+							if len(args) > 0 { makeSettled("fulfilled", args[0]) }
+							return value.Undefined()
+						})
+					rejectFn := value.NewFunction("reject",
+						func(this value.Value, args []value.Value) value.Value {
+							if len(args) > 0 { makeSettled("rejected", args[0]) }
+							return value.Undefined()
+						})
+					thenArgs := []value.Value{value.FunctionVal(resolveFn), value.FunctionVal(rejectFn)}
+					if thenProp, ok := item.Object().Get("then"); ok && thenProp.IsFunction() {
+						thenProp.Function().Native(item, thenArgs)
+					}
+				} else {
+					makeSettled("fulfilled", item)
+				}
+			}
+			if pending == 0 {
+				resultArr := value.NewArray(results)
+				resolvePromise(newPromise, value.ObjectVal(resultArr), r)
+			}
+			return value.ObjectVal(newPromise)
+		}))
+
 	r.Promise = promiseCtor
 	r.Global.Properties["Promise"] = value.FunctionVal(promiseCtor)
 

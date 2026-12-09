@@ -997,7 +997,6 @@ func (p *Parser) parseAssignmentExpression() ast.Expression {
 	}
 	// Check for async arrow function: async ident => body  or  async (params) => body
 	if p.current.Kind == token.ASYNC {
-		fmt.Printf("DEBUG ASYNC: current=%v peek=%v posIdx=%d ntokens=%d\n", p.current.Kind, p.peek().Kind, p.posIdx, len(p.tokens))
 		// async ident => body
 		if p.peek().Kind == token.IDENT {
 			nextIdx := p.posIdx + 2
