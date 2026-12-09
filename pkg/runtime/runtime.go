@@ -4,6 +4,7 @@ package runtime
 
 import (
 	"fmt"
+	"strconv"
 	"math"
 	"strings"
 
@@ -835,6 +836,74 @@ func NewRealm() *Realm {
 				return value.False()
 			}
 			return value.Bool(math.IsNaN(args[0].Number()))
+		}))
+	r.Number.Properties["parseInt"] = value.FunctionVal(value.NewFunction("parseInt",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) == 0 {
+				return value.Number(0)
+			}
+			s := strings.TrimSpace(args[0].ToString())
+			radix := 10
+			if len(args) > 1 && args[1].ToNumber() > 0 {
+				radix = int(args[1].ToNumber())
+			}
+			if radix == 0 { radix = 10 }
+			// Handle 0x prefix
+			if radix == 16 && (strings.HasPrefix(s, "0x") || strings.HasPrefix(s, "0X")) {
+				s = s[2:]
+			}
+			n := int64(0)
+			for _, ch := range s {
+				digit := int64(-1)
+				if ch >= '0' && ch <= '9' {
+					digit = int64(ch - '0')
+				} else if ch >= 'a' && ch <= 'z' {
+					digit = int64(ch - 'a' + 10)
+				} else if ch >= 'A' && ch <= 'Z' {
+					digit = int64(ch - 'A' + 10)
+				} else {
+					break
+				}
+				if digit >= int64(radix) { break }
+				n = n*int64(radix) + digit
+			}
+			return value.Number(float64(n))
+		}))
+	r.Number.Properties["parseFloat"] = value.FunctionVal(value.NewFunction("parseFloat",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) == 0 {
+				return value.Number(0)
+			}
+			s := strings.TrimSpace(args[0].ToString())
+			n := 0.0
+			fmt.Sscanf(s, "%f", &n)
+			return value.Number(n)
+		}))
+
+	// Number prototype
+	numberProto := value.NewObject()
+	numberProto.Class = "Number"
+	r.Number.Set("prototype", value.ObjectVal(numberProto))
+	numberProto.Properties["toFixed"] = value.FunctionVal(value.NewFunction("toFixed",
+		func(this value.Value, args []value.Value) value.Value {
+			n := this.ToNumber()
+			digits := 0
+			if len(args) > 0 { digits = int(args[0].ToNumber()) }
+			return value.String(fmt.Sprintf("%.*f", digits, n))
+		}))
+	numberProto.Properties["toString"] = value.FunctionVal(value.NewFunction("toString",
+		func(this value.Value, args []value.Value) value.Value {
+			radix := 10
+			if len(args) > 0 && args[0].ToNumber() > 0 { radix = int(args[0].ToNumber()) }
+			n := this.ToNumber()
+			if radix == 10 {
+				return value.String(fmt.Sprintf("%g", n))
+			}
+			// Simple radix conversion for integers
+			if n == float64(int64(n)) {
+				return value.String(strconv.FormatInt(int64(n), radix))
+			}
+			return value.String(fmt.Sprintf("%g", n))
 		}))
 
 	// Boolean constructor

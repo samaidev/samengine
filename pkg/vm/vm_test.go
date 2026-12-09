@@ -850,3 +850,38 @@ func TestArrayReverseMethod(t *testing.T) {
 	if err != nil { t.Fatalf("error: %v", err) }
 	if result.Number() != 3 { t.Errorf("got %v, want 3", result.Number()) }
 }
+
+func TestNumberParseInt(t *testing.T) {
+	v := New()
+	result, err := v.Run(`Number.parseInt("42")`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.Number() != 42 { t.Errorf("got %v, want 42", result.Number()) }
+}
+
+func TestNumberParseIntHex(t *testing.T) {
+	v := New()
+	result, err := v.Run(`Number.parseInt("0xff", 16)`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.Number() != 255 { t.Errorf("got %v, want 255", result.Number()) }
+}
+
+func TestNumberParseFloat(t *testing.T) {
+	v := New()
+	result, err := v.Run(`Number.parseFloat("3.14")`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.Number() != 3.14 { t.Errorf("got %v, want 3.14", result.Number()) }
+}
+
+func TestNumberToFixed(t *testing.T) {
+	v := New()
+	result, err := v.Run(`(3.14159).toFixed(2)`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.String() != "3.14" { t.Errorf("got %v, want '3.14'", result.String()) }
+}
+
+func TestNumberToStringRadix(t *testing.T) {
+	v := New()
+	result, err := v.Run(`(255).toString(16)`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.String() != "ff" { t.Errorf("got %v, want 'ff'", result.String()) }
+}

@@ -2,6 +2,7 @@ package interpreter
 
 import (
 	"fmt"
+	"strconv"
 	"math"
 	"strings"
 
@@ -761,6 +762,8 @@ func (i *Interpreter) execute() (value.Value, error) {
 				}
 			} else if obj.IsString() {
 				i.push(i.getStringProperty(obj, name))
+			} else if obj.IsNumber() {
+				i.push(i.getNumberProperty(obj, name))
 			} else {
 				i.push(value.Undefined())
 			}
@@ -1107,6 +1110,39 @@ func (i *Interpreter) getStringProperty(str value.Value, name string) value.Valu
 				return value.Undefined()
 			},
 		})
+	}
+	return value.Undefined()
+}
+
+func (i *Interpreter) getNumberProperty(num value.Value, name string) value.Value {
+	switch name {
+	case "toFixed":
+		return value.FunctionVal(value.NewFunction("toFixed",
+			func(this value.Value, args []value.Value) value.Value {
+				n := this.ToNumber()
+				digits := 0
+				if len(args) > 0 { digits = int(args[0].ToNumber()) }
+				return value.String(fmt.Sprintf("%.*f", digits, n))
+			}))
+	case "toString":
+		return value.FunctionVal(value.NewFunction("toString",
+			func(this value.Value, args []value.Value) value.Value {
+				radix := 10
+				if len(args) > 0 && args[0].ToNumber() > 0 { radix = int(args[0].ToNumber()) }
+				n := this.ToNumber()
+				if radix == 10 {
+					return value.String(fmt.Sprintf("%g", n))
+				}
+				if n == float64(int64(n)) {
+					return value.String(strconv.FormatInt(int64(n), radix))
+				}
+				return value.String(fmt.Sprintf("%g", n))
+			}))
+	case "valueOf":
+		return value.FunctionVal(value.NewFunction("valueOf",
+			func(this value.Value, args []value.Value) value.Value {
+				return this
+			}))
 	}
 	return value.Undefined()
 }
