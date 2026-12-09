@@ -1378,6 +1378,7 @@ func (c *Compiler) compileFunctionExpression(n *ast.FunctionExpression) {
 func (c *Compiler) compileArrowFunction(n *ast.ArrowFunctionExpression) {
 	subFn := bytecode.NewFunction("<arrow>", len(n.Params))
 	subFn.IsArrow = true
+	subFn.IsAsync = n.IsAsync
 	c.pushScope(true)
 	paramSlots := make([]int, len(n.Params))
 	for i, param := range n.Params {

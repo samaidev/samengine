@@ -1600,3 +1600,24 @@ func TestAsyncAwaitExpression(t *testing.T) {
 	val, _ := r.Object().InternalData["__value__"].(value.Value)
 	if val.Number() != 10 { t.Errorf("got %v, want 10", val.Number()) }
 }
+
+func TestAsyncArrowSimple(t *testing.T) {
+	v := New()
+	r, err := v.Run("async () => 42")
+	if err != nil { t.Fatalf("error: %v", err) }
+	if !r.IsFunction() { t.Errorf("expected function, got %v", r.Type()) }
+}
+
+func TestAsyncArrowCall(t *testing.T) {
+	v := New()
+	r, err := v.Run("(async () => 42)()")
+	if err != nil { t.Fatalf("error: %v", err) }
+	if !r.IsObject() { t.Errorf("expected object (Promise), got %v", r.Type()) }
+}
+
+func TestAsyncArrowWithParam(t *testing.T) {
+	v := New()
+	r, err := v.Run("async (x) => x + 1")
+	if err != nil { t.Fatalf("error: %v", err) }
+	if !r.IsFunction() { t.Errorf("expected function, got %v", r.Type()) }
+}

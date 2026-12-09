@@ -995,6 +995,27 @@ func (p *Parser) parseAssignmentExpression() ast.Expression {
 	if p.current.Kind == token.YIELD {
 		return p.parseYieldExpression()
 	}
+	// Check for async arrow function: async ident => body  or  async (params) => body
+	if p.current.Kind == token.ASYNC {
+		fmt.Printf("DEBUG ASYNC: current=%v peek=%v posIdx=%d ntokens=%d\n", p.current.Kind, p.peek().Kind, p.posIdx, len(p.tokens))
+		// async ident => body
+		if p.peek().Kind == token.IDENT {
+			nextIdx := p.posIdx + 2
+			if nextIdx < len(p.tokens) && p.tokens[nextIdx].Kind == token.ARROW {
+				p.advance() // consume async
+				fn := p.parseArrowFunction()
+				fn.IsAsync = true
+				return fn
+			}
+		}
+		// async (params) => body
+		if p.peek().Kind == token.LPAREN && p.isAsyncArrowFunctionParams() {
+			p.advance() // consume async
+			fn := p.parseParenArrowFunction()
+			fn.IsAsync = true
+			return fn
+		}
+	}
 	// Check for arrow function: ident =>
 	if p.current.Kind == token.IDENT && p.peek().Kind == token.ARROW {
 		return p.parseArrowFunction()
@@ -1049,6 +1070,34 @@ func (p *Parser) parseArrowFunction() *ast.ArrowFunctionExpression {
 		Defaults: defaults,
 		RestParam: restParam,
 	}
+}
+
+// isAsyncArrowFunctionParams checks if async ( starts an async arrow function.
+// It saves/restores position because it needs to look ahead past the (.
+func (p *Parser) isAsyncArrowFunctionParams() bool {
+	saved := p.posIdx
+	p.advance() // skip async
+	p.advance() // skip (
+	depth := 1
+	for depth > 0 && p.posIdx < len(p.tokens) {
+		switch p.current.Kind {
+		case token.LPAREN:
+			depth++
+		case token.RPAREN:
+			depth--
+		}
+		p.advance()
+	}
+	result := p.current.Kind == token.ARROW
+	p.posIdx = saved
+	p.current = p.tokens[p.posIdx]
+	p.peeked = false
+	if p.posIdx+1 < len(p.tokens) {
+		p.peekTok = p.tokens[p.posIdx+1]
+	} else {
+		p.peekTok = p.tokens[len(p.tokens)-1]
+	}
+	return result
 }
 
 // isArrowFunctionParams checks if the current ( starts an arrow function param list.
