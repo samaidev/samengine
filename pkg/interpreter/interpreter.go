@@ -979,6 +979,29 @@ func (i *Interpreter) execute() (value.Value, error) {
 			name := frame.fn.Constants[ins.Operand].(string)
 			if obj.IsObject() {
 				o := obj.Object()
+				// Proxy interception
+				if p := o.GetProxy(); p != nil {
+						if p.Handler != nil {
+						if trap, ok := p.Handler.Get("get"); ok {
+							if trap.IsFunction() {
+								result := i.CallValue(trap, value.ObjectVal(p.Handler),
+									value.ObjectVal(p.Target), value.String(name))
+								i.push(result)
+								frame = i.currentFrame()
+								code = frame.fn.Instructions
+								continue
+							}
+						}
+					}
+					// No trap: forward to target
+					if v, ok := p.Target.Get(name); ok {
+						i.push(v)
+					} else {
+						i.push(value.Undefined())
+					}
+					continue
+					} else {
+					}
 				// __proto__ accessor
 				if name == "__proto__" {
 					if o.Prototype != nil {
@@ -1055,6 +1078,25 @@ func (i *Interpreter) execute() (value.Value, error) {
 				i.push(val)
 			} else if obj.IsObject() {
 				o := obj.Object()
+				// Proxy interception
+				if p := o.GetProxy(); p != nil {
+					if p.Handler != nil {
+						if trap, ok := p.Handler.Get("set"); ok {
+							if trap.IsFunction() {
+								i.CallValue(trap, value.ObjectVal(p.Handler),
+									value.ObjectVal(p.Target), value.String(name), val)
+								i.push(val)
+								frame = i.currentFrame()
+								code = frame.fn.Instructions
+								continue
+							}
+						}
+					}
+					// No trap: forward to target
+					p.Target.Set(name, val)
+					i.push(val)
+					continue
+				}
 				// __proto__ accessor
 				if name == "__proto__" {
 					if o.Prototype != nil {
@@ -1135,8 +1177,41 @@ func (i *Interpreter) execute() (value.Value, error) {
 			}
 			i.push(val)
 		case bytecode.OP_DELETE_PROP:
-			i.pop()
-			i.push(value.Bool(true))
+			obj := i.pop()
+			name := frame.fn.Constants[ins.Operand].(string)
+			if obj.IsObject() {
+				o := obj.Object()
+				// Proxy interception
+				if p := o.GetProxy(); p != nil {
+					if p.Handler != nil {
+						if trap, ok := p.Handler.Get("deleteProperty"); ok {
+							if trap.IsFunction() {
+								i.CallValue(trap, value.ObjectVal(p.Handler),
+									value.ObjectVal(p.Target), value.String(name))
+								frame = i.currentFrame()
+								code = frame.fn.Instructions
+								i.push(value.Bool(true))
+								continue
+							}
+						}
+					}
+					delete(p.Target.Properties, name)
+					i.push(value.Bool(true))
+					continue
+				}
+				_, existed := o.Properties[name]
+				delete(o.Properties, name)
+				// Remove from PropertyOrder
+				for j, k := range o.PropertyOrder {
+					if k == name {
+						o.PropertyOrder = append(o.PropertyOrder[:j], o.PropertyOrder[j+1:]...)
+						break
+					}
+				}
+				i.push(value.Bool(existed))
+			} else {
+				i.push(value.Bool(true))
+			}
 
 		// --- Increment/Decrement ---
 		case bytecode.OP_INC:
@@ -1226,6 +1301,29 @@ func (i *Interpreter) execute() (value.Value, error) {
 			v := i.pop()
 			if v.IsObject() {
 				obj := v.Object()
+				// Proxy interception
+				if p := obj.GetProxy(); p != nil {
+					if p.Handler != nil {
+						if trap, ok := p.Handler.Get("ownKeys"); ok {
+							if trap.IsFunction() {
+								result := i.CallValue(trap, value.ObjectVal(p.Handler),
+									value.ObjectVal(p.Target))
+								frame = i.currentFrame()
+								code = frame.fn.Instructions
+								i.push(result)
+								continue
+							}
+						}
+					}
+					// No trap: forward to target
+					keys := p.Target.Keys()
+					arr := value.NewArray(nil)
+					for _, k := range keys {
+						arr.ArrayData = append(arr.ArrayData, value.String(k))
+					}
+					i.push(value.ObjectVal(arr))
+					continue
+				}
 				keys := obj.Keys()
 				arr := value.NewArray(nil)
 				for _, k := range keys {

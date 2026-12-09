@@ -1456,6 +1456,40 @@ func NewRealm() *Realm {
 		})))
 	r.Global.Properties["Reflect"] = value.ObjectVal(reflectObj)
 
+	// Proxy constructor
+	proxyCtorObj := value.NewFunction("Proxy",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) < 2 {
+				return value.Undefined()
+			}
+			if !args[0].IsObject() || !args[1].IsObject() {
+				return value.Undefined()
+			}
+			target := args[0].Object()
+			handler := args[1].Object()
+			return value.ObjectVal(value.NewProxy(target, handler))
+		})
+	// Proxy.revocable
+	proxyCtorObj.Properties["revocable"] = value.FunctionVal(value.NewFunction("revocable",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) < 2 {
+				return value.Undefined()
+			}
+			target := args[0].Object()
+			handler := args[1].Object()
+			proxy := value.NewProxy(target, handler)
+			revokeFn := value.NewFunction("revoke",
+				func(this value.Value, args []value.Value) value.Value {
+					proxy.InternalData["__revoked__"] = true
+					return value.Undefined()
+				})
+			result := value.NewObject()
+			result.Properties["proxy"] = value.ObjectVal(proxy)
+			result.Properties["revoke"] = value.FunctionVal(revokeFn)
+			return value.ObjectVal(result)
+		}))
+	r.Global.Properties["Proxy"] = value.FunctionVal(proxyCtorObj)
+
 	return r
 }
 

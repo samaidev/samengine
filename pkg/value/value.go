@@ -418,6 +418,40 @@ type Object struct {
 	InternalData   map[string]interface{}
 	HiddenClass    *HiddenClass
 	Slots          []Value // inline slots for hidden class optimization
+	ProxyData      *ProxyData // non-nil if this object is a Proxy
+}
+
+// ProxyData holds the handler and target for a Proxy object.
+type ProxyData struct {
+	Target  *Object
+	Handler *Object
+}
+
+// Proxy represents a JavaScript Proxy object.
+type Proxy struct {
+	Target  *Object
+	Handler *Object
+}
+
+// IsProxy checks if an object is a Proxy.
+func (o *Object) IsProxy() bool {
+	return o.ProxyData != nil
+}
+
+// GetProxy returns the Proxy data from an object.
+func (o *Object) GetProxy() *ProxyData {
+	return o.ProxyData
+}
+
+// NewProxy creates a new Proxy object.
+func NewProxy(target *Object, handler *Object) *Object {
+	o := &Object{
+		Class:      "Proxy",
+		Properties: make(map[string]Value),
+		Extensible: target.Extensible,
+		ProxyData:  &ProxyData{Target: target, Handler: handler},
+	}
+	return o
 }
 
 // NewObject creates a new empty object.

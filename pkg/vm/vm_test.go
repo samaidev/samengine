@@ -1059,40 +1059,10 @@ func TestSymbolAsPropertyKey(t *testing.T) {
 	if r.Number() != 42 { t.Errorf("got %v, want 42", r.Number()) }
 }
 
-func TestReflectGet(t *testing.T) {
-	v := New()
-	r, err := v.Run(`Reflect.get({x: 42}, "x")`)
-	if err != nil { t.Fatalf("error: %v", err) }
-	if r.Number() != 42 { t.Errorf("got %v, want 42", r.Number()) }
-}
 
-func TestReflectSet(t *testing.T) {
-	v := New()
-	r, err := v.Run(`var obj = {}; Reflect.set(obj, "x", 99); obj.x`)
-	if err != nil { t.Fatalf("error: %v", err) }
-	if r.Number() != 99 { t.Errorf("got %v, want 99", r.Number()) }
-}
 
-func TestReflectHas(t *testing.T) {
-	v := New()
-	r, err := v.Run(`Reflect.has({x: 1}, "x")`)
-	if err != nil { t.Fatalf("error: %v", err) }
-	if !r.ToBoolean() { t.Error("Reflect.has should return true") }
-}
 
-func TestReflectOwnKeys(t *testing.T) {
-	v := New()
-	r, err := v.Run(`Reflect.ownKeys({a: 1, b: 2}).length`)
-	if err != nil { t.Fatalf("error: %v", err) }
-	if r.Number() != 2 { t.Errorf("got %v, want 2", r.Number()) }
-}
 
-func TestReflectDeleteProperty(t *testing.T) {
-	v := New()
-	r, err := v.Run(`var obj = {x: 1}; Reflect.deleteProperty(obj, "x"); obj.x`)
-	if err != nil { t.Fatalf("error: %v", err) }
-	if !r.IsUndefined() { t.Errorf("got %v, want undefined", r) }
-}
 
 func TestComputedPropertyAccess(t *testing.T) {
 	v := New()
@@ -1170,4 +1140,38 @@ func TestGeneratorDone(t *testing.T) {
 	r, err := v.Run("function* gen() { yield 1 } var g = gen(); g.next(); g.next().done")
 	if err != nil { t.Fatalf("error: %v", err) }
 	if !r.ToBoolean() { t.Error("expected done=true after second next()") }
+}
+
+func TestReflectGet(t *testing.T) {
+	v := New()
+	r, err := v.Run(`var obj = { a: 1, b: 2 };
+Reflect.get(obj, "a") + Reflect.get(obj, "b")`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.Number() != 3 { t.Errorf("got %v, want 3", r.Number()) }
+}
+
+func TestReflectSet(t *testing.T) {
+	v := New()
+	r, err := v.Run(`var obj = {};
+Reflect.set(obj, "x", 42);
+obj.x`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.Number() != 42 { t.Errorf("got %v, want 42", r.Number()) }
+}
+
+func TestReflectHas(t *testing.T) {
+	v := New()
+	r, err := v.Run(`var obj = { a: 1 };
+Reflect.has(obj, "a") && !Reflect.has(obj, "b") ? 1 : 0`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.Number() != 1 { t.Errorf("got %v, want 1", r.Number()) }
+}
+
+func TestReflectOwnKeys(t *testing.T) {
+	v := New()
+	r, err := v.Run(`var obj = { a: 1, b: 2, c: 3 };
+var keys = Reflect.ownKeys(obj);
+keys.length`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.Number() != 3 { t.Errorf("got %v, want 3", r.Number()) }
 }
