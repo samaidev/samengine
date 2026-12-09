@@ -878,6 +878,7 @@ func (c *Compiler) compileUnary(n *ast.UnaryExpression) {
 func (c *Compiler) compileUpdate(n *ast.UpdateExpression) {
 	// For x++ / x--
 	if ident, ok := n.Argument.(*ast.Identifier); ok {
+		// Try local first
 		if slot, ok := c.currentScope().resolve(ident.Name); ok {
 			c.emit(bytecode.OP_LOAD_LOCAL, int32(slot), 0)
 			if n.Prefix {
@@ -897,6 +898,49 @@ func (c *Compiler) compileUpdate(n *ast.UpdateExpression) {
 				}
 				c.emit(bytecode.OP_STORE_LOCAL, int32(slot), 0)
 			}
+			return
+		}
+		// Try upvalue
+		if uvIdx, ok := c.currentScope().resolveUpvalue(ident.Name); ok {
+			c.emit(bytecode.OP_LOAD_UPVALUE, int32(uvIdx), 0)
+			if n.Prefix {
+				if n.Operator == "++" {
+					c.emit(bytecode.OP_INC, 0, 0)
+				} else {
+					c.emit(bytecode.OP_DEC, 0, 0)
+				}
+				c.emit(bytecode.OP_DUP, 0, 0)
+				c.emit(bytecode.OP_STORE_UPVALUE, int32(uvIdx), 0)
+			} else {
+				c.emit(bytecode.OP_DUP, 0, 0)
+				if n.Operator == "++" {
+					c.emit(bytecode.OP_INC, 0, 0)
+				} else {
+					c.emit(bytecode.OP_DEC, 0, 0)
+				}
+				c.emit(bytecode.OP_STORE_UPVALUE, int32(uvIdx), 0)
+			}
+			return
+		}
+		// Global variable
+		nameIdx := c.emitString(ident.Name)
+		c.emit(bytecode.OP_LOAD_GLOBAL, nameIdx, 0)
+		if n.Prefix {
+			if n.Operator == "++" {
+				c.emit(bytecode.OP_INC, 0, 0)
+			} else {
+				c.emit(bytecode.OP_DEC, 0, 0)
+			}
+			c.emit(bytecode.OP_DUP, 0, 0)
+			c.emit(bytecode.OP_STORE_GLOBAL, nameIdx, 0)
+		} else {
+			c.emit(bytecode.OP_DUP, 0, 0)
+			if n.Operator == "++" {
+				c.emit(bytecode.OP_INC, 0, 0)
+			} else {
+				c.emit(bytecode.OP_DEC, 0, 0)
+			}
+			c.emit(bytecode.OP_STORE_GLOBAL, nameIdx, 0)
 		}
 	}
 }

@@ -1183,12 +1183,10 @@ func (i *Interpreter) execute() (value.Value, error) {
 				o := obj.Object()
 				// Proxy interception
 				if p := o.GetProxy(); p != nil {
-					fmt.Printf("DBG DEL: proxy found, name=%s\n", name)
 					if p.Handler != nil {
 						if trap, ok := p.Handler.Get("deleteProperty"); ok {
 							if trap.IsFunction() {
-								fmt.Printf("DBG DEL: calling deleteProperty trap\n")
-								i.CallValue(trap, value.ObjectVal(p.Handler),
+											i.CallValue(trap, value.ObjectVal(p.Handler),
 									value.ObjectVal(p.Target), value.String(name))
 								frame = i.currentFrame()
 								code = frame.fn.Instructions
@@ -1215,6 +1213,47 @@ func (i *Interpreter) execute() (value.Value, error) {
 				i.push(value.Bool(true))
 			}
 
+		case bytecode.OP_DELETE_ELEMENT:
+			key := i.pop()
+			obj := i.pop()
+			if obj.IsObject() {
+				o := obj.Object()
+				var keyStr string
+				if key.IsSymbol() && key.Symbol() != nil {
+					keyStr = fmt.Sprintf("Symbol(%d)", key.Symbol().ID)
+				} else {
+					keyStr = key.ToString()
+				}
+				// Proxy interception
+				if p := o.GetProxy(); p != nil {
+					if p.Handler != nil {
+						if trap, ok := p.Handler.Get("deleteProperty"); ok {
+							if trap.IsFunction() {
+								i.CallValue(trap, value.ObjectVal(p.Handler),
+									value.ObjectVal(p.Target), value.String(keyStr))
+								frame = i.currentFrame()
+								code = frame.fn.Instructions
+								i.push(value.Bool(true))
+								continue
+							}
+						}
+					}
+					delete(p.Target.Properties, keyStr)
+					i.push(value.Bool(true))
+					continue
+				}
+				_, existed := o.Properties[keyStr]
+				delete(o.Properties, keyStr)
+				for j, k := range o.PropertyOrder {
+					if k == keyStr {
+						o.PropertyOrder = append(o.PropertyOrder[:j], o.PropertyOrder[j+1:]...)
+						break
+					}
+				}
+				i.push(value.Bool(existed))
+			} else {
+				i.push(value.Bool(true))
+			}
 		// --- Increment/Decrement ---
 		case bytecode.OP_INC:
 			v := i.pop()

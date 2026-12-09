@@ -1189,7 +1189,6 @@ p.x + p.y + p.z`)
 }
 
 func TestProxyDeleteProperty(t *testing.T) {
-	t.Skip("delete t[prop] computed member delete not yet supported")
 	v := New()
 	r, err := v.Run(`var target = { a: 1, b: 2 };
 var handler = {
@@ -1203,7 +1202,6 @@ delete p.a;
 }
 
 func TestProxyOwnKeys(t *testing.T) {
-	t.Skip("Object.keys ownKeys trap needs CallFunc integration")
 	v := New()
 	r, err := v.Run(`var target = { a: 1, b: 2, c: 3 };
 var handler = {
@@ -1244,7 +1242,6 @@ sum`)
 }
 
 func TestForOfCustomIterator(t *testing.T) {
-	t.Skip("for-of with custom iterator needs Symbol.iterator integration")
 	v := New()
 	r, err := v.Run(`var obj = {
   __iterator: function() {
