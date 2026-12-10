@@ -1,23 +1,16 @@
-perf: 24x faster realm construction (2.28ms -> 0.095ms)
+perf: 1.8x faster interpreter hot loop
 
-Profiling showed that practically all the time in the micro-benchmarks came
-from vm.New() rebuilding the realm, not from executing script code:
-object literals cost 0.09us and array literals 0.19us inside an existing VM,
-but every vm.New() took ~2.28ms.
-
-Root cause: Object.Set ran the HiddenClass transition machinery
-(AddProperty copies the whole SlotMap, then appends to Slots) on every
-property insert, and only afterwards wrote the Properties map. Building the
-global object therefore became O(n^2) with n > 200 built-ins.
+Arithmetic benchmark (10000-iteration loop) went from 2.97us to 1.61us per
+iteration.
 
 Changes:
-- Object.Set only takes the hidden-class path when the object actually opted
-  into slot storage (o.Slots != nil). Plain objects use the O(1) map write.
-  Nothing regresses because Object.Get already required len(o.Slots) > 0 for
-  the slot fast path, so slots were never used for these objects anyway.
-- NewObject preallocates a 4-entry property map (most objects have few props).
-- The realm's global object preallocates a 256-entry map.
-- hiddenClassIDCounter became atomic.Int64 (it was a plain global mutated
-  from every transition).
+- value.Value gains NumberIfNum() which returns the numeric payload together
+  with the type flag in one pass, and Tag() for raw tag access.
+- OP_ADD/SUB/MUL/DIV and OP_LT/GT/LTE/GTE now check both operands with a
+  single NumberIfNum call pair before falling back to the generic
+  ToNumber conversion, which keeps the numeric case off the slow path.
+- OP_LOAD_LOCAL / OP_STORE_LOCAL skip the localBoxes map probe entirely when
+  the frame has no captured locals. That is the common case, and the probe
+  ran on every single local access before.
 
 Verification: all VM / lexer / module / gojaapi tests still pass.
