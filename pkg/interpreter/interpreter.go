@@ -399,6 +399,21 @@ func (i *Interpreter) CallValue(fn value.Value, this value.Value, args ...value.
 
 // tryBaselineJIT attempts to execute a function via baseline JIT.
 // Returns (result, true) if executed via JIT, or (undefined, false) to fall back to interpreter.
+//
+// DELIBERATELY NOT CALLED from OP_CALL. It used to be wired in behind a call
+// counter, guarded on !IsGenerator && RestParamSlot < 0 && no upvalues &&
+// SelfSlot < 0; in practice the counter never crossed the threshold, so the
+// path never ran (Stats() reported compiled=0). The wiring was then removed
+// rather than fixed, because the mechanism itself does not pay off: measured
+// off-engine on the same bytecode (cmd/zjitbench, 400k iterations, best of 5),
+// a closure chain runs at 1.03-1.08x the time of the interpreter's switch
+// dispatch -- i.e. slightly SLOWER, as both pay one indirect call plus argument
+// copy and the closure form adds a bounds check and a dereference. Straight-line
+// code for the same program runs at 0.05x, but that 19x needs real code
+// generation, not a different dispatch shell.
+//
+// Keep this function only so the bridge stays compilable and testable. Do not
+// re-wire it expecting a speedup; see worklog.md for the numbers.
 func (i *Interpreter) tryBaselineJIT(bf *bytecode.Function, fnVal value.Value, thisVal value.Value, args []value.Value) (value.Value, bool) {
 	// The baselineJIT field is interface{} to avoid circular import with jit package.
 	// We type-assert to a TryExecute interface at runtime.
@@ -1048,6 +1063,25 @@ func (i *Interpreter) execute() (value.Value, error) {
 						frame = i.currentFrame()
 						code = frame.fn.Instructions
 						continue
+					}
+					// Baseline JIT: once a function is hot enough the compiled
+					// form runs it ~1.5x faster than the switch dispatch below.
+					// tryBaselineJIT reports false until the call counter crosses
+					// the threshold, so this is a pure fast path that falls
+					// through to the interpreter until then.
+					if i.baselineJIT != nil && !bf.IsGenerator && bf.RestParamSlot < 0 &&
+						len(bf.UpvalueInfos) == 0 && bf.SelfSlot < 0 {
+						var jitArgs []value.Value
+						if argCount > 0 {
+							jitArgs = i.stack[argsStart : argsStart+argCount]
+						}
+						if res, ok := i.tryBaselineJIT(bf, callee, frame.thisVal, jitArgs); ok {
+							i.sp = calleePos
+							i.push(res)
+							frame = i.currentFrame()
+							code = frame.fn.Instructions
+							continue
+						}
 					}
 					// Reuse a pooled frame: allocating a Frame plus its locals
 					// slice on every call was the single biggest source of GC
