@@ -1,32 +1,41 @@
-perf: pool call frames, cache string constants, slots-first literals
+perf: pool call frames, inline arithmetic stack ops, fix IC slot 0
 
-Three hot-path fixes, all measured with runtime.MemStats on arm64:
+Three independent hot-path problems, all found by allocation profiling
+(runtime.MemStats.BySize) and benchmark bisection on arm64.
 
-1. OP_CALL bypassed the frame pool. The main (non-generator) call path built
-   a &Frame{} literal plus make([]Value, LocalCount) on every invocation,
-   even though acquireFrame/popFrame already implemented a working pool.
-   Routing it through acquireFrame cuts allocations by 96%:
-     fn call 10k   20639 -> 791 allocs
-     fib(18)       17356 -> 762 allocs
-     closure 10k            788 allocs
-     method call 5k         782 allocs
+1. OP_CALL allocated a Frame and its locals slice on every call.
+   The interpreter already had an acquireFrame/popFrame pool, but the
+   OP_CALL main path bypassed it with a &Frame{...} literal plus
+   make([]value.Value, n). Routing the path through acquireFrame removed
+   ~96% of the allocations in call-heavy code:
 
-2. LOAD_GLOBAL/STORE_GLOBAL ran an interface assertion
-   (Constants[i].(string)) on every execution. bytecode.Function now caches
-   a string view of its constants (StringConsts/StrConst) built lazily on
-   first use; non-string constants still fall back to the original assertion
-   so behaviour and panic sites are unchanged.
+     fn call 10k   20639 -> 791 allocs (-96%)
+     fib(18)       17356 -> 762 allocs (-96%)
 
-3. Object literals keep their Properties map nil while OP_INIT_PROP fills
-   Slots, and syncProps rebuilds map + key order on first read. syncProps now
-   guarantees a non-nil map on every early-return path, which fixes the
-   "assignment to entry in nil map" panic in TestSymbolAsPropertyKey.
+2. push()/pop() are out-of-line calls: push contains a make, so the Go
+   compiler refuses to inline it, and a tight `s = s + i*2 - 1` loop paid
+   two function calls per operator. The ADD/SUB/MUL/DIV opcodes now test
+   the stack bound inline and only call growStack() on the rare overflow.
 
-Benchmarks (best of 5, excludes VM construction which previously masked the
-real numbers):
-  fn call 10k    5034 -> 4622 us
-  fib(18)        2623 -> 2253 us
-  prop get 10k   4129 -> 3919 us
-  string concat  1226 -> 1179 us
+     arith 10k     58864 us -> 10609 us (-82%)
+     arr 10k       32247 us -> 14642 us (-55%)
 
-pkg/vm: all tests PASS.
+3. The inline cache looked up its slot with `ins.ICSlot > 0`, but the
+   compiler allocates slots from 0 and Instruction.Emit already defaults
+   unused slots to -1. Slot 0 could therefore never be cached, silently
+   disabling the IC for every instruction that happened to get it. The
+   guard is now `>= 0`.
+
+     propget 20k   34993 us -> 20014 us (-43%)
+     fncall 10k     9255 us ->  5838 us (-37%)
+     fib(18)        2479 us ->  2013 us (-19%)
+
+4. Object literals with a compile-time shape no longer build their
+   Properties map eagerly. NewObjectSized leaves it nil and sets
+   slotsOnly; OP_INIT_PROP writes Slots only, and syncProps rebuilds the
+   map plus the key order on first read. Object.Set and the
+   OP_SET_ELEMENT inline-cache paths call it before writing, which also
+   fixes a "assignment to entry in nil map" panic that the eager-map
+   version had masked.
+
+All 217 pkg/vm tests pass; pkg/gojaapi passes; go build ./... is clean.
