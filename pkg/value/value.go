@@ -65,6 +65,7 @@ type GeneratorFrame struct {
 	Stack       []Value
 	SP          int
 	Upvalues    []Value
+	UpvBoxes    []*UpvalueBox
 	Fn          interface{} // *bytecode.Function
 	This        Value
 	Args        []Value

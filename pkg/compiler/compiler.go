@@ -757,18 +757,7 @@ func (c *Compiler) compileExpression(node ast.Expression) {
 			}
 		}
 	case *ast.YieldExpression:
-		if n.Argument != nil {
-			c.compileExpression(n.Argument)
-		} else {
-			c.emit(bytecode.OP_PUSH_UNDEFINED, 0, 0)
-		}
-		if n.Delegate {
-			c.emit(bytecode.OP_YIELD_DELEGATE, 0, 0)
-		} else {
-			c.emit(bytecode.OP_YIELD, 0, 0)
-		}
-		// After yield resumes, push the value sent via next(arg)
-		c.emit(bytecode.OP_GENERATOR_RESUME, 0, 0)
+		c.compileYield(n)
 	case *ast.TemplateLiteral:
 		c.compileTemplateLiteral(n)
 	case *ast.ArrayExpression:
@@ -1689,15 +1678,67 @@ func (c *Compiler) compileExport(n *ast.ExportDeclaration) {
 // compileYield compiles a yield expression.
 // yield expr → compile expr, emit OP_YIELD
 // yield (bare) → push undefined, emit OP_YIELD
+// yield* expr → compile expr, get iterator, loop: next() → if done, return value; else yield value
 func (c *Compiler) compileYield(n *ast.YieldExpression) {
 	if n.Delegate {
-		// yield* — delegate to another iterable
+		// yield* iterable
+		// Compile the iterable expression
 		if n.Argument != nil {
 			c.compileExpression(n.Argument)
 		} else {
 			c.emit(bytecode.OP_PUSH_UNDEFINED, 0, 0)
 		}
+
+		// Get iterator: OP_YIELD_DELEGATE pops iterable, pushes iterator
+		// Stack: [iterable] -> [iterator]
 		c.emit(bytecode.OP_YIELD_DELEGATE, 0, 0)
+
+		// Loop start — stack: [iterator]
+		loopStart := c.fn.CurrentPC()
+
+		// We need to call iterator.next() but keep iterator on stack.
+		// OP_CALL_METHOD(0) consumes [this, method] and pushes [result].
+		// So we need 3 copies: [iterator, iterator, iterator]
+		// -> GET_PROPERTY("next") on top -> [iterator, iterator, nextFn]
+		// -> CALL_METHOD(0) consumes [iterator, nextFn] -> [iterator, result]
+		c.emit(bytecode.OP_DUP, 0, 0) // [iterator, iterator]
+		c.emit(bytecode.OP_DUP, 0, 0) // [iterator, iterator, iterator]
+		nextIdx := c.emitString("next")
+		c.emit(bytecode.OP_GET_PROPERTY, nextIdx, 0) // [iterator, iterator, nextFn]
+		c.emit(bytecode.OP_CALL_METHOD, 0, 0) // [iterator, result]
+
+		// Check result.done
+		// Stack: [iterator, result]
+		c.emit(bytecode.OP_DUP, 0, 0) // [iterator, result, result]
+		doneIdx := c.emitString("done")
+		c.emit(bytecode.OP_GET_PROPERTY, doneIdx, 0) // [iterator, result, done]
+
+		// If done, jump to end (pops done)
+		doneJump := c.emit(bytecode.OP_JUMP_IF_TRUE, 0, 0) // [iterator, result]
+
+		// Not done: get result.value and yield it
+		// Stack: [iterator, result]
+		// GET_PROPERTY("value") pops result, pushes value -> [iterator, value]
+		valIdx := c.emitString("value")
+		c.emit(bytecode.OP_GET_PROPERTY, valIdx, 0) // [iterator, value]
+		// YIELD pops value, yields it, pushes sentValue -> [iterator, sentValue]
+		c.emit(bytecode.OP_YIELD, 0, 0)
+		// After yield resumes, push the value sent via next(arg)
+		c.emit(bytecode.OP_GENERATOR_RESUME, 0, 0)
+		// POP sentValue -> [iterator]
+		c.emit(bytecode.OP_POP, 0, 0)
+
+		// Jump back to loop start — stack: [iterator]
+		c.emit(bytecode.OP_JUMP, int32(loopStart), 0)
+
+		// Done: stack is [iterator, result]
+		donePos := c.fn.CurrentPC()
+		c.fn.Patch(doneJump, int32(donePos))
+		// POP iterator -> [result]
+		c.emit(bytecode.OP_POP, 0, 0)
+		// GET result.value -> [returnValue]
+		valIdx2 := c.emitString("value")
+		c.emit(bytecode.OP_GET_PROPERTY, valIdx2, 0) // [returnValue]
 		return
 	}
 	if n.Argument != nil {
@@ -1706,4 +1747,6 @@ func (c *Compiler) compileYield(n *ast.YieldExpression) {
 		c.emit(bytecode.OP_PUSH_UNDEFINED, 0, 0)
 	}
 	c.emit(bytecode.OP_YIELD, 0, 0)
+	// After yield resumes, push the value sent via next(arg)
+	c.emit(bytecode.OP_GENERATOR_RESUME, 0, 0)
 }

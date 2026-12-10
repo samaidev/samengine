@@ -176,7 +176,7 @@ func (i *Interpreter) makeIteratorResult(v value.Value, done bool) value.Value {
 }
 
 // createGenerator creates a generator object from a generator function.
-func (i *Interpreter) createGenerator(bf *bytecode.Function, upvalues []value.Value, thisVal value.Value, args []value.Value) value.Value {
+func (i *Interpreter) createGenerator(bf *bytecode.Function, upvalues []value.Value, upvBoxes []*value.UpvalueBox, thisVal value.Value, args []value.Value) value.Value {
 	gs := &value.GeneratorState{Done: false}
 	genObj := value.NewObject()
 
@@ -193,7 +193,7 @@ func (i *Interpreter) createGenerator(bf *bytecode.Function, upvalues []value.Va
 				sentVal = args[0]
 			}
 			genState.SentValue = sentVal
-			return i.resumeGenerator(genState, bf, upvalues, thisVal, args)
+			return i.resumeGenerator(genState, bf, upvalues, upvBoxes, thisVal, args)
 		}))
 
 	// return([value])
@@ -224,10 +224,13 @@ func (i *Interpreter) createGenerator(bf *bytecode.Function, upvalues []value.Va
 }
 
 // resumeGenerator resumes execution of a generator from its saved state.
-func (i *Interpreter) resumeGenerator(gs *value.GeneratorState, bf *bytecode.Function, upvalues []value.Value, thisVal value.Value, args []value.Value) value.Value {
+func (i *Interpreter) resumeGenerator(gs *value.GeneratorState, bf *bytecode.Function, upvalues []value.Value, upvBoxes []*value.UpvalueBox, thisVal value.Value, args []value.Value) value.Value {
 	// Save interpreter state (execute() will modify sp, frameIdx, etc.)
 	savedSP := i.sp
 	savedFrameIdx := i.frameIdx
+	// Save the caller's stack data so we can restore it after the generator runs
+	savedStack := make([]value.Value, savedSP)
+	copy(savedStack, i.stack[:savedSP])
 	// Set up locals
 	locals := make([]value.Value, bf.LocalCount)
 	for j := 0; j < bf.ParamCount && j < len(args); j++ {
@@ -240,7 +243,16 @@ func (i *Interpreter) resumeGenerator(gs *value.GeneratorState, bf *bytecode.Fun
 		startPC = gs.Frame.PC
 		locals = gs.Frame.Locals
 		upvalues = gs.Frame.Upvalues
+		upvBoxes = gs.Frame.UpvBoxes
 		thisVal = gs.Frame.This
+		// Restore the generator's stack
+		if gs.Frame.Stack != nil {
+			copy(i.stack, gs.Frame.Stack)
+			i.sp = gs.Frame.SP
+		}
+	} else {
+		// First call: generator starts with an empty stack
+		i.sp = 0
 	}
 
 	frame := &Frame{
@@ -249,6 +261,7 @@ func (i *Interpreter) resumeGenerator(gs *value.GeneratorState, bf *bytecode.Fun
 		locals:   locals,
 		thisVal:  thisVal,
 		upvalues: upvalues,
+		upvBoxes: upvBoxes,
 	}
 
 	// Save current generator state
@@ -271,6 +284,8 @@ func (i *Interpreter) resumeGenerator(gs *value.GeneratorState, bf *bytecode.Fun
 	// Restore generator state
 	i.genState = prevGenState
 	// Restore interpreter state (execute() may have modified sp)
+	// Restore the caller's stack data
+	copy(i.stack, savedStack)
 	i.sp = savedSP
 	i.frameIdx = savedFrameIdx
 
@@ -574,6 +589,7 @@ func (i *Interpreter) execute() (value.Value, error) {
 	for frame.pc < len(code) {
 		ins := code[frame.pc]
 		frame.pc++
+
 		switch ins.Op {
 		// --- Stack ---
 		case bytecode.OP_PUSH_UNDEFINED:
@@ -919,7 +935,7 @@ func (i *Interpreter) execute() (value.Value, error) {
 							genArgs = make([]value.Value, argCount)
 							copy(genArgs, i.stack[argsStart:argsStart+argCount])
 						}
-						genObj := i.createGenerator(bf, fn.Closure.Upvalues, value.Undefined(), genArgs)
+						genObj := i.createGenerator(bf, fn.Closure.Upvalues, fn.Closure.UpvBoxes, value.Undefined(), genArgs)
 						i.sp = argsStart
 						i.push(genObj)
 						frame = i.currentFrame()
@@ -993,8 +1009,10 @@ func (i *Interpreter) execute() (value.Value, error) {
 					args = make([]value.Value, argCount)
 					copy(args, i.stack[argsStart:argsStart+argCount])
 				}
+				result := fn.Native(thisVal, args)
+				// Restore sp, then remove [this, method, args...] and push result
 				i.sp = thisIdx
-				i.push(fn.Native(thisVal, args))
+				i.push(result)
 				frame = i.currentFrame()
 				code = frame.fn.Instructions
 				continue
@@ -1844,10 +1862,16 @@ func (i *Interpreter) execute() (value.Value, error) {
 			yieldVal := i.pop()
 			if i.genState != nil {
 				frame := i.currentFrame()
+				// Save the generator's stack (everything below current sp)
+				genStack := make([]value.Value, i.sp)
+				copy(genStack, i.stack[:i.sp])
 				i.genState.Frame = &value.GeneratorFrame{
 					PC:       frame.pc,
 					Locals:   frame.locals,
+					Stack:    genStack,
+					SP:       i.sp,
 					Upvalues: frame.upvalues,
+					UpvBoxes: frame.upvBoxes,
 					Fn:       frame.fn,
 					This:     frame.thisVal,
 				}
@@ -1857,20 +1881,66 @@ func (i *Interpreter) execute() (value.Value, error) {
 			i.push(yieldVal)
 
 		case bytecode.OP_YIELD_DELEGATE:
-			yieldVal := i.pop()
-			if i.genState != nil {
-				frame := i.currentFrame()
-				i.genState.Frame = &value.GeneratorFrame{
-					PC:       frame.pc,
-					Locals:   frame.locals,
-					Upvalues: frame.upvalues,
-					Fn:       frame.fn,
-					This:     frame.thisVal,
+			// yield* init: pop iterable, push iterator
+			iterable := i.pop()
+			if iterable.IsObject() {
+				obj := iterable.Object()
+				// Check if it's already an iterator (has "next" method)
+				if nextFn, ok := obj.Get("next"); ok && nextFn.IsFunction() {
+					// Already an iterator (e.g. generator) — use directly
+					i.push(iterable)
+					continue
 				}
-				i.genState.Done = false
-				return yieldVal, nil
+				// Check for Symbol.iterator
+				iterFn, hasIter := obj.Get("__iterator")
+				if !hasIter {
+					if symIter, ok := i.globals["Symbol"]; ok && symIter.IsFunction() {
+						if iterProp, ok := symIter.Function().Properties["iterator"]; ok && iterProp.IsSymbol() {
+							symKey := fmt.Sprintf("Symbol(%d)", iterProp.Symbol().ID)
+							iterFn, hasIter = obj.Get(symKey)
+						}
+					}
+				}
+				if hasIter && iterFn.IsFunction() {
+					iterator := i.CallValue(iterFn, iterable)
+					frame = i.currentFrame()
+					code = frame.fn.Instructions
+					i.push(iterator)
+				} else if obj.IsArray {
+					// Array: create array iterator
+					iterObj := value.NewObject()
+					iterObj.Class = "ArrayIterator"
+					iterObj.InternalData = map[string]interface{}{"array": iterable, "index": 0}
+					iterObj.Properties["next"] = value.FunctionVal(value.NewFunction("next",
+						func(this value.Value, args []value.Value) value.Value {
+							if this.IsObject() {
+								id := this.Object().InternalData
+								arr, _ := id["array"].(value.Value)
+								idx, _ := id["index"].(int)
+								if arr.IsObject() && arr.Object().IsArray {
+									if idx < len(arr.Object().ArrayData) {
+										val := arr.Object().ArrayData[idx]
+										id["index"] = idx + 1
+										result := value.NewObject()
+										result.Properties["value"] = val
+										result.Properties["done"] = value.False()
+										return value.ObjectVal(result)
+									}
+								}
+								result := value.NewObject()
+								result.Properties["value"] = value.Undefined()
+								result.Properties["done"] = value.True()
+								return value.ObjectVal(result)
+							}
+							return value.Undefined()
+						}))
+					i.push(value.ObjectVal(iterObj))
+				} else {
+					i.push(iterable) // fallback: treat as its own iterator
+				}
+			} else {
+				i.push(iterable)
 			}
-			i.push(yieldVal)
 
 		case bytecode.OP_GENERATOR_RESUME:
 			if i.genState != nil {
