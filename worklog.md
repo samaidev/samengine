@@ -726,3 +726,88 @@ V8 的 Ignition 用 computed-goto 约 5–10 ns/指令，Go 的 `switch` 分派�
 - **内联数值优化必须测 `-0`**。`1/(-0)` 是最省事的哨兵用例。
 - 基准测试**不能每次都 `vm.New()`**（建 realm 就要 271µs，完全盖过被测代码）；
   应复用 VM，取 min-of-N。
+
+---
+
+## 2026-12-10 晚：调用路径分配、ES2022/2023 内置补齐
+
+### 1. 调用路径剩下的两个分配源（已修，commit `f6f3c3f`）
+
+`OP_CALL` 池化之后 `fn call 10k` 已降到 791 allocs，但 `a.push(i)` 在循环里
+仍然 **~880 ns/push**。两处遗漏：
+
+* **native 调用每次都复制参数**：`args = make(...); copy(args, i.stack[argsStart:...])`。
+  参数在栈上本来就是连续的，结果又写在 `argsStart` 之前，直接传视图即可。
+* **间接调用路径没走 frame 池**（`CALL` 经计算得到的 callee）：还在用
+  `&Frame{...}` + `make([]value.Value, ...)` 字面量。
+
+实测（`cmd/zbench`，median of 9，复用同一个 VM）：
+
+| 基准 | 优化前 | 优化后 | 变化 |
+|---|---|---|---|
+| arr push 50k | 44.1 ms | **33.3 ms** | **-24%** |
+| closure 50k | 22.5 ms | **19.7 ms** | -12% |
+| fib(20) | 5.76 ms | **5.21 ms** | -10% |
+| prop rw 50k | 22.0 ms | **20.1 ms** | -9% |
+
+### 2. `OP_PUSH_INT` 从来没人生成（commit `8969f9a`）
+
+`compileLiteral` 的 `case float64` 一律走常量池 + `OP_PUSH_FLOAT`，而
+`OP_PUSH_INT`（operand 直接携带值）是纯死代码。改为 int32 范围内的整数字面量
+直接发射 `OP_PUSH_INT`，省掉常量池索引 + 一次接口断言。
+
+收益在本机噪声内（arith loop 41.8 → 41.2 ms / 100k），但语义零风险：
+`-0` 走 unary minus 不受影响，非整数/超范围仍回落到常量池。
+
+### 3. ES2022/2023 内置缺口（commit `72a5980`）
+
+用 `cmd/zescheck` 扫了 23 个现代构造，初始 **15/23**，补齐后 **21/23**：
+
+| 新增 | 说明 |
+|---|---|
+| `toSorted` / `toReversed` / `toSpliced` / `with` | ES2023 change-array-by-copy，不修改原数组 |
+| `findLast` / `findLastIndex` | 反向扫描，回调契约同 `find` |
+| `Object.hasOwn` | 不查原型链的自有属性判断 |
+| `Error cause` | `new Error(msg, { cause })` |
+
+**踩到的坑**：新方法一开始返回 `value.NewArray(...)`，这个构造函数**不设置
+Prototype**，于是 `[3,1,2].toSorted().join(",")` 得到 `undefined`（数组本身
+是对的，`JSON.stringify` 正常）。改成 `r.newArrayWithProto(...)` 后修复。
+—— 这也是判断「数组到底建对没有」要同时看 `JSON.stringify` 和 `length` 的原因。
+
+剩余 2 个缺口是**解析器**特性，不是内置库：
+* 私有类字段 `#p`（lexer 把 `#` 当作 ILLEGAL）
+* static block `class A { static { ... } }`（TokenKind(56) 未处理）
+
+### 4. 附带：`NewFunction` 延迟 Properties（已回滚，勿重复尝试）
+
+方向本身对（每个 realm 建 ~209 个内置函数，每个 `make(map)` = 值+bucket
+两次分配，正好对上 size=80/48 两个分配大类），但 `runtime.go` 里有 **272 处**
+`X.Properties[k] = v` 直接写，`Function` 又是独立结构体而非 `Object` 子类，
+nil map 会 panic（`makeErrorConstructor` 立刻炸）。要么全量替换成
+`SetProp`，要么放弃——收益 ≈ 400 allocs/realm，相对 271µs 的建 realm 成本
+不值得冒险，**本轮已回滚**。
+
+### 5. `NewRealm` 预分配 map 容量（无效，保留代码但无收益）
+
+给 Global/Object/Math/arrayProto/stringProto/Number/mapProto/setProto/
+symbolCtor 都加了 `preallocProps(o, n)`，结果分配数**一模一样**（608 allocs /
+122 KB 不变）。说明那两个 size 大类不是 map 扩容来的。代码保留（无害），
+但如果要清理可以直接删。
+
+### 6. 下一轮优先级（更新）
+
+1. **私有字段 `#p`** —— 解析器 + 语义都要动（需要一个不会泄漏到 `Object.keys`
+   的私有槽）。ES2022 里脚本用得不少。
+2. **static block** —— 纯解析器，工作量小。
+3. **Baseline JIT 重做** —— 依然是最大价值项，现有闭包链方案是负资产。
+4. test262 接入。
+
+### 7. 调试备忘
+
+* `cmd/zdis` 反汇编看真实字节码——`OP_PUSH_INT` 那种死代码只有看反汇编才能发现。
+* `cmd/zescheck` 是 ES 特性覆盖率的快速体检，加新特性后先跑它。
+* `cmd/zbench` 复用同一个 VM、取 min-of-N；`cmd/bench` 每次 `vm.New()`
+  （271µs）会把被测代码完全淹没，**不要用 `cmd/bench` 评估优化**。
+* `Instr` 结构 16B：`Line int`（8B）是最大字段，改 int32 能到 12B，
+  但 4 字节对齐后仍需大量改动，低优先级。
