@@ -179,3 +179,25 @@ cd samengine && /usr/bin/go test ./... -count=1 -timeout 60s
 - ✅ Template literals
 - ✅ Destructuring
 - ✅ Default/rest params
+
+## 2025-12-10: CallValue sp 修复 — 根因修复多个功能
+
+### 根因
+`CallValue` 和 `resumeGenerator` 内部调用 `execute()`，`execute()` 修改了 `i.sp`。
+当从 native function 路径（`CALL_METHOD` native、getter 调用）被调用时，
+`i.sp` 被破坏，导致调用方的栈状态错误。
+
+### 修复
+在 `CallValue` 和 `resumeGenerator` 中保存/恢复 `i.sp`：
+- `savedSP := i.sp`（pushFrame 之前）
+- `i.sp = savedSP`（execute 返回后）
+
+### 连带修复的功能
+1. **Generator yield** — `resumeGenerator` 的 sp 破坏导致 `CALL_METHOD` native 路径栈错误
+2. **Promise.then** — `CallFunc` 调用 `CallValue`，sp 破坏导致回调返回值丢失
+3. **Set.size getter** — getter 调用通过 `CallValue`，sp 破坏导致返回值丢失
+4. **Array.toString** — `ToString` 调用 native `toString`，sp 破坏导致 join 失败
+
+### 测试结果
+- 198/198 测试通过 ✅（188 VM + 10 ESM）
+- Phase 3 功能全部通过
