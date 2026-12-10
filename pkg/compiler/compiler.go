@@ -1218,6 +1218,13 @@ func (c *Compiler) compileLiteral(n *ast.Literal) {
 			c.emit(bytecode.OP_PUSH_FALSE, 0, 0)
 		}
 	case float64:
+		// Small integer literals travel in the operand, which skips both the
+		// constant-pool lookup and the interface assertion in OP_PUSH_FLOAT.
+		// Loops like `s = s + i*2 - 1` push such literals on every iteration.
+		if v == float64(int32(v)) && v >= -2147483648 && v <= 2147483647 {
+			c.emit(bytecode.OP_PUSH_INT, int32(v), 0)
+			break
+		}
 		idx := c.emitFloat(v)
 		c.emit(bytecode.OP_PUSH_FLOAT, idx, 0)
 	case string:
