@@ -396,3 +396,56 @@ loop acc      => 45     call in args => 5  method call => 6
   `OP_SET_ELEMENT` 是 `[obj, key, value]`；`OP_ADD` 先 pop 右再 pop 左。
 - 调试这类「静默算错」最快的手段是打印整条 `[STK]` 而不是猜 sp。
 - proot 下 `cd xxx && go ...` 偶发 `No such file or directory` / 超时，重试即可。
+
+---
+
+## 2026-12-10 delete 与属性快路径不一致
+
+### 现象
+```js
+var t = {a:1,b:2}; delete t.a; "a" in t   // 返回 true（应 false）
+var t = {a:1};     delete t.a; t.a        // 返回 1（应 undefined）
+```
+
+### 根因
+对象有**三份属性视图**：HiddenClass 槽位、`Properties` map、`PropertyOrder` 顺序表。
+`Delete` 只清理了 map 和顺序表，**HiddenClass 仍记着被删的属性名**。
+于是走槽位的快路径（`Get` 的 HiddenClass 分支、`HasOwn`）与 map 判断不一致。
+
+### 修复
+V8 在 delete 时会把对象退化为字典模式而不是重写形状，这里采用等价做法：
+- `Object` 新增 `HadDeletes bool`
+- `Delete` 置位该标志
+- `Get` / `HasOwn` 在 `HadDeletes` 为真时**不再信任 HiddenClass**，直接走 map
+  （map 由 `Delete` 正确维护）
+
+验证（实测）：
+```
+delete plain => 0        delete keeps other => 1
+delete then read => undefined   delete then add => 9
+keys after delete => 1   proxy delete => 0
+delete computed => 0     nested obj ok => 1
+```
+
+### 验证
+- `pkg/vm`：**225 tests PASS**
+- `pkg/gojaapi` / `pkg/lexer` / `pkg/module`：PASS
+- commit `770ba53` 已推送
+
+### 本阶段性能（取 7 轮最小值，Android proot arm64）
+```
+arith        1714 ns/op     prop get     448 ns/op
+prop set      782 ns/op     array idx    576 ns/op
+fn call      2202 ns/op     closure call 1376 ns/op
+method call  1134 ns/op     obj literal  3961 ns/op
+string concat 2384 ns/op    fib(20)      1069 ns/op
+```
+对象字面量经过 shape 预置 + `OP_INIT_PROP` 从 4993 → 3961 ns。
+
+### 接下来（性能，差距仍大）
+1. `obj literal` / `prop set`：仍在写 `Properties` map 做兼容镜像。要移除必须先把
+   `HasOwn`/`Keys`/代理路径全部迁到槽位——**上一次尝试直接删镜像导致 9 个测试失败**，
+   必须分步迁移、每步跑全量测试。
+2. `fn call` 2202ns：`acquireFrame` 池化已存在，热点在参数拷贝与帧字段清零。
+3. **JIT**：`pkg/jit/baseline.go` 目前是 Go 闭包链，比解释器还慢，需要重做或降级处理。
+4. 分代 GC、test262 接入仍未开始。
