@@ -3,23 +3,37 @@ package main
 import (
 	"fmt"
 
+	"github.com/samaidev/samengine/pkg/compiler"
+	"github.com/samaidev/samengine/pkg/parser"
 	"github.com/samaidev/samengine/pkg/vm"
 )
 
 func main() {
-	v := vm.New()
-	cases := []string{
-		`class A{ static { A.v=8 } } A.v`,
-		`class A{ static x=1; static { A.x = A.x + 41 } } A.x`,
-		`class A{ static { this.k = "hi" } } A.k`,
+	srcs := []string{
 		`class A{ #p=1; get(){return this.#p} } new A().get()`,
+		`class A{ x=1; get(){return this.x} } new A().get()`,
+		`class A{ #p=1; get(){return this.#p} }`,
 	}
-	for _, s := range cases {
-		r, err := v.Run(s)
+	for _, src := range srcs {
+		fmt.Println("=== " + src)
+		p := parser.New(src)
+		prog, err := p.ParseProgram()
 		if err != nil {
-			fmt.Printf("%-46s ERR %v\n", s, err)
+			fmt.Println("  parse error:", err)
 			continue
 		}
-		fmt.Printf("%-46s => %s\n", s, r.String())
+		c := compiler.New()
+		_ = c
+		_ = prog
+		// Use the VM's own compile entry point so we see exactly what runs.
+		bf, err := vm.CompileProgram(prog)
+		if err != nil {
+			fmt.Println("  compile error:", err)
+			continue
+		}
+		fmt.Println("  consts:", bf.Constants)
+		for i, ins := range bf.Code {
+			fmt.Printf("   %3d %-24v A=%v B=%v\n", i, ins.Op, ins.A, ins.B)
+		}
 	}
 }

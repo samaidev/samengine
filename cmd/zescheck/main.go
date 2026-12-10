@@ -32,6 +32,8 @@ func main() {
 		{"class field", `class A{ x=5; get(){return this.x} } new A().get()`, "5"},
 		{"class static field", `class A{ static v=3 } A.v`, "3"},
 		{"private field", `class A{ #p=1; get(){return this.#p} } new A().get()`, "1"},
+		{"private field writable", `class A{ #p=1; set(v){this.#p=v} get(){return this.#p} } var a=new A(); a.set(9); a.get()`, "9"},
+		{"private not enumerable", `class A{ #p=1 } Object.keys(new A()).length`, "1"},
 		{"static block", `class A{ static { A.v=8 } } A.v`, "8"},
 		{"error cause", `try{ throw new Error("x",{cause:7}) }catch(e){ e.cause }`, "7"},
 		{"top-level await-ish", `async function f(){ return 1 }; f() instanceof Promise`, "true"},

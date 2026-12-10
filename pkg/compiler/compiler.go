@@ -1002,6 +1002,30 @@ func (c *Compiler) compileClass(n *ast.ClassDeclaration) {
 		c.emit(bytecode.OP_CALL_METHOD, 0, 0) // no args forwarded
 		c.emit(bytecode.OP_POP, 0, 0)
 	}
+	// Instance fields belong to the object, not the prototype: they are
+	// initialised here, in declaration order, right before the constructor
+	// returns. Doing it on the prototype would make every instance share one
+	// value, and a private field read before any write would see the sharer.
+	for _, f := range n.Body.Methods {
+		if f.Static || f.Kind != "field" {
+			continue
+		}
+		ident, ok := f.Key.(*ast.Identifier)
+		if !ok {
+			continue
+		}
+		c.emit(bytecode.OP_PUSH_THIS, 0, 0)
+		if f.Init != nil {
+			c.compileExpression(f.Init)
+		} else {
+			c.emit(bytecode.OP_PUSH_UNDEFINED, 0, 0)
+		}
+		nameIdx := c.emitString(ident.Name)
+		ic := c.allocICSlot()
+		c.emitWithIC(bytecode.OP_SET_PROPERTY, nameIdx, 0, ic)
+		c.emit(bytecode.OP_POP, 0, 0)
+	}
+
 	c.emit(bytecode.OP_PUSH_THIS, 0, 0) // return `this`
 	c.emit(bytecode.OP_RETURN, 0, 0)
 	c.fn = prevFn

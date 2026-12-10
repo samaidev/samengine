@@ -19,6 +19,18 @@ import (
 	"github.com/samaidev/samengine/pkg/value"
 )
 
+// push stores v at the top of the evaluation stack, growing it when needed.
+// The static depth estimate in exec.go is only a hint; a wrong guess must
+// never panic, it just costs one allocation.
+func (ctx *ExecContext) push(v value.Value) {
+	if ctx.SP >= len(ctx.Stack) {
+		grown := make([]value.Value, len(ctx.Stack)*2+8)
+		copy(grown, ctx.Stack)
+		ctx.Stack = grown
+	}
+	ctx.push(v)
+}
+
 // BaselineEntry is a compiled baseline JIT function.
 // It takes a frame (locals, stack) and executes the compiled code.
 type BaselineEntry struct {
@@ -149,60 +161,52 @@ func (b *BaselineCompiler) compileStep(ins bytecode.Instruction, entry *Baseline
 	case bytecode.OP_PUSH_STRING:
 		v := entry.constants[ins.Operand]
 		return func(bl *BaselineEntry, ctx *ExecContext) int {
-			ctx.Stack[ctx.SP] = v
-			ctx.SP++
+			ctx.push(v)
 			return pc + 1
 		}
 
 	case bytecode.OP_PUSH_FLOAT:
 		v := entry.constants[ins.Operand]
 		return func(bl *BaselineEntry, ctx *ExecContext) int {
-			ctx.Stack[ctx.SP] = v
-			ctx.SP++
+			ctx.push(v)
 			return pc + 1
 		}
 
 	case bytecode.OP_PUSH_INT:
 		n := value.Number(float64(ins.Operand))
 		return func(bl *BaselineEntry, ctx *ExecContext) int {
-			ctx.Stack[ctx.SP] = n
-			ctx.SP++
+			ctx.push(n)
 			return pc + 1
 		}
 
 	case bytecode.OP_PUSH_TRUE:
 		return func(bl *BaselineEntry, ctx *ExecContext) int {
-			ctx.Stack[ctx.SP] = value.True()
-			ctx.SP++
+			ctx.push(value.True())
 			return pc + 1
 		}
 
 	case bytecode.OP_PUSH_FALSE:
 		return func(bl *BaselineEntry, ctx *ExecContext) int {
-			ctx.Stack[ctx.SP] = value.False()
-			ctx.SP++
+			ctx.push(value.False())
 			return pc + 1
 		}
 
 	case bytecode.OP_PUSH_NULL:
 		return func(bl *BaselineEntry, ctx *ExecContext) int {
-			ctx.Stack[ctx.SP] = value.Null()
-			ctx.SP++
+			ctx.push(value.Null())
 			return pc + 1
 		}
 
 	case bytecode.OP_PUSH_UNDEFINED:
 		return func(bl *BaselineEntry, ctx *ExecContext) int {
-			ctx.Stack[ctx.SP] = value.Undefined()
-			ctx.SP++
+			ctx.push(value.Undefined())
 			return pc + 1
 		}
 
 	case bytecode.OP_LOAD_LOCAL:
 		slot := int(ins.Operand)
 		return func(bl *BaselineEntry, ctx *ExecContext) int {
-			ctx.Stack[ctx.SP] = ctx.Locals[slot]
-			ctx.SP++
+			ctx.push(ctx.Locals[slot])
 			return pc + 1
 		}
 
@@ -220,10 +224,10 @@ func (b *BaselineCompiler) compileStep(ins bytecode.Instruction, entry *Baseline
 			return pc + 1
 		}
 
+
 	case bytecode.OP_DUP:
 		return func(bl *BaselineEntry, ctx *ExecContext) int {
-			ctx.Stack[ctx.SP] = ctx.Stack[ctx.SP-1]
-			ctx.SP++
+			ctx.push(ctx.Stack[ctx.SP-1])
 			return pc + 1
 		}
 
@@ -438,8 +442,7 @@ func (b *BaselineCompiler) compileStep(ins bytecode.Instruction, entry *Baseline
 				elements[j] = ctx.Stack[ctx.SP]
 			}
 			arr := value.NewArray(elements)
-			ctx.Stack[ctx.SP] = value.ObjectVal(arr)
-			ctx.SP++
+			ctx.push(value.ObjectVal(arr))
 			return pc + 1
 		}
 
@@ -469,7 +472,19 @@ func (b *BaselineCompiler) compileStep(ins bytecode.Instruction, entry *Baseline
 // Returns the result value and a fallback flag (true if interpreter should take over).
 func (bl *BaselineEntry) Execute(ctx *ExecContext) (value.Value, bool) {
 	ctx.PC = 0
+	trace := 0
 	for ctx.PC >= 0 && ctx.PC < len(bl.steps) {
+		if trace < 60 {
+			iStr, nStr := "?", "?"
+			if len(ctx.Locals) > 3 {
+				iStr = ctx.Locals[3].String()
+			}
+			if len(ctx.Locals) > 0 {
+				nStr = ctx.Locals[0].String()
+			}
+			println("[JIT] pc=", ctx.PC, "sp=", ctx.SP, "i=", iStr, "n=", nStr)
+			trace++
+		}
 		next := bl.steps[ctx.PC](bl, ctx)
 		if next == -1 {
 			// Normal return

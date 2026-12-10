@@ -144,6 +144,9 @@ const (
 	// Increment/Decrement
 	INC // ++
 	DEC // --
+
+	// PRIVATE_NAME is a class private member (#name) emitted as one token.
+	PRIVATE_NAME // #name
 )
 
 var keywords = map[string]TokenKind{

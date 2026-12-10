@@ -794,19 +794,44 @@ func (o *Object) Keys() []string {
 		for i := range o.ArrayData {
 			keys = append(keys, strconv.Itoa(i))
 		}
-		keys = append(keys, o.PropertyOrder...)
+		keys = append(keys, enumerable(o.PropertyOrder, nil)...)
 		return keys
 	}
-	if o.deletedProps == nil {
+	if o.deletedProps == nil && !o.hasPrivateProps() {
 		return o.PropertyOrder
 	}
-	out := make([]string, 0, len(o.PropertyOrder))
-	for _, k := range o.PropertyOrder {
-		if _, gone := o.deletedProps[k]; !gone {
-			out = append(out, k)
+	return enumerable(o.PropertyOrder, o)
+}
+
+// enumerable filters a key list the way Object.keys must see it: removed keys
+// disappear, and class private members (stored under their "#name" key because
+// this runtime has no separate private slot) are never enumerated.
+func enumerable(order []string, o *Object) []string {
+	out := make([]string, 0, len(order))
+	for _, k := range order {
+		if len(k) > 0 && k[0] == '#' {
+			continue
 		}
+		if o != nil && o.deletedProps != nil {
+			if _, gone := o.deletedProps[k]; gone {
+				continue
+			}
+		}
+		out = append(out, k)
 	}
 	return out
+}
+
+// hasPrivateProps reports whether any key in the shape is a private name.
+func (o *Object) hasPrivateProps() bool {
+	if o.HiddenClass != nil {
+		for _, n := range o.HiddenClass.PropertyNames {
+			if len(n) > 0 && n[0] == '#' {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // HiddenClass represents V8-style hidden classes for object shape optimization.

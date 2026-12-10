@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"time"
 
 	"github.com/samaidev/samengine/pkg/bytecode"
 	"github.com/samaidev/samengine/pkg/compiler"
@@ -23,34 +22,28 @@ func main() {
 		}
 	}
 	if target == nil {
-		fmt.Println("no nested fn")
+		fmt.Println("no fn")
 		return
 	}
+	fmt.Printf("locals=%d params=%d stackDepth=%d\n", target.LocalCount, target.ParamCount, target.StackDepth)
 
 	bc := jit.NewBaselineCompiler()
-	args := []value.Value{value.Number(1000)}
-
-	// warm past the 30-call threshold
-	for i := 0; i < 40; i++ {
-		bc.TryExecute(target, value.Undefined(), args, nil)
+	b := bc.Compile(target)
+	if b == nil {
+		fmt.Println("compile returned nil")
+		return
 	}
-	compiled, _ := bc.Stats()
-	fmt.Printf("compiled=%d\n", compiled)
+	fmt.Println("entry:", b.String())
 
-	best := time.Hour
-	var res value.Value
-	fallbacks := 0
-	for i := 0; i < 300; i++ {
-		t := time.Now()
-		r, _, ok := bc.TryExecute(target, value.Undefined(), args, nil)
-		if d := time.Since(t); d < best {
-			best = d
-		}
-		if !ok {
-			fallbacks++
-		}
-		res = r
+	locals := make([]value.Value, target.LocalCount)
+	locals[0] = value.Number(3) // n = 3 ; expect s = 0+1-1 + 2+2-1 + 4+3-1 = 0+3+6 = 9
+	ctx := &jit.ExecContext{
+		Stack:  make([]value.Value, 64),
+		Locals: locals,
+		This:   value.Undefined(),
 	}
-	fmt.Printf("jit  best %8.2f us  result=%s  fallbacks=%d\n",
-		float64(best.Nanoseconds())/1000, res.String(), fallbacks)
+	fmt.Println("executing with n=3 (expect s=9) ...")
+	res, fb := b.Execute(ctx)
+	fmt.Printf("result=%s fallback=%v pc=%d sp=%d locals=%v\n",
+		res.String(), fb, ctx.PC, ctx.SP, ctx.Locals)
 }

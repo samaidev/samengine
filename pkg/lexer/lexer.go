@@ -570,6 +570,19 @@ func (l *Lexer) scanPunctuator(line, col int) token.Token {
 	case '~':
 		l.advance()
 		return l.makeToken(token.TILDE, "~", line, col)
+	case '#':
+		// Private class member name: `#p` lexes as a single PRIVATE_NAME
+		// token so the parser never has to stitch the sigil onto an
+		// identifier, and `#` alone stays illegal.
+		l.advance()
+		if !isIdentStart(l.peek(0)) {
+			return l.makeToken(token.ILLEGAL, "#", line, col)
+		}
+		start := l.pos
+		for isIdentPart(l.peek(0)) {
+			l.advance()
+		}
+		return l.makeToken(token.PRIVATE_NAME, l.src[start:l.pos], line, col)
 	}
 
 	l.advance()

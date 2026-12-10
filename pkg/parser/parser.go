@@ -321,10 +321,18 @@ func (p *Parser) parseVariableDeclaration() *ast.VariableDeclaration {
 }
 
 func (p *Parser) parseIdentifier() *ast.Identifier {
+	pos := p.pos()
+	// ES2022 private names: the lexer strips the sigil, so put it back here.
+	// Everything downstream then sees "#p" as an ordinary property key and
+	// the compiler is the only place that decides how private those are.
+	if p.current.Kind == token.PRIVATE_NAME {
+		name := "#" + p.current.Value
+		p.advance()
+		return &ast.Identifier{BasePos: ast.BasePos{Loc: pos}, Name: name}
+	}
 	if p.current.Kind != token.IDENT {
 		p.errorf("expected identifier, got %s", p.current.Kind)
 	}
-	pos := p.pos()
 	name := p.current.Value
 	p.advance()
 	return &ast.Identifier{BasePos: ast.BasePos{Loc: pos}, Name: name}
@@ -532,6 +540,13 @@ func (p *Parser) parseMethodDefinition() *ast.MethodDefinition {
 		p.advance()
 		key = p.parseAssignmentExpression()
 		p.expect(token.RBRACKET)
+	} else if p.current.Kind == token.PRIVATE_NAME {
+		// The lexer hands back the name without the sigil; put it back so the
+		// key is a stable "#name" and cannot collide with a public property.
+		// (`loc` comes from the token so error positions stay meaningful.)
+		name := "#" + p.current.Value
+		p.advance()
+		key = &ast.Identifier{BasePos: ast.BasePos{Loc: pos}, Name: name}
 	} else {
 		key = p.parseIdentifier()
 	}
@@ -1557,7 +1572,12 @@ func (p *Parser) parseCallAndMember(expr ast.Expression) ast.Expression {
 			p.advance()
 			// Allow keywords as property names after dot (e.g., obj.delete, obj.class)
 			var prop *ast.Identifier
-			if p.current.Kind == token.IDENT {
+			if p.current.Kind == token.PRIVATE_NAME {
+				// this.#p -> member named "#p", matching the class-body key.
+				privName := "#" + p.current.Value
+				prop = &ast.Identifier{BasePos: ast.BasePos{Loc: p.pos()}, Name: privName}
+				p.advance()
+			} else if p.current.Kind == token.IDENT {
 				prop = p.parseIdentifier()
 			} else {
 				// Use the literal value of the keyword as property name

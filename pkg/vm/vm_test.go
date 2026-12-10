@@ -940,6 +940,51 @@ func TestClassStaticBlockOrder(t *testing.T) {
 	if result.Number() != 42 { t.Errorf("got %v, want 42", result.Number()) }
 }
 
+func TestClassPrivateField(t *testing.T) {
+	v := New()
+	result, err := v.Run(`
+		class A { #p = 1; get() { return this.#p } }
+		new A().get()
+	`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.Number() != 1 { t.Errorf("got %v, want 1", result.Number()) }
+}
+
+func TestClassPrivateFieldWritable(t *testing.T) {
+	v := New()
+	result, err := v.Run(`
+		class A { #p = 1; set(v) { this.#p = v } get() { return this.#p } }
+		var a = new A(); a.set(9); a.get()
+	`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.Number() != 9 { t.Errorf("got %v, want 9", result.Number()) }
+}
+
+func TestClassInstanceFieldPerObject(t *testing.T) {
+	v := New()
+	result, err := v.Run(`
+		class A { n = 0 }
+		var a = new A(); var b = new A();
+		a.n = 5;
+		a.n + "," + b.n
+	`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.String() != "5,0" {
+		t.Errorf("got %v, want 5,0 (fields must not be shared via the prototype)", result.String())
+	}
+}
+
+func TestClassInstanceFieldInit(t *testing.T) {
+	v := New()
+	result, err := v.Run(`
+		class A { x = 3; y = this.x * 2 }
+		var a = new A();
+		a.x + "," + a.y
+	`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.String() != "3,6" { t.Errorf("got %v, want 3,6", result.String()) }
+}
+
 func TestObjectCreate(t *testing.T) {
 	v := New()
 	result, err := v.Run(`
