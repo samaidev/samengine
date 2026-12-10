@@ -1191,6 +1191,41 @@ func TestObjectFreeze(t *testing.T) {
 	if r.Number() != 1 { t.Errorf("got %v, want 1 (frozen)", r.Number()) }
 }
 
+func TestRestDestructuring(t *testing.T) {
+	v := New()
+	r, err := v.Run(`var [a, ...b] = [1,2,3,4]; a + "," + b.join(",")`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.String() != "1,2,3,4" { t.Errorf("got %v, want 1,2,3,4", r.String()) }
+}
+
+func TestStringSpread(t *testing.T) {
+	v := New()
+	r, err := v.Run(`[..."hello"].join(",")`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.String() != "h,e,l,l,o" { t.Errorf("got %v, want h,e,l,l,o", r.String()) }
+}
+
+func TestObjectDestructuringDefault(t *testing.T) {
+	v := New()
+	r, err := v.Run(`var {a=1, b=2} = {a:10}; a + "," + b`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.String() != "10,2" { t.Errorf("got %v, want 10,2", r.String()) }
+}
+
+func TestNumberToPrecision(t *testing.T) {
+	v := New()
+	r, err := v.Run(`(3.14159).toPrecision(3)`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.String() != "3.14" { t.Errorf("got %v, want 3.14", r.String()) }
+}
+
+func TestArrayFromWithMap(t *testing.T) {
+	v := New()
+	r, err := v.Run(`Array.from([1,2,3], function(x){return x*2}).join(",")`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.String() != "2,4,6" { t.Errorf("got %v, want 2,4,6", r.String()) }
+}
+
 func TestReflectGet(t *testing.T) {
 	v := New()
 	r, err := v.Run(`var obj = { a: 1, b: 2 };

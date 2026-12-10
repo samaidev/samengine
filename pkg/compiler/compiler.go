@@ -527,6 +527,17 @@ func (c *Compiler) compileDestructuring(pattern ast.Expression) {
 				if !ok2 {
 					slot = c.currentScope().declare(val.Name)
 				}
+				if prop.Default != nil {
+					// Stack: [extractedValue]
+					// If undefined, replace with default
+					c.emit(bytecode.OP_DUP, 0, 0)          // [val, val]
+					jumpNotUndef := c.emit(bytecode.OP_JUMP_IF_NOT_UNDEF, 0, 0) // pops top, jumps if not undef -> [val]
+					// Was undefined: [undefined]
+					c.emit(bytecode.OP_POP, 0, 0)           // []
+					c.compileExpression(prop.Default)       // [default]
+					c.fn.Patch(jumpNotUndef, int32(c.fn.CurrentPC()))
+					// Now stack has either original value or default
+				}
 				c.emit(bytecode.OP_STORE_LOCAL, int32(slot), 0)
 			case *ast.ObjectPattern:
 				c.compileDestructuring(val)

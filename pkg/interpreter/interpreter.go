@@ -847,6 +847,11 @@ func (i *Interpreter) execute() (value.Value, error) {
 			if !v.ToBoolean() {
 				frame.pc = int(ins.Operand)
 			}
+		case bytecode.OP_JUMP_IF_NOT_UNDEF:
+			v := i.pop()
+			if v.Type() != value.TypeUndefined {
+				frame.pc = int(ins.Operand)
+			}
 		case bytecode.OP_JUMP_IF_NULL:
 			v := i.pop()
 			if v.IsNullOrUndefined() {
@@ -1673,7 +1678,19 @@ func (i *Interpreter) execute() (value.Value, error) {
 
 		case bytecode.OP_SPREAD:
 			v := i.pop()
-			if v.IsObject() {
+			if v.IsString() {
+				s := v.ToString()
+				if len(i.stack) > 0 && i.stack[i.sp-1].IsObject() && i.stack[i.sp-1].Object().IsArray {
+					arr := i.stack[i.sp-1].Object()
+					for _, ch := range s {
+						arr.ArrayData = append(arr.ArrayData, value.String(string(ch)))
+					}
+				} else {
+					for _, ch := range s {
+						i.push(value.String(string(ch)))
+					}
+				}
+			} else if v.IsObject() {
 				obj := v.Object()
 				if obj.IsArray {
 					// Append elements to the array on stack (below v)
@@ -2494,6 +2511,26 @@ func (i *Interpreter) getNumberProperty(num value.Value, name string) value.Valu
 		return value.FunctionVal(value.NewFunction("valueOf",
 			func(this value.Value, args []value.Value) value.Value {
 				return this
+			}))
+	case "toPrecision":
+		return value.FunctionVal(value.NewFunction("toPrecision",
+			func(this value.Value, args []value.Value) value.Value {
+				n := this.ToNumber()
+				if len(args) > 0 {
+					prec := int(args[0].ToNumber())
+					return value.String(strconv.FormatFloat(n, 'g', prec, 64))
+				}
+				return value.String(strconv.FormatFloat(n, 'g', -1, 64))
+			}))
+	case "toExponential":
+		return value.FunctionVal(value.NewFunction("toExponential",
+			func(this value.Value, args []value.Value) value.Value {
+				n := this.ToNumber()
+				if len(args) > 0 {
+					prec := int(args[0].ToNumber())
+					return value.String(strconv.FormatFloat(n, 'e', prec, 64))
+				}
+				return value.String(strconv.FormatFloat(n, 'e', -1, 64))
 			}))
 	}
 	return value.Undefined()

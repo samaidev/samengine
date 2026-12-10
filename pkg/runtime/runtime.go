@@ -443,7 +443,20 @@ func NewRealm() *Realm {
 				return r.newArrayWithProto(nil)
 			}
 			if args[0].IsObject() && args[0].Object().IsArray {
-				return r.newArrayWithProto(args[0].Object().ArrayData)
+				src := args[0].Object().ArrayData
+				if len(args) > 1 && args[1].IsFunction() {
+					mapFn := args[1].Function()
+					mapped := make([]value.Value, len(src))
+					for i, v := range src {
+						if mapFn.IsNative {
+							mapped[i] = mapFn.Native(value.Undefined(), []value.Value{v, value.Number(float64(i))})
+						} else {
+							mapped[i] = r.CallFunc(value.FunctionVal(mapFn), value.Undefined(), v, value.Number(float64(i)))
+						}
+					}
+					return r.newArrayWithProto(mapped)
+				}
+				return r.newArrayWithProto(src)
 			}
 			if args[0].IsString() {
 				s := args[0].String()
@@ -2305,6 +2318,29 @@ func NewRealm() *Realm {
 				return r.CallFunc(args[0], value.ObjectVal(obj), callArgs...)
 			}
 			return value.Undefined()
+		})))
+	reflectObj.Set("defineProperty", value.FunctionVal(value.NewFunction("defineProperty",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) < 3 || !args[0].IsObject() {
+				return value.Bool(false)
+			}
+			target := args[0].Object()
+			name := ""
+			if len(args) > 1 { name = args[1].ToString() }
+			if len(args) > 2 && args[2].IsObject() {
+				desc := args[2].Object()
+				if v, ok := desc.Get("value"); ok {
+					target.Set(name, v)
+				}
+			}
+			return value.Bool(true)
+		})))
+	reflectObj.Set("isExtensible", value.FunctionVal(value.NewFunction("isExtensible",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) > 0 && args[0].IsObject() {
+				return value.Bool(args[0].Object().Extensible)
+			}
+			return value.Bool(false)
 		})))
 	r.Global.Properties["Reflect"] = value.ObjectVal(reflectObj)
 
