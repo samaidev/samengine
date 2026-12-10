@@ -975,13 +975,12 @@ func (i *Interpreter) execute() (value.Value, error) {
 				}
 				if fn.Closure != nil {
 					if bf, ok := fn.Closure.Bytecode.(*bytecode.Function); ok {
-						newFrame := &Frame{
-							fn:      bf,
-							pc:      0,
-							locals:  make([]value.Value, bf.LocalCount),
-							thisVal: value.Undefined(),
-							stackBase: i.sp,
-						}
+						base := i.sp
+						// Same pooled frame as the direct call path: building a
+						// Frame plus its locals slice per activation dominated
+						// allocation here too.
+						newFrame := i.acquireFrame(bf)
+						newFrame.stackBase = base
 						for j := 0; j < bf.ParamCount && j < len(args); j++ {
 							newFrame.locals[j] = args[j]
 						}
@@ -1018,15 +1017,19 @@ func (i *Interpreter) execute() (value.Value, error) {
 			}
 			fn := callee.Function()
 			if fn.IsNative {
+				// The arguments already sit contiguously on the stack, so hand
+				// the callee a view instead of copying them into a fresh slice.
+				// Native builtins only read args, and the result is written to
+				// the slot *below* argsStart, so the view stays valid.
 				var args []value.Value
 				if argCount == 0 {
 					args = zeroArgs
 				} else {
-					args = make([]value.Value, argCount)
-					copy(args, i.stack[argsStart:argsStart+argCount])
+					args = i.stack[argsStart : argsStart+argCount]
 				}
+				res := fn.Native(value.Undefined(), args)
 				i.sp = argsStart
-				i.push(fn.Native(value.Undefined(), args))
+				i.push(res)
 				frame = i.currentFrame()
 				code = frame.fn.Instructions
 				continue
