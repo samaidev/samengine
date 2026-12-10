@@ -573,6 +573,11 @@ func (o *Object) Set(name string, v Value) {
 			return
 		}
 	}
+	if o.deletedProps != nil {
+		if _, gone := o.deletedProps[name]; gone {
+			delete(o.deletedProps, name)
+		}
+	}
 	// HiddenClass fast path: if property exists in hidden class, use slot
 	if o.HiddenClass != nil {
 		if slot := o.HiddenClass.SlotFor(name); slot >= 0 {
