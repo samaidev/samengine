@@ -22,10 +22,10 @@ type Realm struct {
 	String     *value.Object
 	Number     *value.Object
 	Boolean    *value.Object
-	Error      *value.Object
-	TypeError  *value.Object
-	RangeError *value.Object
-	SyntaxError *value.Object
+	Error      *value.Function
+	TypeError  *value.Function
+	RangeError *value.Function
+	SyntaxError *value.Function
 	Math       *value.Object
 	JSON       *value.Object
 	Date       *value.Object
@@ -1333,10 +1333,10 @@ func NewRealm() *Realm {
 	r.Global.Properties["String"] = value.ObjectVal(r.String)
 	r.Global.Properties["Number"] = value.ObjectVal(r.Number)
 	r.Global.Properties["Boolean"] = value.ObjectVal(r.Boolean)
-	r.Global.Properties["Error"] = value.ObjectVal(r.Error)
-	r.Global.Properties["TypeError"] = value.ObjectVal(r.TypeError)
-	r.Global.Properties["RangeError"] = value.ObjectVal(r.RangeError)
-	r.Global.Properties["SyntaxError"] = value.ObjectVal(r.SyntaxError)
+	r.Global.Properties["Error"] = value.FunctionVal(r.Error)
+	r.Global.Properties["TypeError"] = value.FunctionVal(r.TypeError)
+	r.Global.Properties["RangeError"] = value.FunctionVal(r.RangeError)
+	r.Global.Properties["SyntaxError"] = value.FunctionVal(r.SyntaxError)
 	r.Global.Properties["Math"] = value.ObjectVal(r.Math)
 	r.JSON.Properties["parse"] = value.FunctionVal(value.NewFunction("parse",
 		func(this value.Value, args []value.Value) value.Value {
@@ -1918,6 +1918,10 @@ func NewRealm() *Realm {
 			if fn.IsNative {
 				return fn.Native(thisArg, callArgs)
 			}
+			// Use CallFunc for bytecode functions
+			if r.CallFunc != nil {
+				return r.CallFunc(args[0], thisArg, callArgs...)
+			}
 			return value.Undefined()
 		})))
 	reflectObj.Set("construct", value.FunctionVal(value.NewFunction("construct",
@@ -1925,15 +1929,29 @@ func NewRealm() *Realm {
 			if len(args) < 1 || !args[0].IsFunction() {
 				return value.Undefined()
 			}
-			// Simplified: just call the function with new
 			fn := args[0].Function()
-			thisArg := value.Undefined()
 			var callArgs []value.Value
 			if len(args) > 1 && args[1].IsObject() && args[1].Object().IsArray {
 				callArgs = args[1].Object().ArrayData
 			}
 			if fn.IsNative {
-				return fn.Native(thisArg, callArgs)
+				obj := value.NewObject()
+				if proto, ok := fn.Properties["prototype"]; ok && proto.IsObject() {
+					obj.Prototype = proto.Object()
+				}
+				result := fn.Native(value.ObjectVal(obj), callArgs)
+				if result.IsObject() {
+					return result
+				}
+				return value.ObjectVal(obj)
+			}
+			// Use CallFunc for bytecode functions with thisArg as new object
+			if r.CallFunc != nil {
+				obj := value.NewObject()
+				if proto, ok := fn.Properties["prototype"]; ok && proto.IsObject() {
+					obj.Prototype = proto.Object()
+				}
+				return r.CallFunc(args[0], value.ObjectVal(obj), callArgs...)
 			}
 			return value.Undefined()
 		})))
@@ -2385,26 +2403,48 @@ func rejectPromise(p *value.Object, reason value.Value, r *Realm) {
 	}
 }
 
-func makeErrorConstructor(name string) *value.Object {
-	ctor := value.NewObject()
-	ctor.Class = "Function"
-	ctor.IsCallable = true
+func makeErrorConstructor(name string) *value.Function {
 	proto := value.NewObject()
 	proto.Class = "Error"
 	proto.Properties["name"] = value.String(name)
 	proto.Properties["message"] = value.String("")
-	ctor.Set("prototype", value.ObjectVal(proto))
-	ctor.Properties["constructor"] = value.FunctionVal(value.NewFunction(name,
+	proto.Properties["toString"] = value.FunctionVal(value.NewFunction("toString",
+		func(this value.Value, args []value.Value) value.Value {
+			obj := this
+			if obj.IsObject() {
+				nameVal, hasName := obj.Object().Properties["name"]
+				msgVal, hasMsg := obj.Object().Properties["message"]
+				n := name
+				if hasName && nameVal.IsString() {
+					n = nameVal.String()
+				}
+				m := ""
+				if hasMsg && msgVal.IsString() {
+					m = msgVal.String()
+				}
+				if m == "" {
+					return value.String(n)
+				}
+				return value.String(n + ": " + m)
+			}
+			return value.String(name)
+		}))
+	fn := value.NewFunction(name,
 		func(this value.Value, args []value.Value) value.Value {
 			err := value.NewObject()
 			err.Class = "Error"
 			err.Prototype = proto
-			if len(args) > 0 {
-				err.Set("message", args[0])
+			err.Properties["name"] = value.String(name)
+			if len(args) > 0 && !args[0].IsUndefined() {
+				err.Properties["message"] = args[0]
+			} else {
+				err.Properties["message"] = value.String("")
 			}
 			return value.ObjectVal(err)
-		}))
-	return ctor
+		})
+	fn.Properties["prototype"] = value.ObjectVal(proto)
+	proto.Properties["constructor"] = value.FunctionVal(fn)
+	return fn
 }
 
 func jsonStringify(v value.Value) string {

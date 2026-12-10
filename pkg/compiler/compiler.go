@@ -16,6 +16,7 @@ type Compiler struct {
 	floatPool   map[float64]int32
 	breakTargets [][]int
 	icCounter   int32
+	superSlot    int // slot for parent class in class with extends
 }
 
 // Scope tracks variable bindings in a lexical scope.
@@ -599,6 +600,13 @@ func (c *Compiler) compileSwitch(n *ast.SwitchStatement) {
 }
 
 func (c *Compiler) compileClass(n *ast.ClassDeclaration) {
+	// Handle extends: compile super class and store in a slot
+	prevSuperSlot := c.superSlot
+	if n.SuperClass != nil {
+		c.compileExpression(n.SuperClass)
+		c.superSlot = c.currentScope().declare("__super__")
+		c.emit(bytecode.OP_STORE_LOCAL, int32(c.superSlot), 0)
+	}
 	subFn := bytecode.NewFunction(n.Name.Name, 0)
 	subFn.SelfSlot = -1
 	c.pushScope(true)
@@ -608,6 +616,7 @@ func (c *Compiler) compileClass(n *ast.ClassDeclaration) {
 	c.stringPool = make(map[string]int32)
 	c.floatPool = make(map[float64]int32)
 	c.fn = subFn
+	// Compile constructor body into the class function
 	for _, method := range n.Body.Methods {
 		if method.Kind == "constructor" {
 			for _, param := range method.Value.Params {
@@ -630,23 +639,61 @@ func (c *Compiler) compileClass(n *ast.ClassDeclaration) {
 	c.emit(bytecode.OP_PUSH_FUNC, idx, 0)
 	c.emit(bytecode.OP_DUP, 0, 0)
 	c.emit(bytecode.OP_NEW_OBJECT, 0, 0)
+	// Set instance methods on the prototype object
 	for _, method := range n.Body.Methods {
 		if method.Kind == "constructor" || method.Static { continue }
-		c.emit(bytecode.OP_DUP, 0, 0)
-		c.compileExpression(method.Value)
-		if ident, ok := method.Key.(*ast.Identifier); ok {
-			nameIdx := c.emitString(ident.Name)
-			ic2 := c.allocICSlot()
-		c.emitWithIC(bytecode.OP_SET_PROPERTY, nameIdx, 0, ic2)
-			c.emit(bytecode.OP_POP, 0, 0)
+		if method.Kind == "get" || method.Kind == "set" {
+			c.emit(bytecode.OP_DUP, 0, 0)
+			c.compileExpression(method.Value)
+			if ident, ok := method.Key.(*ast.Identifier); ok {
+				nameIdx := c.emitString(ident.Name)
+				if method.Kind == "get" {
+					c.emit(bytecode.OP_DEFINE_GETTER, nameIdx, 0)
+				} else {
+					c.emit(bytecode.OP_DEFINE_SETTER, nameIdx, 0)
+				}
+				c.emit(bytecode.OP_POP, 0, 0)
+			}
+		} else {
+			c.emit(bytecode.OP_DUP, 0, 0)
+			c.compileExpression(method.Value)
+			if ident, ok := method.Key.(*ast.Identifier); ok {
+				nameIdx := c.emitString(ident.Name)
+				c.emit(bytecode.OP_SET_PROPERTY, nameIdx, 0)
+				c.emit(bytecode.OP_POP, 0, 0)
+			}
 		}
 	}
 	protoIdx := c.emitString("prototype")
 	c.emit(bytecode.OP_SET_PROPERTY, protoIdx, 0)
 	c.emit(bytecode.OP_POP, 0, 0)
 	slot := c.currentScope().declare(n.Name.Name)
-	c.emit(bytecode.OP_PUSH_FUNC, idx, 0)
 	c.emit(bytecode.OP_STORE_LOCAL, int32(slot), 0)
+	// If extends, set up prototype chain: B.prototype.__proto__ = A.prototype
+	if n.SuperClass != nil {
+		c.emit(bytecode.OP_LOAD_LOCAL, int32(slot), 0)
+		protoIdx2 := c.emitString("prototype")
+		c.emit(bytecode.OP_GET_PROPERTY, protoIdx2, 0)
+		c.emit(bytecode.OP_LOAD_LOCAL, int32(c.superSlot), 0)
+		c.emit(bytecode.OP_GET_PROPERTY, protoIdx2, 0)
+		dunderProtoIdx := c.emitString("__proto__")
+		c.emit(bytecode.OP_SET_PROPERTY, dunderProtoIdx, 0)
+		c.emit(bytecode.OP_POP, 0, 0)
+	}
+	// Add static methods to the constructor function itself
+	for _, method := range n.Body.Methods {
+		if !method.Static || method.Kind == "constructor" { continue }
+		c.emit(bytecode.OP_LOAD_LOCAL, int32(slot), 0)
+		c.compileExpression(method.Value)
+		if ident, ok := method.Key.(*ast.Identifier); ok {
+			nameIdx := c.emitString(ident.Name)
+			ic3 := c.allocICSlot()
+			c.emitWithIC(bytecode.OP_SET_PROPERTY, nameIdx, 0, ic3)
+			c.emit(bytecode.OP_POP, 0, 0)
+		}
+	}
+	// Restore superSlot
+	c.superSlot = prevSuperSlot
 }
 
 func (c *Compiler) compileTemplateLiteral(n *ast.TemplateLiteral) {
@@ -999,6 +1046,14 @@ func (c *Compiler) compileAssignment(n *ast.AssignmentExpression) {
 					c.emit(bytecode.OP_SET_PROPERTY, idx, 0)
 				}
 			}
+		} else if pattern, ok := n.Left.(*ast.ArrayPattern); ok {
+			c.compileExpression(n.Right)
+			c.emit(bytecode.OP_DUP, 0, 0)
+			c.compileDestructuring(pattern)
+		} else if pattern, ok := n.Left.(*ast.ObjectPattern); ok {
+			c.compileExpression(n.Right)
+			c.emit(bytecode.OP_DUP, 0, 0)
+			c.compileDestructuring(pattern)
 		}
 		return
 	}
@@ -1099,6 +1154,30 @@ func (c *Compiler) compileCall(n *ast.CallExpression) {
 			c.fn.Patch(endJump, int32(c.fn.CurrentPC()))
 			return
 		}
+		// Check if this is a super.method() call
+		if _, isSuper := member.Object.(*ast.SuperExpression); isSuper && c.superSlot >= 0 {
+			// super.method(): push `this` as this binding, then get method from parent prototype
+			// Stack layout for OP_CALL_METHOD: [this, method, args...]
+			c.emit(bytecode.OP_PUSH_THIS, 0, 0) // [this]
+			c.emit(bytecode.OP_LOAD_LOCAL, int32(c.superSlot), 0) // [this, super]
+			protoStr := c.emitString("prototype")
+			c.emit(bytecode.OP_GET_PROPERTY, protoStr, 0) // [this, superProto]
+			if member.Computed {
+				c.compileExpression(member.Property)
+				c.emit(bytecode.OP_GET_ELEMENT, 0, 0)
+			} else {
+				nameIdx := c.emitString(member.Property.(*ast.Identifier).Name)
+				ic := c.allocICSlot()
+				c.emitWithIC(bytecode.OP_GET_PROPERTY, nameIdx, 0, ic)
+			}
+			// Stack: [this, method]
+			for _, arg := range n.Arguments {
+				c.compileExpression(arg)
+			}
+			// Stack: [this, method, args...]
+			c.emit(bytecode.OP_CALL_METHOD, int32(len(n.Arguments)), 0)
+			return
+		}
 		// Method call: push object as this, then get method
 		// Stack: [obj, method, args...]
 		c.compileExpression(member.Object)
@@ -1193,11 +1272,36 @@ func (c *Compiler) compileCallWithSpread(n *ast.CallExpression) {
 }
 
 func (c *Compiler) compileNew(n *ast.NewExpression) {
+	// Check for spread arguments
+	hasSpread := false
 	for _, arg := range n.Arguments {
-		c.compileExpression(arg)
+		if _, ok := arg.(*ast.SpreadElement); ok {
+			hasSpread = true
+			break
+		}
 	}
-	c.compileExpression(n.Callee)
-	c.emit(bytecode.OP_NEW, int32(len(n.Arguments)), 0)
+	if hasSpread {
+		// Build args array, then use OP_NEW with spread flag
+		c.emit(bytecode.OP_NEW_ARRAY, 0, 0)
+		for _, arg := range n.Arguments {
+			if spread, ok := arg.(*ast.SpreadElement); ok {
+				c.compileExpression(spread.Argument)
+				c.emit(bytecode.OP_SPREAD, 0, 0)
+			} else {
+				c.emit(bytecode.OP_DUP, 0, 0)
+				c.compileExpression(arg)
+				c.emit(bytecode.OP_ARRAY_PUSH, 0, 0)
+			}
+		}
+		c.compileExpression(n.Callee)
+		c.emit(bytecode.OP_NEW, int32(-1), 0) // -1 signals spread
+	} else {
+		for _, arg := range n.Arguments {
+			c.compileExpression(arg)
+		}
+		c.compileExpression(n.Callee)
+		c.emit(bytecode.OP_NEW, int32(len(n.Arguments)), 0)
+	}
 }
 
 func (c *Compiler) compileMember(n *ast.MemberExpression) {

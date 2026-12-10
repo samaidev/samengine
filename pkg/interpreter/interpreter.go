@@ -342,8 +342,8 @@ func (i *Interpreter) CallValue(fn value.Value, this value.Value, args ...value.
 				return value.Undefined()
 			}
 			// Restore frame state
-			i.frames[i.frameIdx] = savedFrame
 			savedFrame.pc = savedPC
+			i.frames[i.frameIdx] = savedFrame
 			return result
 		}
 	}
@@ -556,7 +556,6 @@ func (i *Interpreter) execute() (value.Value, error) {
 	for frame.pc < len(code) {
 		ins := code[frame.pc]
 		frame.pc++
-
 		switch ins.Op {
 		// --- Stack ---
 		case bytecode.OP_PUSH_UNDEFINED:
@@ -1165,7 +1164,7 @@ func (i *Interpreter) execute() (value.Value, error) {
 					continue
 				}
 				// Inline cache fast path
-				if o.HiddenClass != nil && ins.ICSlot >= 0 {
+				if o.HiddenClass != nil && !o.IsArray && ins.ICSlot > 0 {
 					ic := i.icSlot(ins.ICSlot)
 					if ic.HiddenClassID == o.HiddenClass.ID && ic.Slot >= 0 && ic.Slot < len(o.Slots) {
 						i.push(o.Slots[ic.Slot])
@@ -1189,34 +1188,36 @@ func (i *Interpreter) execute() (value.Value, error) {
 						continue
 					}
 				}
-				// Check prototype chain for getters
+				// Slow path
+				if v, ok := o.Get(name); ok {
+					i.push(v)
+					continue
+				}
+				// Check prototype chain for getters and regular properties
+				foundProto := false
 				proto := o.Prototype
-				for proto != nil {
+				for proto != nil && !foundProto {
 					if proto.Getters != nil {
 						if getter, ok := proto.Getters[name]; ok {
 							result := i.CallValue(value.FunctionVal(getter), obj)
 							i.push(result)
 							frame = i.currentFrame()
 							code = frame.fn.Instructions
-							continue
+							foundProto = true
+							break
 						}
+					}
+					if v, ok := proto.Get(name); ok {
+						i.push(v)
+						foundProto = true
+						break
 					}
 					proto = proto.Prototype
 				}
-				// Check for getter
-				if getter, ok := o.Get("__get_" + name); ok && getter.IsFunction() {
-					result := i.CallValue(getter, obj)
-					i.push(result)
-					frame = i.currentFrame()
-					code = frame.fn.Instructions
+				if foundProto {
 					continue
 				}
-				// Slow path
-				if v, ok := o.Get(name); ok {
-					i.push(v)
-				} else {
-					i.push(value.Undefined())
-				}
+				i.push(value.Undefined())
 			} else if obj.IsFunction() {
 				// Function properties (prototype, name, length, etc.)
 				fn := obj.Function()
@@ -1273,16 +1274,27 @@ func (i *Interpreter) execute() (value.Value, error) {
 			} else {
 				i.push(value.Undefined())
 			}
-		case bytecode.OP_SET_PROPERTY:
+			case bytecode.OP_SET_PROPERTY:
 			val := i.pop()
 			obj := i.pop()
 			name := frame.fn.Constants[ins.Operand].(string)
 			if obj.IsFunction() {
 				fn := obj.Function()
 				fn.Properties[name] = val
-				i.push(val)
+				// Don't push here - i.push(val) at end of case handles it
 			} else if obj.IsObject() {
 				o := obj.Object()
+				setterCalled := false
+				// __proto__ setter
+				if name == "__proto__" {
+					if val.IsObject() {
+						o.Prototype = val.Object()
+					} else if val.IsNull() {
+						o.Prototype = nil
+					}
+					i.push(val)
+					continue
+				}
 				// Proxy interception
 				if p := o.GetProxy(); p != nil {
 					if p.Handler != nil {
@@ -1321,22 +1333,17 @@ func (i *Interpreter) execute() (value.Value, error) {
 							i.push(val)
 							frame = i.currentFrame()
 							code = frame.fn.Instructions
-							continue
+							setterCalled = true
+							break
 						}
 					}
 					proto = proto.Prototype
 				}
-				// __proto__ accessor
-				if name == "__proto__" {
-					if o.Prototype != nil {
-						i.push(value.ObjectVal(o.Prototype))
-					} else {
-						i.push(value.Null())
-					}
+				if setterCalled {
 					continue
 				}
 				// Inline cache fast path
-				if o.HiddenClass != nil && ins.ICSlot >= 0 {
+				if o.HiddenClass != nil && !o.IsArray && ins.ICSlot > 0 {
 					ic := i.icSlot(ins.ICSlot)
 					if ic.HiddenClassID == o.HiddenClass.ID && ic.Slot >= 0 {
 						if ic.Slot < len(o.Slots) {
@@ -1359,8 +1366,8 @@ func (i *Interpreter) execute() (value.Value, error) {
 						continue
 					}
 				}
-				// Slow path
-				o.Set(name, val)
+					// Slow path
+					o.Set(name, val)
 			}
 			i.push(val)
 		case bytecode.OP_GET_ELEMENT:
@@ -1950,11 +1957,6 @@ func (i *Interpreter) execute() (value.Value, error) {
 				}
 			}
 			i.push(value.ObjectVal(reObj))
-		case bytecode.OP_HALT:
-			if i.sp > 0 {
-				return i.pop(), nil
-			}
-			return value.Undefined(), nil
 
 		// --- Modules (ESM) ---
 		case bytecode.OP_IMPORT:

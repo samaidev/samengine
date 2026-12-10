@@ -475,6 +475,10 @@ func (p *Parser) parseMethodDefinition() *ast.MethodDefinition {
 		RestParam: restParam,
 		Body:      body,
 	}
+	// Check if this is a constructor
+	if ident, ok := key.(*ast.Identifier); ok && ident.Name == "constructor" {
+		kind = "constructor"
+	}
 	return &ast.MethodDefinition{
 		BasePos: ast.BasePos{Loc: pos},
 		Kind:    kind,
@@ -990,6 +994,46 @@ func (p *Parser) parseYieldExpression() ast.Expression {
 	return &ast.YieldExpression{BasePos: ast.BasePos{Loc: pos}, Argument: arg, Delegate: delegate}
 }
 
+// convertToPattern converts an expression to a destructuring pattern for assignment targets
+func (p *Parser) convertToPattern(expr ast.Expression) ast.Expression {
+	switch e := expr.(type) {
+	case *ast.Identifier:
+		return e
+	case *ast.ArrayExpression:
+		pattern := &ast.ArrayPattern{BasePos: e.BasePos}
+		for _, elem := range e.Elements {
+			if elem == nil {
+				pattern.Elements = append(pattern.Elements, nil)
+			} else {
+				pattern.Elements = append(pattern.Elements, p.convertToPattern(elem))
+			}
+		}
+		return pattern
+	case *ast.ObjectExpression:
+		pattern := &ast.ObjectPattern{BasePos: e.BasePos}
+		for _, prop := range e.Properties {
+			if prop.Key != nil {
+				var keyIdent *ast.Identifier
+				if ident, ok := prop.Key.(*ast.Identifier); ok {
+					keyIdent = ident
+				} else if lit, ok := prop.Key.(*ast.Literal); ok {
+					keyIdent = &ast.Identifier{Name: lit.Value.(string)}
+				}
+				pp := ast.ObjectPatternProperty{Key: keyIdent}
+				if prop.Value != nil {
+					pp.Value = p.convertToPattern(prop.Value).(ast.Expression)
+				}
+				pattern.Properties = append(pattern.Properties, pp)
+			}
+		}
+		return pattern
+	case *ast.MemberExpression:
+		return e // member expressions are valid assignment targets
+	default:
+		return expr
+	}
+}
+
 func (p *Parser) parseAssignmentExpression() ast.Expression {
 	// Check for yield expression
 	if p.current.Kind == token.YIELD {
@@ -1037,7 +1081,7 @@ func (p *Parser) parseAssignmentExpression() ast.Expression {
 		return &ast.AssignmentExpression{
 			BasePos:  ast.BasePos{Loc: p.pos()},
 			Operator: op,
-			Left:     left,
+			Left:     p.convertToPattern(left),
 			Right:    right,
 		}
 	}

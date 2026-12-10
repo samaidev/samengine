@@ -1732,3 +1732,98 @@ func TestDivisionNotRegex(t *testing.T) {
 	if err != nil { t.Fatalf("error: %v", err) }
 	if r.Number() != 5 { t.Errorf("got %v, want 5", r.Number()) }
 }
+
+
+func TestClassMethod(t *testing.T) {
+	v := New()
+	result, err := v.Run("class A{m(){return 1}}; new A().m()")
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.Type() != value.TypeNumber || result.Number() != 1 {
+		t.Errorf("expected 1, got %v", result)
+	}
+}
+
+func TestClassConstructor(t *testing.T) {
+	v := New()
+	result, err := v.Run("class A{constructor(){this.x=42}; getX(){return this.x}}; new A().getX()")
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.Type() != value.TypeNumber || result.Number() != 42 {
+		t.Errorf("expected 42, got %v", result)
+	}
+}
+
+func TestClassStaticMethod(t *testing.T) {
+	v := New()
+	result, err := v.Run("class C{static method(){return 42}}; C.method()")
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.Type() != value.TypeNumber || result.Number() != 42 {
+		t.Errorf("expected 42, got %v", result)
+	}
+}
+
+func TestClassExtendsNoOverride(t *testing.T) {
+	v := New()
+	result, err := v.Run("class A{m(){return 1}}; class B extends A{}; new B().m()")
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.Type() != value.TypeNumber || result.Number() != 1 {
+		t.Errorf("expected 1, got %v", result)
+	}
+}
+
+func TestClassExtendsOverride(t *testing.T) {
+	v := New()
+	result, err := v.Run("class A{m(){return 1}}; class B extends A{m(){return 2}}; new B().m()")
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.Type() != value.TypeNumber || result.Number() != 2 {
+		t.Errorf("expected 2, got %v", result)
+	}
+}
+
+func TestClassGetter(t *testing.T) {
+	v := New()
+	result, err := v.Run("class A{get x(){return 42}}; new A().x")
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.Type() != value.TypeNumber || result.Number() != 42 {
+		t.Errorf("expected 42, got %v", result)
+	}
+}
+
+func TestClassSetter(t *testing.T) {
+	v := New()
+	result, err := v.Run("class A{set x(v){this._x=v}; get x(){return this._x}}; var a=new A(); a.x=10; a.x")
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.Type() != value.TypeNumber || result.Number() != 10 {
+		t.Errorf("expected 10, got %v", result)
+	}
+}
+
+func TestClassThisBinding(t *testing.T) {
+	v := New()
+	result, err := v.Run("class A{constructor(){this.val=10}; getVal(){return this.val}}; new A().getVal()")
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.Type() != value.TypeNumber || result.Number() != 10 {
+		t.Errorf("expected 10, got %v", result)
+	}
+}
+
+
+func TestClassSetterWithMultiplication(t *testing.T) {
+	v := New()
+	r, err := v.Run(`class A{set x(v){this._x=v*2}; get x(){return this._x}}; var a=new A(); a.x=5; a.x`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.Number() != 10 { t.Errorf("got %v, want 10", r.Number()) }
+}
+
+func TestClassEmptySetter(t *testing.T) {
+	v := New()
+	r, err := v.Run(`class A{set x(v){}}; var a=new A(); a.x=10; 1`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.Number() != 1 { t.Errorf("got %v, want 1", r.Number()) }
+}
+
+func TestClassGetterSetterChain(t *testing.T) {
+	v := New()
+	r, err := v.Run(`class Temperature{constructor(c){this._c=c}; get fahrenheit(){return this._c*9/5+32}; set fahrenheit(f){this._c=(f-32)*5/9}; get celsius(){return this._c}}; var t=new Temperature(0); t.fahrenheit=212; t.celsius`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.Number() != 100 { t.Errorf("got %v, want 100", r.Number()) }
+}
