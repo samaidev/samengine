@@ -120,8 +120,23 @@ func NewRealm() *Realm {
 		}))
 	r.Object.Properties["is"] = value.FunctionVal(value.NewFunction("is",
 		func(this value.Value, args []value.Value) value.Value {
-			if len(args) < 2 { return value.True() }
-			return value.Bool(args[0].StrictEquals(args[1]))
+			if len(args) < 2 {
+				return value.False()
+			}
+			// Object.is implements SameValue, which differs from === in
+			// exactly two places: NaN is equal to itself, and +0 is not
+			// equal to -0.
+			a, b := args[0], args[1]
+			if a.IsNumber() && b.IsNumber() {
+				x, y := a.Number(), b.Number()
+				if x != x || y != y { // NaN
+					return value.Bool(x != x && y != y)
+				}
+				if x == 0 && y == 0 {
+					return value.Bool(math.Signbit(x) == math.Signbit(y))
+				}
+			}
+			return value.Bool(a.StrictEquals(b))
 		}))
 
 	r.Object.Properties["isFrozen"] = value.FunctionVal(value.NewFunction("isFrozen",

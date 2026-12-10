@@ -1340,11 +1340,8 @@ func (i *Interpreter) execute() (value.Value, error) {
 				// instead of transition-by-transition in Object.Set.
 				keys, _ := frame.fn.Constants[ins.Operand].([]string)
 				obj := value.NewObjectLiteral(len(keys))
-				// The shape depends only on the key order, so it is shared
-				// across every object this literal produces; walking the
-				// transition chain per literal was pure overhead.
-				obj.HiddenClass = value.ShapeForKeys(keys)
-				for range keys {
+				for _, k := range keys {
+					obj.HiddenClass = obj.HiddenClass.AddProperty(k)
 					obj.Slots = append(obj.Slots, value.Undefined())
 				}
 				i.push(value.ObjectVal(obj))

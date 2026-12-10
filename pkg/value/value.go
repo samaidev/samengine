@@ -1,7 +1,6 @@
 package value
 
 import (
-	"sync"
 	"fmt"
 	"math"
 	"strconv"
@@ -525,31 +524,6 @@ func NewObjectSized(n int) *Object {
 	}
 	return o
 }
-
-// ShapeForKeys returns the hidden class chain for a literal with the given
-// ordered key list, building it once and reusing it afterwards.
-//
-// The interpreter used to walk AddProperty for every literal it created, so a
-// loop that builds 20k two-key objects performed 40k transition lookups on the
-// shared root class. The chain only depends on the key order, so peak it here
-// once and hand it back: the lookup happens a single time per distinct shape.
-func ShapeForKeys(keys []string) *HiddenClass {
-	if len(keys) == 0 {
-		return RootHiddenClass
-	}
-	key := strings.Join(keys, "\x00")
-	if hc, ok := shapeCache.Load(key); ok {
-		return hc.(*HiddenClass)
-	}
-	hc := RootHiddenClass
-	for _, k := range keys {
-		hc = hc.AddProperty(k)
-	}
-	actual, _ := shapeCache.LoadOrStore(key, hc)
-	return actual.(*HiddenClass)
-}
-
-var shapeCache sync.Map
 
 // NewObjectLiteral creates the backing object for an object literal whose
 // key set is known at compile time. Unlike NewObject it deliberately leaves
