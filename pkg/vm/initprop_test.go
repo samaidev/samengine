@@ -2,9 +2,19 @@ package vm
 
 import "testing"
 
-// Object literals now use OP_INIT_PROP (a slot fast path that skips the
-// accessor/proxy machinery). These tests pin down the semantics that the fast
-// path must not change.
+func evalString(t *testing.T, src string) string {
+	t.Helper()
+	v := New()
+	r, err := v.Run(src)
+	if err != nil {
+		t.Fatalf("run %q: %v", src, err)
+	}
+	return r.String()
+}
+
+// Object literals now emit OP_INIT_PROP (a slot fast path that bypasses the
+// accessor/proxy machinery in SET_PROPERTY). These cases pin the semantics the
+// fast path must not change.
 func TestObjectLiteralInitPropSemantics(t *testing.T) {
 	cases := []struct{ name, src, want string }{
 		{"plain keys", `var o={a:1,b:2}; o.a+o.b`, "3"},
@@ -23,11 +33,7 @@ func TestObjectLiteralInitPropSemantics(t *testing.T) {
 		{"delete then read", `var o={a:1,b:2}; delete o.a; String(o.a)`, "undefined"},
 	}
 	for _, tc := range cases {
-		got, err := runSrc(tc.src)
-		if err != nil {
-			t.Fatalf("%s: error %v", tc.name, err)
-		}
-		if got != tc.want {
+		if got := evalString(t, tc.src); got != tc.want {
 			t.Errorf("%s: got %q want %q", tc.name, got, tc.want)
 		}
 	}

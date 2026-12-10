@@ -1300,6 +1300,15 @@ func (i *Interpreter) execute() (value.Value, error) {
 				// instead of transition-by-transition in Object.Set.
 				keys, _ := frame.fn.Constants[ins.Operand].([]string)
 				obj := value.NewObject()
+				if n := len(keys); n > 0 {
+					obj.Slots = make([]value.Value, 0, n)
+					if obj.Properties == nil {
+						obj.Properties = make(map[string]value.Value, n)
+					}
+					if obj.PropertyOrder == nil {
+						obj.PropertyOrder = make([]string, 0, n)
+					}
+				}
 				for _, k := range keys {
 					obj.HiddenClass = obj.HiddenClass.AddProperty(k)
 					obj.Slots = append(obj.Slots, value.Undefined())

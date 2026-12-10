@@ -652,8 +652,14 @@ type HiddenClass struct {
 	ID           int
 	Parent       *HiddenClass
 	PropertyNames []string      // ordered property names
-	SlotMap      map[string]int // property name -> slot index
+	SlotMap      map[string]int // property name -> slot index (root only; kept for compatibility)
 	Transitions  map[string]*HiddenClass // property name -> next hidden class
+
+	// A class adds exactly one property, so describing it with a name+slot
+	// pair avoids copying the parent's whole slot map on every transition.
+	ownName string
+	ownSlot int
+	hasOwn  bool
 }
 
 var hiddenClassIDCounter = 0
@@ -666,34 +672,37 @@ var RootHiddenClass = &HiddenClass{
 }
 
 // AddProperty transitions to a new hidden class by adding a property.
+//
+// The transition only records the new name and slot; SlotFor walks the parent
+// chain instead of each class copying its parent's whole map. Copying made
+// object-literal creation O(n^2) in the property count, which dominated the
+// object-literal benchmark.
 func (hc *HiddenClass) AddProperty(name string) *HiddenClass {
 	if next, ok := hc.Transitions[name]; ok {
 		return next
 	}
 	hiddenClassIDCounter++
+	slot := len(hc.PropertyNames)
 	next := &HiddenClass{
-		ID:           hiddenClassIDCounter,
-		Parent:       hc,
-		PropertyNames: append(append([]string{}, hc.PropertyNames...), name),
-		SlotMap:      make(map[string]int),
-		Transitions:  make(map[string]*HiddenClass),
+		ID:            hiddenClassIDCounter,
+		Parent:        hc,
+		PropertyNames: append(append(make([]string, 0, slot+1), hc.PropertyNames...), name),
+		SlotMap:       nil, // lookups walk Parent instead of copying
+		Transitions:   make(map[string]*HiddenClass, 1),
+		ownName:       name,
+		ownSlot:       slot,
+		hasOwn:        true,
 	}
-	// Copy parent slots
-	for k, v := range hc.SlotMap {
-		next.SlotMap[k] = v
-	}
-	next.SlotMap[name] = len(next.PropertyNames) - 1
 	hc.Transitions[name] = next
 	return next
 }
 
 // SlotFor returns the slot index for a property name, or -1 if not found.
 func (hc *HiddenClass) SlotFor(name string) int {
-	if hc == nil {
-		return -1
-	}
-	if slot, ok := hc.SlotMap[name]; ok {
-		return slot
+	for h := hc; h != nil; h = h.Parent {
+		if h.hasOwn && h.ownName == name {
+			return h.ownSlot
+		}
 	}
 	return -1
 }
