@@ -951,6 +951,12 @@ func (p *Parser) parseArrayPattern() *ast.ArrayPattern {
 			p.advance()
 			continue
 		}
+		if p.current.Kind == token.ELLIPSIS {
+			// Rest element: ...identifier
+			p.advance()
+			pattern.Rest = p.parseIdentifier()
+			break // rest must be last
+		}
 		if p.current.Kind == token.LBRACE {
 			pattern.Elements = append(pattern.Elements, p.parseObjectPattern())
 		} else if p.current.Kind == token.LBRACKET {

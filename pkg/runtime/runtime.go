@@ -26,6 +26,7 @@ type Realm struct {
 	TypeError  *value.Function
 	RangeError *value.Function
 	SyntaxError *value.Function
+	ReferenceError *value.Function
 	Math       *value.Object
 	JSON       *value.Object
 	Date       *value.Object
@@ -111,6 +112,64 @@ func NewRealm() *Realm {
 			return value.Bool(args[0].StrictEquals(args[1]))
 		}))
 
+	r.Object.Properties["isFrozen"] = value.FunctionVal(value.NewFunction("isFrozen",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) > 0 && args[0].IsObject() {
+				return value.Bool(!args[0].Object().Extensible)
+			}
+			return value.True()
+		}))
+	r.Object.Properties["isSealed"] = value.FunctionVal(value.NewFunction("isSealed",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) > 0 && args[0].IsObject() {
+				return value.Bool(!args[0].Object().Extensible)
+			}
+			return value.True()
+		}))
+	r.Object.Properties["isExtensible"] = value.FunctionVal(value.NewFunction("isExtensible",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) > 0 && args[0].IsObject() {
+				return value.Bool(args[0].Object().Extensible)
+			}
+			return value.False()
+		}))
+	r.Object.Properties["preventExtensions"] = value.FunctionVal(value.NewFunction("preventExtensions",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) > 0 && args[0].IsObject() {
+				args[0].Object().Extensible = false
+				return args[0]
+			}
+			return value.Undefined()
+		}))
+	r.Object.Properties["defineProperty"] = value.FunctionVal(value.NewFunction("defineProperty",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) >= 3 && args[0].IsObject() && args[2].IsObject() {
+				o := args[0].Object()
+				desc := args[2].Object()
+				name := args[1].ToString()
+				if v, ok := desc.Get("value"); ok {
+					o.Set(name, v)
+				}
+				return args[0]
+			}
+			return value.Undefined()
+		}))
+	r.Object.Properties["defineProperties"] = value.FunctionVal(value.NewFunction("defineProperties",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) >= 2 && args[0].IsObject() && args[1].IsObject() {
+				o := args[0].Object()
+				descs := args[1].Object()
+				for k, v := range descs.Properties {
+					if v.IsObject() {
+						if val, ok := v.Object().Get("value"); ok {
+							o.Set(k, val)
+						}
+					}
+				}
+				return args[0]
+			}
+			return value.Undefined()
+		}))
 	r.Object.Properties["create"] = value.FunctionVal(value.NewFunction("create",
 		func(this value.Value, args []value.Value) value.Value {
 			if len(args) == 0 || args[0].IsNull() {
@@ -213,12 +272,99 @@ func NewRealm() *Realm {
 			}
 			return value.ObjectVal(value.NewArray(entries))
 		}))
+	r.Object.Properties["isFrozen"] = value.FunctionVal(value.NewFunction("isFrozen",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) > 0 && args[0].IsObject() {
+				return value.Bool(!args[0].Object().Extensible)
+			}
+			return value.Bool(true)
+		}))
+	r.Object.Properties["isSealed"] = value.FunctionVal(value.NewFunction("isSealed",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) > 0 && args[0].IsObject() {
+				return value.Bool(!args[0].Object().Extensible)
+			}
+			return value.Bool(true)
+		}))
+	r.Object.Properties["isExtensible"] = value.FunctionVal(value.NewFunction("isExtensible",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) > 0 && args[0].IsObject() {
+				return value.Bool(args[0].Object().Extensible)
+			}
+			return value.Bool(false)
+		}))
+	r.Object.Properties["preventExtensions"] = value.FunctionVal(value.NewFunction("preventExtensions",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) > 0 && args[0].IsObject() {
+				args[0].Object().Extensible = false
+				return args[0]
+			}
+			return value.Undefined()
+		}))
 	r.Object.Properties["freeze"] = value.FunctionVal(value.NewFunction("freeze",
 		func(this value.Value, args []value.Value) value.Value {
 			if len(args) > 0 && args[0].IsObject() {
 				args[0].Object().Extensible = false
 			}
 			if len(args) > 0 {
+				return args[0]
+			}
+			return value.Undefined()
+		}))
+	r.Object.Properties["isFrozen"] = value.FunctionVal(value.NewFunction("isFrozen",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) > 0 && args[0].IsObject() {
+				return value.Bool(!args[0].Object().Extensible)
+			}
+			return value.True()
+		}))
+	r.Object.Properties["isSealed"] = value.FunctionVal(value.NewFunction("isSealed",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) > 0 && args[0].IsObject() {
+				return value.Bool(!args[0].Object().Extensible)
+			}
+			return value.True()
+		}))
+	r.Object.Properties["isExtensible"] = value.FunctionVal(value.NewFunction("isExtensible",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) > 0 && args[0].IsObject() {
+				return value.Bool(args[0].Object().Extensible)
+			}
+			return value.False()
+		}))
+	r.Object.Properties["preventExtensions"] = value.FunctionVal(value.NewFunction("preventExtensions",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) > 0 && args[0].IsObject() {
+				args[0].Object().Extensible = false
+				return args[0]
+			}
+			return value.Undefined()
+		}))
+	r.Object.Properties["defineProperty"] = value.FunctionVal(value.NewFunction("defineProperty",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) >= 3 && args[0].IsObject() && args[2].IsObject() {
+				o := args[0].Object()
+				desc := args[2].Object()
+				name := args[1].ToString()
+				if v, ok := desc.Get("value"); ok {
+					o.Set(name, v)
+				}
+				return args[0]
+			}
+			return value.Undefined()
+		}))
+	r.Object.Properties["defineProperties"] = value.FunctionVal(value.NewFunction("defineProperties",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) >= 2 && args[0].IsObject() && args[1].IsObject() {
+				o := args[0].Object()
+				descs := args[1].Object()
+				for k, v := range descs.Properties {
+					if v.IsObject() {
+						if val, ok := v.Object().Get("value"); ok {
+							o.Set(k, val)
+						}
+					}
+				}
 				return args[0]
 			}
 			return value.Undefined()
@@ -674,6 +820,29 @@ func NewRealm() *Realm {
 			if end < 0 { end = len(arr.ArrayData) + end; if end < 0 { end = 0 } }
 			if end > len(arr.ArrayData) { end = len(arr.ArrayData) }
 			for i := start; i < end; i++ { arr.ArrayData[i] = fillVal }
+			return this
+		}))
+	arrayProto.Properties["copyWithin"] = value.FunctionVal(value.NewFunction("copyWithin",
+		func(this value.Value, args []value.Value) value.Value {
+			if !this.IsObject() || !this.Object().IsArray { return this }
+			arr := this.Object()
+			n := len(arr.ArrayData)
+			target := 0
+			start := 0
+			end := n
+			if len(args) > 0 { target = int(args[0].ToNumber()) }
+			if len(args) > 1 { start = int(args[1].ToNumber()) }
+			if len(args) > 2 { end = int(args[2].ToNumber()) }
+			if target < 0 { target = n + target; if target < 0 { target = 0 } }
+			if start < 0 { start = n + start; if start < 0 { start = 0 } }
+			if end < 0 { end = n + end; if end < 0 { end = 0 } }
+			if target >= n || start >= end { return this }
+			if target + (end - start) > n { end = start + (n - target) }
+			src := make([]value.Value, end - start)
+			copy(src, arr.ArrayData[start:end])
+			for i, v := range src {
+				arr.ArrayData[target + i] = v
+			}
 			return this
 		}))
 	arrayProto.Properties["flat"] = value.FunctionVal(value.NewFunction("flat",
@@ -1141,6 +1310,24 @@ func NewRealm() *Realm {
 	numberProto := value.NewObject()
 	numberProto.Class = "Number"
 	r.Number.Set("prototype", value.ObjectVal(numberProto))
+	numberProto.Properties["toPrecision"] = value.FunctionVal(value.NewFunction("toPrecision",
+		func(this value.Value, args []value.Value) value.Value {
+			n := this.ToNumber()
+			if len(args) > 0 {
+				prec := int(args[0].ToNumber())
+				return value.String(strconv.FormatFloat(n, 'g', prec, 64))
+			}
+			return value.String(strconv.FormatFloat(n, 'g', -1, 64))
+		}))
+	numberProto.Properties["toExponential"] = value.FunctionVal(value.NewFunction("toExponential",
+		func(this value.Value, args []value.Value) value.Value {
+			n := this.ToNumber()
+			if len(args) > 0 {
+				prec := int(args[0].ToNumber())
+				return value.String(strconv.FormatFloat(n, 'e', prec, 64))
+			}
+			return value.String(strconv.FormatFloat(n, 'e', -1, 64))
+		}))
 	numberProto.Properties["toFixed"] = value.FunctionVal(value.NewFunction("toFixed",
 		func(this value.Value, args []value.Value) value.Value {
 			n := this.ToNumber()
@@ -1301,6 +1488,82 @@ func NewRealm() *Realm {
 			if len(args) == 0 { return value.Number(math.NaN()) }
 			return value.Number(math.Log1p(args[0].ToNumber()))
 		}))
+	r.Math.Properties["imul"] = value.FunctionVal(value.NewFunction("imul",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) >= 2 {
+				a := int32(args[0].ToNumber())
+				b := int32(args[1].ToNumber())
+				return value.Number(float64(int64(a * b)))
+			}
+			return value.Number(0)
+		}))
+	r.Math.Properties["sinh"] = value.FunctionVal(value.NewFunction("sinh",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) > 0 { return value.Number(math.Sinh(args[0].ToNumber())) }
+			return value.Number(math.NaN())
+		}))
+	r.Math.Properties["cosh"] = value.FunctionVal(value.NewFunction("cosh",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) > 0 { return value.Number(math.Cosh(args[0].ToNumber())) }
+			return value.Number(math.NaN())
+		}))
+	r.Math.Properties["tanh"] = value.FunctionVal(value.NewFunction("tanh",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) > 0 { return value.Number(math.Tanh(args[0].ToNumber())) }
+			return value.Number(math.NaN())
+		}))
+	r.Math.Properties["asinh"] = value.FunctionVal(value.NewFunction("asinh",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) > 0 { return value.Number(math.Asinh(args[0].ToNumber())) }
+			return value.Number(math.NaN())
+		}))
+	r.Math.Properties["acosh"] = value.FunctionVal(value.NewFunction("acosh",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) > 0 { return value.Number(math.Acosh(args[0].ToNumber())) }
+			return value.Number(math.NaN())
+		}))
+	r.Math.Properties["atanh"] = value.FunctionVal(value.NewFunction("atanh",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) > 0 { return value.Number(math.Atanh(args[0].ToNumber())) }
+			return value.Number(math.NaN())
+		}))
+	r.Math.Properties["imul"] = value.FunctionVal(value.NewFunction("imul",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) >= 2 {
+				return value.Number(float64(int32(args[0].ToNumber()) * int32(args[1].ToNumber())))
+			}
+			return value.Number(0)
+		}))
+	r.Math.Properties["sinh"] = value.FunctionVal(value.NewFunction("sinh",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) > 0 { return value.Number(math.Sinh(args[0].ToNumber())) }
+			return value.Number(math.NaN())
+		}))
+	r.Math.Properties["cosh"] = value.FunctionVal(value.NewFunction("cosh",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) > 0 { return value.Number(math.Cosh(args[0].ToNumber())) }
+			return value.Number(math.NaN())
+		}))
+	r.Math.Properties["tanh"] = value.FunctionVal(value.NewFunction("tanh",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) > 0 { return value.Number(math.Tanh(args[0].ToNumber())) }
+			return value.Number(math.NaN())
+		}))
+	r.Math.Properties["asinh"] = value.FunctionVal(value.NewFunction("asinh",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) > 0 { return value.Number(math.Asinh(args[0].ToNumber())) }
+			return value.Number(math.NaN())
+		}))
+	r.Math.Properties["acosh"] = value.FunctionVal(value.NewFunction("acosh",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) > 0 { return value.Number(math.Acosh(args[0].ToNumber())) }
+			return value.Number(math.NaN())
+		}))
+	r.Math.Properties["atanh"] = value.FunctionVal(value.NewFunction("atanh",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) > 0 { return value.Number(math.Atanh(args[0].ToNumber())) }
+			return value.Number(math.NaN())
+		}))
 	r.Math.Properties["log10"] = value.FunctionVal(value.NewFunction("log10",
 		func(this value.Value, args []value.Value) value.Value {
 			if len(args) > 0 { return value.Number(math.Log10(args[0].ToNumber())) }
@@ -1397,6 +1660,8 @@ func NewRealm() *Realm {
 	r.Global.Properties["Error"] = value.FunctionVal(r.Error)
 	r.Global.Properties["TypeError"] = value.FunctionVal(r.TypeError)
 	r.Global.Properties["RangeError"] = value.FunctionVal(r.RangeError)
+	r.ReferenceError = makeErrorConstructor("ReferenceError")
+	r.Global.Properties["ReferenceError"] = value.FunctionVal(r.ReferenceError)
 	r.Global.Properties["SyntaxError"] = value.FunctionVal(r.SyntaxError)
 	r.Global.Properties["Math"] = value.ObjectVal(r.Math)
 	r.JSON.Properties["parse"] = value.FunctionVal(value.NewFunction("parse",
@@ -1950,6 +2215,15 @@ func NewRealm() *Realm {
 			key := args[1].ToString()
 			args[0].Object().Set(key, args[2])
 			return value.Bool(true)
+		})))
+	reflectObj.Set("getPrototypeOf", value.FunctionVal(value.NewFunction("getPrototypeOf",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) > 0 && args[0].IsObject() {
+				proto := args[0].Object().Prototype
+				if proto != nil { return value.ObjectVal(proto) }
+				return value.Null()
+			}
+			return value.Undefined()
 		})))
 	reflectObj.Set("has", value.FunctionVal(value.NewFunction("has",
 		func(this value.Value, args []value.Value) value.Value {

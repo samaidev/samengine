@@ -560,6 +560,21 @@ func (c *Compiler) compileDestructuring(pattern ast.Expression) {
 				c.emit(bytecode.OP_POP, 0, 0)
 			}
 		}
+		// Handle rest element: ...rest
+		if p.Rest != nil {
+			c.emit(bytecode.OP_DUP, 0, 0)
+			c.emit(bytecode.OP_PUSH_FLOAT, c.emitFloat(float64(len(p.Elements))), 0)
+			c.emit(bytecode.OP_ARRAY_SLICE, 0, 0) // pops [start, arr], pushes sub-array
+			if ident, ok := p.Rest.(*ast.Identifier); ok {
+				slot, ok2 := c.currentScope().resolve(ident.Name)
+				if !ok2 {
+					slot = c.currentScope().declare(ident.Name)
+				}
+				c.emit(bytecode.OP_STORE_LOCAL, int32(slot), 0)
+			} else {
+				c.emit(bytecode.OP_POP, 0, 0)
+			}
+		}
 		c.emit(bytecode.OP_POP, 0, 0)
 	}
 }

@@ -2184,6 +2184,24 @@ func (i *Interpreter) execute() (value.Value, error) {
 			}
 			i.push(value.ObjectVal(reObj))
 
+	case bytecode.OP_ARRAY_SLICE:
+		// Destructuring rest: pops [start, arr], pushes arr.slice(start)
+		start := i.pop()
+		arr := i.pop()
+		if arr.IsObject() && arr.Object().IsArray {
+			src := arr.Object().ArrayData
+			s := int(start.ToNumber())
+			if s < 0 { s = 0 }
+			if s > len(src) { s = len(src) }
+			result := value.NewArray(src[s:])
+			if i.arrayProto != nil {
+				result.Prototype = i.arrayProto
+			}
+			i.push(value.ObjectVal(result))
+		} else {
+			i.push(value.Undefined())
+		}
+
 		// --- Modules (ESM) ---
 		case bytecode.OP_IMPORT:
 			// Load module and push its namespace object

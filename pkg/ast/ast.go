@@ -265,6 +265,7 @@ func (p *ObjectPattern) assignmentTarget()   {}
 type ArrayPattern struct {
 	BasePos
 	Elements []Expression // *Identifier or nested pattern, nil for hole
+	Rest     Expression   // rest element (e.g. ...b), nil if none
 }
 
 func (p *ArrayPattern) nodeType() string    { return "ArrayPattern" }

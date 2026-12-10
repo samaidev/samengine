@@ -139,7 +139,8 @@ const (
 	OP_AWAIT           // await: pops promise, pushes resolved value (synchronous)
 	OP_DEFINE_GETTER    // define getter: pops [fn, obj], stores getter with string operand as key
 	OP_DEFINE_SETTER    // define setter: pops [fn, obj], stores setter with string operand as key
-	OP_NEW_REGEX        // create RegExp from string constant (operand: string index)
+	OP_NEW_REGEX
+	OP_ARRAY_SLICE  // destructuring rest: pops [start, arr], pushes arr.slice(start)        // create RegExp from string constant (operand: string index)
 )
 
 var opcodeNames = [...]string{
@@ -244,6 +245,7 @@ var opcodeNames = [...]string{
 	OP_DEFINE_GETTER:         "DEFINE_GETTER",
 	OP_DEFINE_SETTER:         "DEFINE_SETTER",
 	OP_NEW_REGEX:             "NEW_REGEX",
+	OP_ARRAY_SLICE:           "ARRAY_SLICE",
 }
 
 func (op Opcode) String() string {
