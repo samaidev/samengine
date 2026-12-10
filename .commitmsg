@@ -1,24 +1,23 @@
-Complete destructuring support (Phase 1 finished)
+perf: 24x faster realm construction (2.28ms -> 0.095ms)
 
-Object rest elements: { a, b, ...rest }
-- ast.ObjectPattern gains a Rest field; parser handles the trailing ELLIPSIS
-- new OP_OBJECT_REST opcode: stack in [src] with a []string constant of
-  excluded keys, stack out [src, restObj] (src stays so the caller's
-  trailing OP_POP still balances the stack)
-- compiler collects the named keys into a constant slice and emits it
+Profiling showed that practically all the time in the micro-benchmarks came
+from vm.New() rebuilding the realm, not from executing script code:
+object literals cost 0.09us and array literals 0.19us inside an existing VM,
+but every vm.New() took ~2.28ms.
 
-Function and arrow parameter destructuring
-- function f([a,b]) / f({x,y}) / f({a=1} = {}) / f({a,...r})
-- implemented by binding the raw argument to a hidden __argN parameter and
-  splicing a `var <pattern> = __argN;` prologue into the function body
-- expression-bodied arrows with destructuring params are rewritten into a
-  block body containing the prologue plus `return <expr>;`
-- fixed BlockStatement field name (Body, not Statements) in that path
+Root cause: Object.Set ran the HiddenClass transition machinery
+(AddProperty copies the whole SlotMap, then appends to Slots) on every
+property insert, and only afterwards wrote the Properties map. Building the
+global object therefore became O(n^2) with n > 200 built-ins.
 
-for-of destructuring verified for both array and object patterns.
+Changes:
+- Object.Set only takes the hidden-class path when the object actually opted
+  into slot storage (o.Slots != nil). Plain objects use the O(1) map write.
+  Nothing regresses because Object.Get already required len(o.Slots) > 0 for
+  the slot fast path, so slots were never used for these objects anyway.
+- NewObject preallocates a 4-entry property map (most objects have few props).
+- The realm's global object preallocates a 256-entry map.
+- hiddenClassIDCounter became atomic.Int64 (it was a plain global mutated
+  from every transition).
 
-Tests: added TestDestructuringComplete (31 cases covering array/object
-patterns, defaults, renaming, nesting, rest elements, assignment forms,
-let/const, function params, arrow params and for-of).
-
-All VM / lexer / module / gojaapi tests pass.
+Verification: all VM / lexer / module / gojaapi tests still pass.
