@@ -1344,7 +1344,7 @@ func (i *Interpreter) execute() (value.Value, error) {
 					continue
 				}
 				// Inline cache fast path
-				if o.HiddenClass != nil && !o.IsArray && ins.ICSlot > 0 {
+				if o.HiddenClass != nil && !o.IsArray && ins.ICSlot >= 0 {
 					ic := i.icSlot(ins.ICSlot)
 					if ic.HiddenClassID == o.HiddenClass.ID && ic.Slot >= 0 && ic.Slot < len(o.Slots) {
 						i.push(o.Slots[ic.Slot])
@@ -1650,7 +1650,7 @@ func (i *Interpreter) execute() (value.Value, error) {
 					continue
 				}
 				// Inline cache fast path
-				if o.HiddenClass != nil && !o.IsArray && ins.ICSlot > 0 {
+				if o.HiddenClass != nil && !o.IsArray && ins.ICSlot >= 0 {
 					ic := i.icSlot(ins.ICSlot)
 					if ic.HiddenClassID == o.HiddenClass.ID && ic.Slot >= 0 {
 						if ic.Slot < len(o.Slots) {

@@ -1459,6 +1459,9 @@ func (c *Compiler) compileUpdate(n *ast.UpdateExpression) {
 			}
 			c.emit(bytecode.OP_SET_PROPERTY, nameIdx, 0)
 		}
+		// OP_SET_ELEMENT / OP_SET_PROPERTY leave the assigned value on the
+		// stack; nobody consumes it here, so drop it to keep the stack balanced.
+		c.emit(bytecode.OP_POP, 0, 0)
 		// expression result: prefix -> new value, postfix -> old value
 		if n.Prefix {
 			c.emit(bytecode.OP_LOAD_LOCAL, int32(tmpObj), 0)
