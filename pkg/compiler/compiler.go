@@ -322,6 +322,27 @@ func (c *Compiler) compileVariableDeclaration(n *ast.VariableDeclaration) {
 	}
 }
 
+// hoistFunctionDeclarations pre-declares every function declaration of a
+// statement list in the current scope. JavaScript hoists function
+// declarations, so two mutually recursive top-level functions must both be
+// visible while either body is compiled. Without this, the first function
+// resolves its sibling through LOAD_GLOBAL while the second captures it as
+// an upvalue box created before the slot had been assigned, which yields
+// undefined at runtime. Scope.declare is idempotent, so calling this more
+// than once is harmless.
+func (c *Compiler) hoistFunctionDeclarations(stmts []ast.Statement) {
+	for _, stmt := range stmts {
+		fd, ok := stmt.(*ast.FunctionDeclaration)
+		if !ok || fd.Name == nil {
+			continue
+		}
+		// Reserve the slot so every function in this scope resolves the name
+		// identically (as a local/upvalue) while bodies are compiled. The value
+		// is still stored in source order by compileFunctionDeclaration.
+		c.currentScope().declare(fd.Name.Name)
+	}
+}
+
 func (c *Compiler) compileFunctionDeclaration(n *ast.FunctionDeclaration) {
 	subFn := bytecode.NewFunction(n.Name.Name, len(n.Params))
 	subFn.IsGenerator = n.IsGenerator
@@ -359,6 +380,7 @@ func (c *Compiler) compileFunctionDeclaration(n *ast.FunctionDeclaration) {
 		subFn.RestParamCount = len(n.Params)
 		c.emit(bytecode.OP_REST_COLLECT, int32(restSlot), 0)
 	}
+	c.hoistFunctionDeclarations(n.Body.Body)
 	for _, stmt := range n.Body.Body {
 		c.compileStatement(stmt)
 	}
@@ -1899,6 +1921,7 @@ func (c *Compiler) compileFunctionExpression(n *ast.FunctionExpression) {
 	}
 	subFn := bytecode.NewFunction(name, len(n.Params))
 	subFn.IsGenerator = n.IsGenerator
+	subFn.IsAsync = n.IsAsync
 	c.pushScope(true)
 	paramSlots := make([]int, len(n.Params))
 	for i, param := range n.Params {

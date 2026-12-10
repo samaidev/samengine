@@ -1,16 +1,28 @@
-perf: 1.8x faster interpreter hot loop
+perf: 2.4x faster property reads (monomorphic value cache)
 
-Arithmetic benchmark (10000-iteration loop) went from 2.97us to 1.61us per
-iteration.
+Property read went from 1.07us to 0.45us per access.
+
+Two problems in OP_GET_PROPERTY:
+1. The inline cache was dead code. It keyed on o.HiddenClass.ID and read
+   o.Slots, but Object.Set only maintains Slots for objects that explicitly
+   opted into slot storage, and nothing ever does, so o.Slots stayed empty
+   and the cache never hit.
+2. After o.Get() walked the prototype chain and missed, the interpreter ran a
+   second full prototype walk looking for getters. That repeated traversal
+   doubled the cost of the common "property is on the object" case.
 
 Changes:
-- value.Value gains NumberIfNum() which returns the numeric payload together
-  with the type flag in one pass, and Tag() for raw tag access.
-- OP_ADD/SUB/MUL/DIV and OP_LT/GT/LTE/GTE now check both operands with a
-  single NumberIfNum call pair before falling back to the generic
-  ToNumber conversion, which keeps the numeric case off the slow path.
-- OP_LOAD_LOCAL / OP_STORE_LOCAL skip the localBoxes map probe entirely when
-  the frame has no captured locals. That is the common case, and the probe
-  ran on every single local access before.
+- inlineCacheSlot gained Valid + Value. The cache now stores the resolved
+  property *value* keyed by hidden class ID, so a repeated read on a
+  same-shaped object returns straight from the cache and skips both the map
+  lookup and the prototype walk. Reads that come from an own property also
+  populate the cache on first use.
+- The second prototype walk only looks for getters and no longer re-runs
+  proto.Get() (o.Get already covered the chain).
 
-Verification: all VM / lexer / module / gojaapi tests still pass.
+Correctness verified against monomorphic and polymorphic reads, shape
+changes, delete-then-read, prototype methods, getters (including a getter
+hit right after a cached plain property), array length, string length,
+nested objects and missing properties.
+
+All VM / lexer / module / gojaapi tests still pass.

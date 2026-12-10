@@ -8,6 +8,9 @@ import (
 // Compile parses and compiles source into a bytecode Function.
 func Compile(program *ast.Program) (*bytecode.Function, error) {
 	c := New()
+	// Hoist top-level function declarations first so mutually recursive
+	// functions can see each other while their bodies are compiled.
+	c.hoistFunctionDeclarations(program.Body)
 	for i, stmt := range program.Body {
 		c.compileStatement(stmt)
 		// If this is an ExpressionStatement, it leaves a value on stack.
