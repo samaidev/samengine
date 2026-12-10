@@ -809,6 +809,107 @@ func TestArrayAt(t *testing.T) {
 	if result.Number() != 3 { t.Errorf("got %v, want 3", result.Number()) }
 }
 
+func TestArrayToSorted(t *testing.T) {
+	v := New()
+	result, err := v.Run(`[3, 1, 2].toSorted().join(",")`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.String() != "1,2,3" { t.Errorf("got %v, want 1,2,3", result.String()) }
+}
+
+func TestArrayToSortedIsCopy(t *testing.T) {
+	v := New()
+	result, err := v.Run(`
+		var a = [3, 1, 2];
+		var b = a.toSorted();
+		a.join(",") + "|" + b.join(",")
+	`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.String() != "3,1,2|1,2,3" {
+		t.Errorf("got %v, want 3,1,2|1,2,3", result.String())
+	}
+}
+
+func TestArrayToSortedComparator(t *testing.T) {
+	v := New()
+	result, err := v.Run(`[1, 3, 2].toSorted(function(a, b) { return b - a }).join(",")`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.String() != "3,2,1" { t.Errorf("got %v, want 3,2,1", result.String()) }
+}
+
+func TestArrayToReversed(t *testing.T) {
+	v := New()
+	result, err := v.Run(`[1, 2, 3].toReversed().join(",")`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.String() != "3,2,1" { t.Errorf("got %v, want 3,2,1", result.String()) }
+}
+
+func TestArrayWith(t *testing.T) {
+	v := New()
+	result, err := v.Run(`[1, 2, 3].with(1, 9).join(",")`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.String() != "1,9,3" { t.Errorf("got %v, want 1,9,3", result.String()) }
+}
+
+func TestArrayToSpliced(t *testing.T) {
+	v := New()
+	result, err := v.Run(`
+		var a = [1, 2, 3, 4];
+		var b = a.toSpliced(1, 2, 9);
+		a.join(",") + "|" + b.join(",")
+	`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.String() != "1,2,3,4|1,9,4" {
+		t.Errorf("got %v, want 1,2,3,4|1,9,4", result.String())
+	}
+}
+
+func TestArrayFindLast(t *testing.T) {
+	v := New()
+	result, err := v.Run(`[1, 2, 3].findLast(function(x) { return x < 3 })`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.Number() != 2 { t.Errorf("got %v, want 2", result.Number()) }
+}
+
+func TestArrayFindLastIndex(t *testing.T) {
+	v := New()
+	result, err := v.Run(`[1, 2, 3].findLastIndex(function(x) { return x < 3 })`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.Number() != 1 { t.Errorf("got %v, want 1", result.Number()) }
+}
+
+func TestObjectHasOwn(t *testing.T) {
+	v := New()
+	result, err := v.Run(`
+		var o = { a: 1 };
+		Object.hasOwn(o, "a") + "," + Object.hasOwn(o, "b") + "," +
+			Object.hasOwn(Object.create({ a: 1 }), "a")
+	`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.String() != "true,false,false" {
+		t.Errorf("got %v, want true,false,false", result.String())
+	}
+}
+
+func TestErrorCause(t *testing.T) {
+	v := New()
+	result, err := v.Run(`
+		try { throw new Error("x", { cause: 7 }) }
+		catch (e) { e.cause }
+	`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.Number() != 7 { t.Errorf("got %v, want 7", result.Number()) }
+}
+
+func TestErrorCauseAbsent(t *testing.T) {
+	v := New()
+	result, err := v.Run(`
+		try { throw new Error("x") }
+		catch (e) { typeof e.cause }
+	`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.String() != "undefined" { t.Errorf("got %v, want undefined", result.String()) }
+}
+
 func TestObjectCreate(t *testing.T) {
 	v := New()
 	result, err := v.Run(`

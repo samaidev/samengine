@@ -999,7 +999,7 @@ func NewRealm() *Realm {
 	arrayProto.Properties["toSorted"] = value.FunctionVal(value.NewFunction("toSorted",
 		func(this value.Value, args []value.Value) value.Value {
 			if !this.IsObject() || !this.Object().IsArray {
-				return value.ObjectVal(value.NewArray(nil))
+				return r.newArrayWithProto(nil)
 			}
 			src := this.Object().ArrayData
 			out := make([]value.Value, len(src))
@@ -1024,24 +1024,24 @@ func NewRealm() *Realm {
 					}
 				}
 			}
-			return value.ObjectVal(value.NewArray(out))
+			return r.newArrayWithProto(out)
 		}))
 	arrayProto.Properties["toReversed"] = value.FunctionVal(value.NewFunction("toReversed",
 		func(this value.Value, args []value.Value) value.Value {
 			if !this.IsObject() || !this.Object().IsArray {
-				return value.ObjectVal(value.NewArray(nil))
+				return r.newArrayWithProto(nil)
 			}
 			src := this.Object().ArrayData
 			out := make([]value.Value, len(src))
 			for i, v := range src {
 				out[len(src)-1-i] = v
 			}
-			return value.ObjectVal(value.NewArray(out))
+			return r.newArrayWithProto(out)
 		}))
 	arrayProto.Properties["toSpliced"] = value.FunctionVal(value.NewFunction("toSpliced",
 		func(this value.Value, args []value.Value) value.Value {
 			if !this.IsObject() || !this.Object().IsArray {
-				return value.ObjectVal(value.NewArray(nil))
+				return r.newArrayWithProto(nil)
 			}
 			src := this.Object().ArrayData
 			n := len(src)
@@ -1074,7 +1074,7 @@ func NewRealm() *Realm {
 			out = append(out, src[:start]...)
 			out = append(out, ins...)
 			out = append(out, src[start+del:]...)
-			return value.ObjectVal(value.NewArray(out))
+			return r.newArrayWithProto(out)
 		}))
 	arrayProto.Properties["with"] = value.FunctionVal(value.NewFunction("with",
 		func(this value.Value, args []value.Value) value.Value {
@@ -1099,7 +1099,7 @@ func NewRealm() *Realm {
 			out := make([]value.Value, n)
 			copy(out, src)
 			out[idx] = args[1]
-			return value.ObjectVal(value.NewArray(out))
+			return r.newArrayWithProto(out)
 		}))
 	arrayProto.Properties["findLast"] = value.FunctionVal(value.NewFunction("findLast",
 		func(this value.Value, args []value.Value) value.Value {
@@ -3151,6 +3151,14 @@ func makeErrorConstructor(name string) *value.Function {
 				err.Properties["message"] = args[0]
 			} else {
 				err.Properties["message"] = value.String("")
+			}
+			// ES2022 error cause: new Error(msg, { cause }). The option object
+			// is only consulted when it is an object, matching the spec's
+			// GetOption semantics closely enough for script use.
+			if len(args) > 1 && args[1].IsObject() {
+				if cause, ok := args[1].Object().Get("cause"); ok {
+					err.Properties["cause"] = cause
+				}
 			}
 			return value.ObjectVal(err)
 		})
