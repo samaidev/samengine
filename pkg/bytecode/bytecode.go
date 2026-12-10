@@ -300,6 +300,12 @@ type Function struct {
 	// StringConsts; empty string means "not a string constant".
 	strConsts []string
 	strReady  bool
+	// ShapeCache holds one opaque entry per constant-pool slot, used by the
+	// interpreter to memoise the hidden class built for a literal shape. It
+	// lives here rather than in pkg/value because bytecode cannot import
+	// value (value already imports bytecode). Entries are written and read
+	// only by the interpreter, single-threaded per Function.
+	ShapeCache []any
 }
 
 // NewFunction creates a new bytecode function.
@@ -343,6 +349,17 @@ func (f *Function) StrConst(idx int32) (string, bool) {
 		return "", false
 	}
 	return f.StringConsts()[idx], true
+}
+
+// ShapeSlot returns the memo slot for the constant at idx, growing the cache
+// as needed.
+func (f *Function) ShapeSlot(idx int32) *any {
+	if int(idx) >= len(f.ShapeCache) {
+		grown := make([]any, len(f.Constants))
+		copy(grown, f.ShapeCache)
+		f.ShapeCache = grown
+	}
+	return &f.ShapeCache[idx]
 }
 
 // AddConstant appends a constant and returns its index.

@@ -118,6 +118,18 @@ func NewRealm() *Realm {
 			desc.Properties["configurable"] = value.True()
 			return value.ObjectVal(desc)
 		}))
+	// ES2022 Object.hasOwn: the safe replacement for hasOwnProperty.call.
+	r.Object.Properties["hasOwn"] = value.FunctionVal(value.NewFunction("hasOwn",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) < 2 {
+				return value.False()
+			}
+			target, key := args[0], args[1].ToString()
+			if target.IsObject() {
+				return value.Bool(target.Object().HasOwn(key))
+			}
+			return value.False()
+		}))
 	r.Object.Properties["is"] = value.FunctionVal(value.NewFunction("is",
 		func(this value.Value, args []value.Value) value.Value {
 			if len(args) < 2 {
@@ -1078,7 +1090,11 @@ func NewRealm() *Realm {
 			if idx < 0 || idx >= n {
 				// RangeError per spec; surface it as a thrown value so callers
 				// can catch it the same way as any other engine error.
-				return throwError(r, "RangeError", "Invalid index : "+args[0].ToString())
+				if r.RangeError != nil {
+						return r.CallFunc(value.FunctionVal(r.RangeError), value.Undefined(),
+							value.String("Invalid index : "+args[0].ToString()))
+					}
+					return value.Undefined()
 			}
 			out := make([]value.Value, n)
 			copy(out, src)

@@ -2,42 +2,46 @@ package main
 
 import (
 	"fmt"
+	"time"
 
-	"github.com/samaidev/samengine/pkg/compiler"
-	"github.com/samaidev/samengine/pkg/parser"
 	"github.com/samaidev/samengine/pkg/value"
 )
 
 func main() {
-	// how expensive is a fresh literal shape walk?
-	n := 200000
-	hc := value.RootHiddenClass
+	const n = 200000
 	keys := []string{"a", "b"}
-	// warm the transition cache
-	for _, k := range keys {
-		hc = hc.AddProperty(k)
-	}
-	hc = value.RootHiddenClass
-	for _, k := range keys {
-		hc = hc.AddProperty(k)
-	}
-	fmt.Println("final class id", hc.ID, "names", hc.PropertyNames)
 
-	// fresh literal path, worst case (cache is warm)
-	for i := 0; i < 3; i++ {
+	// 1. bare object allocation
+	t := time.Now()
+	for i := 0; i < n; i++ {
+		_ = value.NewObjectLiteral(2)
+	}
+	fmt.Printf("NewObjectLiteral only   %7.1f ns/op\n", float64(time.Since(t).Nanoseconds())/n)
+
+	// 2. allocation + shape walk (what the interpreter does)
+	t = time.Now()
+	for i := 0; i < n; i++ {
 		o := value.NewObjectLiteral(2)
-		cur := value.RootHiddenClass
 		for _, k := range keys {
-			cur = cur.AddProperty(k)
+			o.HiddenClass = o.HiddenClass.AddProperty(k)
 			o.Slots = append(o.Slots, value.Undefined())
 		}
-		o.HiddenClass = cur
 	}
-	fmt.Println("ok", n)
+	fmt.Printf("+ shape walk            %7.1f ns/op\n", float64(time.Since(t).Nanoseconds())/n)
 
-	prog, _ := parser.New(`var o={a:1,b:2}; o.a`).ParseProgram()
-	fn, _ := compiler.Compile(prog)
-	for i, c := range fn.Constants {
-		fmt.Printf("const[%d] = %#v\n", i, c)
+	// 3. allocation + shape walk + two slot writes (OP_INIT_PROP)
+	t = time.Now()
+	for i := 0; i < n; i++ {
+		o := value.NewObjectLiteral(2)
+		for _, k := range keys {
+			o.HiddenClass = o.HiddenClass.AddProperty(k)
+			o.Slots = append(o.Slots, value.Undefined())
+		}
+		for j, k := range keys {
+			if slot := o.HiddenClass.SlotFor(k); slot >= 0 {
+				o.Slots[slot] = value.Number(float64(j))
+			}
+		}
 	}
+	fmt.Printf("+ 2 SlotFor + writes    %7.1f ns/op\n", float64(time.Since(t).Nanoseconds())/n)
 }

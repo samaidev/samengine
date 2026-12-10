@@ -1340,8 +1340,22 @@ func (i *Interpreter) execute() (value.Value, error) {
 				// instead of transition-by-transition in Object.Set.
 				keys, _ := frame.fn.Constants[ins.Operand].([]string)
 				obj := value.NewObjectLiteral(len(keys))
-				for _, k := range keys {
-					obj.HiddenClass = obj.HiddenClass.AddProperty(k)
+				// The chain depends only on the key order, so build it once per
+				// literal site and reuse it for every object that site creates.
+				// Walking AddProperty per object meant two shared-map lookups
+				// on every single allocation in the loop.
+				slot := frame.fn.ShapeSlot(ins.Operand)
+				if hc, ok := (*slot).(*value.HiddenClass); ok && hc != nil {
+					obj.HiddenClass = hc
+				} else {
+					hc := obj.HiddenClass
+					for _, k := range keys {
+						hc = hc.AddProperty(k)
+					}
+					obj.HiddenClass = hc
+					*slot = hc
+				}
+				for range keys {
 					obj.Slots = append(obj.Slots, value.Undefined())
 				}
 				i.push(value.ObjectVal(obj))

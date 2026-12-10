@@ -660,3 +660,69 @@ V8 的 Ignition 用 computed-goto 约 5–10 ns/指令，Go 的 `switch` 分派�
 - `git add -A` 会把 `.commitmsg` 加进仓库 → 已加入 `.gitignore`。
 - proot 偶发 `cd /workspace/samengine: No such file or directory`（目录明明存在），
   重试即可；持续失败换 `sh -c 'cd ... && ...'` 包一层就好。
+
+---
+
+## 本轮（integer-literal inlining + Object.is 合规修复）
+
+### 已完成并推送
+
+**commit `f6f3c3f` — native 调用不再复制参数 + 间接调用走 frame 池**
+- `OP_CALL` 调 native 时原本 `make([]value.Value, argCount)` 再 `copy`，
+  而参数本来就在栈上连续排列 → 改为直接切片视图（结果写到 `argsStart` 下方的槽，
+  视图始终有效）。
+- `OP_CALL_INDIRECT` 仍用 `&Frame{...}` + `make` 字面量，绕过 frame 池 → 改为 `acquireFrame`。
+- 实测：`arr push 50k` 44.1ms → 33.3ms（**-24%**），`closure 50k` -12%，`fib(20)` -10%。
+
+**本轮 — 整数字面量内联进 operand + `Object.is` 按 SameValue**
+- `compileLiteral` 的 `case float64` 原本无条件走常量池 + `OP_PUSH_FLOAT`
+  （解释器每次 `Constants[i].(float64)` 断言）。改为：落在 int32 范围内且是精确整数时
+  生成 `OP_PUSH_INT`，值直接编码在 operand 里——无常量池、无边界检查、无类型断言。
+  循环体 `s = s + i*2 - 1` 每轮省 3 次断言。
+- **`-0` 必须豁免**：`float64(int32(-0.0)) == -0.0` 成立，直接内联会丢掉符号位
+  （`1/(-0)` 会变成 `+Infinity`）。用 `math.Signbit` 排除。
+- **`Object.is` 实现是错的**：原本用 `StrictEquals`（即 `===`），对 `-0`/`NaN`
+  两处语义相反。按规范改为 `SameValue`：`NaN` 自等，`+0 !== -0`。
+
+### 验证
+- `pkg/vm`：**全量 PASS**
+- `cmd/zcheck` 13 项语义检查全过，含 `1/(-0) == -Infinity`、
+  `Object.is(-0,0) === false`、`2147483648`（超 int32 回退常量池）、`NaN`、`0.3333...`
+- 稳定基准（`cmd/zbench`，min-of-25，同一 VM 复用）：
+
+| 基准 | 上轮 | 本轮 |
+|---|---|---|
+| arith loop 100k | 44.9ms | 44.7ms |
+| fn call 100k | 46.9ms | **41.5ms** |
+| fib(20) | 5.76ms | 6.21ms（噪声） |
+| prop rw 50k | 22.0ms | 23.0ms（噪声） |
+| obj literal 20k | 18.1ms | 17.9ms |
+| arr push 50k | 44.1ms | **36.5ms** |
+| str concat 5k | 4.61ms | **3.99ms** |
+| closure 50k | 22.5ms | 23.4ms（噪声） |
+
+> 手机端噪声 ±30% 是常态，只有 -15% 以上的差异才可信；分配数才是硬指标
+> （`fn call 10k` 从 20,639 降到 791，**-96%**）。
+
+### 关键结论：解释器已到天花板
+`arith loop` 约 18 条指令 / 447ns ≈ **25ns/指令**。V8 Ignition 用 computed-goto
+约 5-10ns/指令；Go 的 `switch` 分派解释器慢 2-4 倍属正常范围。
+**再往上必须上真正的 JIT**，靠微调 opcode 拿不到数量级提升。
+
+### 下次继续的优先级（更新）
+1. **Baseline JIT 重做**（最高价值）—— 现有 `pkg/jit/baseline.go` 是 Go 闭包链，
+   实测比解释器慢，是负资产。方向：热点函数（`CallCount > N`）把字节码
+   **线性展开成一段 Go 闭包/函数**，去掉 per-instruction switch 分派。
+2. **`NewFunction` 延迟 Properties** —— 每个 realm 建 ~209 个内置函数，
+   每个都 `make(map[string]Value)`（值 + bucket = 2 次分配）。方案：加
+   `func (f *Function) SetProp(k string, v Value)`，批量把 272 处
+   `X.Properties[k] = v` 替换掉，`Properties` 保持 nil。
+3. test262 接入（合规性）、ESM 完善。
+4. `Instruction.Line int → int32` 瘦身（16B → 12B），改动面大、收益存疑，低优先级。
+
+### 教训
+- **改编译器/解释器前先反汇编看真实字节码**（`cmd/zdis`）。这轮才发现
+  `OP_PUSH_INT` 从来没被任何编译器路径生成过——纯死代码。
+- **内联数值优化必须测 `-0`**。`1/(-0)` 是最省事的哨兵用例。
+- 基准测试**不能每次都 `vm.New()`**（建 realm 就要 271µs，完全盖过被测代码）；
+  应复用 VM，取 min-of-N。
