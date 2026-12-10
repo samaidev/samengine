@@ -512,6 +512,14 @@ func (o *Object) Set(name string, v Value) {
 	if o == nil {
 		return
 	}
+	if !o.Extensible {
+		// Frozen object: check if property already exists
+		if _, ok := o.Properties[name]; !ok {
+			return // Can't add new properties to frozen object
+		}
+		// Can't modify existing properties on frozen object either
+		return
+	}
 	if o.IsArray && name == "length" {
 		newLen := int(v.ToNumber())
 		if newLen < len(o.ArrayData) {

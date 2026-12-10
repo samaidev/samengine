@@ -986,6 +986,76 @@ func (i *Interpreter) execute() (value.Value, error) {
 			i.push(value.Undefined())
 		case bytecode.OP_CALL_METHOD:
 			argCount := int(ins.Operand)
+			if argCount == -1 {
+				// Spread method call: stack has [this, method, argsArray]
+				argsArr := i.pop()
+				method := i.pop()
+				thisVal := i.pop()
+				var args []value.Value
+				if argsArr.IsObject() && argsArr.Object().IsArray {
+					args = argsArr.Object().ArrayData
+				} else {
+					args = []value.Value{}
+				}
+				if !method.IsFunction() {
+					i.push(value.Undefined())
+					continue
+				}
+				fn := method.Function()
+				if fn.IsNative {
+					result := fn.Native(thisVal, args)
+					i.push(result)
+					frame = i.currentFrame()
+					code = frame.fn.Instructions
+					continue
+				}
+				if fn.Closure != nil {
+					if bf, ok := fn.Closure.Bytecode.(*bytecode.Function); ok {
+						if bf.IsGenerator {
+							genObj := i.createGenerator(bf, fn.Closure.Upvalues, fn.Closure.UpvBoxes, thisVal, args)
+							i.push(genObj)
+							frame = i.currentFrame()
+							code = frame.fn.Instructions
+							continue
+						}
+						newFrame := i.acquireFrame(bf)
+						newFrame.pc = 0
+						newFrame.thisVal = thisVal
+						newFrame.argCount = len(args)
+						for j := 0; j < bf.ParamCount && j < len(args); j++ {
+							newFrame.locals[j] = args[j]
+						}
+						if bf.RestParamSlot >= 0 {
+							restCount := len(args) - bf.RestParamCount
+							if restCount < 0 { restCount = 0 }
+							restElems := make([]value.Value, restCount)
+							for j := 0; j < restCount; j++ {
+								restElems[j] = args[bf.RestParamCount+j]
+							}
+							restArr := value.NewArray(restElems)
+							if bf.RestParamSlot < len(newFrame.locals) {
+								newFrame.locals[bf.RestParamSlot] = value.ObjectVal(restArr)
+							}
+						}
+						i.sp = i.sp // keep stack as is (this, method already popped)
+						if bf.SelfSlot >= 0 && bf.SelfSlot < len(newFrame.locals) {
+							newFrame.locals[bf.SelfSlot] = method
+						}
+						if len(bf.UpvalueInfos) > 0 && fn.Closure != nil {
+							newFrame.upvBoxes = fn.Closure.UpvBoxes; newFrame.upvalues = fn.Closure.Upvalues
+						}
+						if bf.IsArrow {
+							newFrame.thisVal = frame.thisVal
+						}
+						i.pushFrame(newFrame)
+						frame = newFrame
+						code = frame.fn.Instructions
+						continue
+					}
+				}
+				i.push(value.Undefined())
+				continue
+			}
 			// Stack: [this, method, args...]
 			// method is at stack[sp - argCount - 1]
 			// this is at stack[sp - argCount - 2]

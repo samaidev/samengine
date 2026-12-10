@@ -1170,6 +1170,27 @@ r1.value + "," + r2.value + "," + r3.value + "," + r4.value`)
 	if r.String() != "1,2,3,4" { t.Errorf("got %v, want 1,2,3,4", r.String()) }
 }
 
+func TestSpreadCallMethod(t *testing.T) {
+	v := New()
+	r, err := v.Run(`Math.max(...[1, 2, 3])`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.Number() != 3 { t.Errorf("got %v, want 3", r.Number()) }
+}
+
+func TestSpreadCallMethodWithVar(t *testing.T) {
+	v := New()
+	r, err := v.Run(`var arr = [1, 2, 3]; Math.max(...arr)`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.Number() != 3 { t.Errorf("got %v, want 3", r.Number()) }
+}
+
+func TestObjectFreeze(t *testing.T) {
+	v := New()
+	r, err := v.Run(`var o = {x: 1}; Object.freeze(o); o.x = 2; o.x`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.Number() != 1 { t.Errorf("got %v, want 1 (frozen)", r.Number()) }
+}
+
 func TestReflectGet(t *testing.T) {
 	v := New()
 	r, err := v.Run(`var obj = { a: 1, b: 2 };

@@ -1179,6 +1179,42 @@ func (c *Compiler) compileCall(n *ast.CallExpression) {
 			c.emit(bytecode.OP_CALL_METHOD, int32(len(n.Arguments)), 0)
 			return
 		}
+		// Check for spread arguments in method call
+		hasMethodSpread := false
+		for _, arg := range n.Arguments {
+			if _, ok := arg.(*ast.SpreadElement); ok {
+				hasMethodSpread = true
+				break
+			}
+		}
+		if hasMethodSpread {
+			// Method call with spread: push obj, get method, build args array, CALL_METHOD -1
+			c.compileExpression(member.Object)
+			c.emit(bytecode.OP_DUP, 0, 0) // dup obj for this
+			if member.Computed {
+				c.compileExpression(member.Property)
+				c.emit(bytecode.OP_GET_ELEMENT, 0, 0)
+			} else {
+				nameIdx := c.emitString(member.Property.(*ast.Identifier).Name)
+				ic := c.allocICSlot()
+				c.emitWithIC(bytecode.OP_GET_PROPERTY, nameIdx, 0, ic)
+			}
+			// Stack: [obj, method]
+			// Build args array
+			c.emit(bytecode.OP_NEW_ARRAY, 0, 0)
+			for _, arg := range n.Arguments {
+				if spread, ok := arg.(*ast.SpreadElement); ok {
+					c.compileExpression(spread.Argument)
+					c.emit(bytecode.OP_SPREAD, 0, 0)
+				} else {
+					c.compileExpression(arg)
+					c.emit(bytecode.OP_ARRAY_PUSH, 0, 0)
+				}
+			}
+			// Stack: [obj, method, argsArray]
+			c.emit(bytecode.OP_CALL_METHOD, -1, 0)
+			return
+		}
 		// Method call: push object as this, then get method
 		// Stack: [obj, method, args...]
 		c.compileExpression(member.Object)
@@ -1211,18 +1247,60 @@ func (c *Compiler) compileCall(n *ast.CallExpression) {
 		}
 	}
 	if hasSpread {
-		c.emit(bytecode.OP_NEW_ARRAY, 0, 0)
-		for _, arg := range n.Arguments {
-			if spread, ok := arg.(*ast.SpreadElement); ok {
-				c.compileExpression(spread.Argument)
-				c.emit(bytecode.OP_SPREAD, 0, 0)
-			} else {
-				c.compileExpression(arg)
-				c.emit(bytecode.OP_ARRAY_PUSH, 0, 0)
+		// For member expressions with spread, use CALL_METHOD with -1
+		if member, ok := n.Callee.(*ast.MemberExpression); ok && !member.Computed {
+			// Push object as this
+			c.compileExpression(member.Object)
+			// Get method
+			nameIdx := c.emitString(member.Property.(*ast.Identifier).Name)
+			ic := c.allocICSlot()
+			c.emitWithIC(bytecode.OP_GET_PROPERTY, nameIdx, 0, ic)
+			// Stack: [obj, method]
+			// Build args array
+			c.emit(bytecode.OP_NEW_ARRAY, 0, 0)
+			for _, arg := range n.Arguments {
+				if spread, ok := arg.(*ast.SpreadElement); ok {
+					c.compileExpression(spread.Argument)
+					c.emit(bytecode.OP_SPREAD, 0, 0)
+				} else {
+					c.compileExpression(arg)
+					c.emit(bytecode.OP_ARRAY_PUSH, 0, 0)
+				}
 			}
+			// Stack: [obj, method, argsArray]
+			// Use CALL_METHOD with -1 (spread flag)
+			c.emit(bytecode.OP_CALL_METHOD, -1, 0)
+		} else if member, ok := n.Callee.(*ast.MemberExpression); ok && member.Computed {
+			// Computed member: obj[expr]
+			c.compileExpression(member.Object)
+			c.compileExpression(member.Property)
+			c.emit(bytecode.OP_GET_ELEMENT, 0, 0)
+			// Stack: [obj, method]
+			c.emit(bytecode.OP_NEW_ARRAY, 0, 0)
+			for _, arg := range n.Arguments {
+				if spread, ok := arg.(*ast.SpreadElement); ok {
+					c.compileExpression(spread.Argument)
+					c.emit(bytecode.OP_SPREAD, 0, 0)
+				} else {
+					c.compileExpression(arg)
+					c.emit(bytecode.OP_ARRAY_PUSH, 0, 0)
+				}
+			}
+			c.emit(bytecode.OP_CALL_METHOD, -1, 0)
+		} else {
+			c.emit(bytecode.OP_NEW_ARRAY, 0, 0)
+			for _, arg := range n.Arguments {
+				if spread, ok := arg.(*ast.SpreadElement); ok {
+					c.compileExpression(spread.Argument)
+					c.emit(bytecode.OP_SPREAD, 0, 0)
+				} else {
+					c.compileExpression(arg)
+					c.emit(bytecode.OP_ARRAY_PUSH, 0, 0)
+				}
+			}
+			c.compileExpression(n.Callee)
+			c.emit(bytecode.OP_CALL, -1, 0)
 		}
-		c.compileExpression(n.Callee)
-		c.emit(bytecode.OP_CALL, -1, 0)
 	} else {
 		for _, arg := range n.Arguments {
 			c.compileExpression(arg)
