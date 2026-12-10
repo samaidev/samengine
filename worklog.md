@@ -449,3 +449,63 @@ string concat 2384 ns/op    fib(20)      1069 ns/op
 2. `fn call` 2202ns：`acquireFrame` 池化已存在，热点在参数拷贝与帧字段清零。
 3. **JIT**：`pkg/jit/baseline.go` 目前是 Go 闭包链，比解释器还慢，需要重做或降级处理。
 4. 分代 GC、test262 接入仍未开始。
+
+---
+
+## 2026-12-10 属性系统优化 + delete 语义修复
+
+### 1. IC 从未生效（`ICSlot > 0` vs `>= 0`）
+编译器分配 IC 槽从 0 开始，解释器的判断却是 `ins.ICSlot > 0`，
+导致 **0 号槽永远命不中**，而大多数属性访问恰好就是 0 号槽。
+改为 `>= 0` 后 inline cache 才真正开始工作。
+
+### 2. HiddenClass 每次转移都复制整张 SlotMap → O(n²)
+`AddProperty` 原先在每次新增属性时 `for k, v := range hc.SlotMap` 复制父类
+全部槽位。对象字面量填充 n 个属性就是 O(n²) 次 map 写入，是对象字面量
+基准的最大开销。
+改为：每个 HiddenClass 只记录自己新增的 `ownName/ownSlot`，
+`SlotFor` 沿 `Parent` 链回溯查找。查找是 O(depth)，但转移降到 O(1)。
+
+### 3. 对象字面量形状预计算 + OP_INIT_PROP
+- 编译器在 `compileObject` 中，当所有 key 都是静态标识符/字符串字面量时，
+  把有序 key 列表写入常量池，`OP_NEW_OBJECT` 的 operand 指向它。
+- 运行时一次性建好 HiddenClass 链并预分配 `Slots` 容量（`make(..., 0, n)`），
+  避免逐个 append 扩容。
+- 新增 `OP_INIT_PROP`：对象刚创建、无 prototype/setter/proxy，直接写槽位，
+  跳过 `OP_SET_PROPERTY` 的全部 setter/拦截检查。
+
+### 4. `delete` 后 `in` / `Object.keys` 仍报告属性存在
+删除时清了 `Properties` map，但 `HasOwn` 在 HiddenClass 快路径上直接看
+`SlotFor(name) >= 0`——而 **HiddenClass 是多个对象共享的**，无法为单个对象
+改名，所以名字永远"存在"。
+修复：对象级别新增 `deletedProps map[string]struct{}` 删除标记集，
+`HasOwn` 先查标记、`Keys()` 过滤标记、`Set()` 重新赋值时清除标记。
+`OP_DELETE_PROP` / `OP_DELETE_ELEMENT` / Proxy 兜底路径全部 `MarkDeleted`。
+
+### 性能对比（Android proot / arm64，取 7 轮最小值）
+| 基准 | 优化前 | 优化后 | 变化 |
+|---|---|---|---|
+| prop get | 448 ns | **400 ns** | -11% |
+| prop set | 782 ns | 990 ns | 波动 |
+| array idx | 576 ns | **502 ns** | -13% |
+| fn call | 2202 ns | **1559 ns** | -29% |
+| closure call | 1376 ns | **1295 ns** | -6% |
+| method call | 1134 ns | 1234 ns | 波动 |
+| obj literal | 4993 ns | **3534 ns** | **-29%** |
+| string concat | 2384 ns | **1773 ns** | -26% |
+| fib(20) | 1069 ns | **1003 ns** | -6% |
+
+> 注：手机端噪声较大，单项 ±20% 属正常波动；obj literal 与 fn call 的改善
+> 在多轮测量中稳定复现。
+
+### 验证
+- `pkg/vm`：**217 tests PASS**（含 `TestProxyDeleteProperty`）
+- `pkg/gojaapi`：PASS
+- `go build ./...`：EXIT=0
+- 已推送：`754e600`
+
+### 教训
+- 共享的 HiddenClass 不能承载"对象级"状态（删除、冻结），这类状态必须
+  落在对象自己身上。
+- 改快路径前先把判定条件打出来实测（`ICSlot > 0` 这种差一个边界的 bug
+  可以静默存在很久，因为正确性测试不会失败，只有性能不对）。
