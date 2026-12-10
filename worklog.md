@@ -255,3 +255,77 @@ timeout 100 /root/vmtest -test.timeout 90s
 - `pkg/vm`：全部 PASS
 - `pkg/lexer`：PASS
 - `pkg/module`：PASS
+
+---
+
+## 本轮迭代（commit 9c75633）
+
+### 性能：frame 池（函数调用 1.58x）
+
+**定位**：`OP_CALL` 每次调用都 `make([]value.Value, bf.LocalCount)`，
+短函数调用被这次分配主导（约 8µs/次）。
+
+**方案**：Interpreter 增加 `framePool []*Frame`（上限 256）：
+- `acquireFrame(fn)`：从池取 Frame 复用，`locals` 截断到 `LocalCount`
+  并重置为 `undefined`，清空 `fn/pc/thisVal/upvalues/localBoxes`；
+- `releaseFrame(f)`：仅清元数据后归还池，**不清 locals**
+  （acquire 时会重置；在 release 清会破坏仍被闭包 box 引用的槽位）；
+- `Run` / `CallFunction` / `OP_CALL`（普通路径 + spread 路径）统一走池；
+- native 函数参数改为**零拷贝切片视图** `i.stack[argsStart:argsStart+argCount]`
+  （已核查 native 函数不会保留或改写该切片）。
+
+**数据**：fn call 10k 从 9.72µs → 6.15µs 每次（1.58x），递归 fib(20) 正常。
+
+### Bug 修复 1：函数声明提升（hoisting）
+
+**现象**（历史遗留，非本轮引入）：
+- `function a(){return b()}` + `function b(){}` → `undefined`
+- `isEven`/`isOdd` 互递归 → `undefined,undefined`
+
+**根因**：字节码显示 `isEven` 内部用 `LOAD_GLOBAL`，而 `isOdd` 内部用
+`LOAD_UPVALUE`。先编译的函数看不到后定义的兄弟函数 → 走全局查找；
+后编译的把兄弟当 upvalue 捕获，而 `OP_PUSH_FUNC` 创建 box 时
+`frame.locals[uv.Index]` 还是 `undefined`（快照值），
+后续 `STORE_LOCAL` 因为 `localBoxes` 已有 box 而不回写。
+
+**修复**：新增 `Compiler.hoistFunctionDeclarations(stmts)`，在
+`compileFunctionDeclaration` 编译函数体前、以及 `Compile(program)`
+编译顶层语句前，把所有 `FunctionDeclaration` 名字先 `declare()` 到当前
+作用域（`declare` 本来就幂等）。这样同作用域内所有函数引用一致，
+upvalue box 在运行时也能关联到正确的槽位。
+
+**结果**：`nested 3 deep`、`mutual recursion`（含深度 100）全部通过。
+
+**已知限制**：函数**值**的提前可用（`var r=f(2); function f(){}`）
+仍不支持 —— 需要把声明整体提前 emit，试过一版会导致嵌套 hoist 重复
+emit 并回退核心用例，故回退为「只预声明槽位」，记为该语义的待办。
+
+### Bug 修复 2：async 函数表达式
+
+**现象**：`typeof (async function(){})()` → `undefined`（应为 `object`）。
+命名 async 函数声明正常，只有表达式形式失败。
+
+**根因**：`compileFunctionExpression` 复制了 `IsGenerator` 但**漏了
+`subFn.IsAsync = n.IsAsync`**（`compileFunctionDeclaration` 和
+`compileArrowFunction` 都有）。
+
+**修复**：补上该赋值。现在 `typeof (async function(){})()` → `object`，
+async 箭头函数同样正确，`.then` 取到值（42）正常。
+
+### 验证
+```
+pkg/vm        PASS
+pkg/lexer     PASS
+pkg/module    PASS
+pkg/gojaapi   PASS
+go build ./... EXIT=0
+cmd/bench 正确性 19/20（仅 "use before decl" 的值提升未支持）
+```
+
+### 当前基准（Android proot / arm64）
+```
+arith 10k       ~21 ms
+fn call 10k     ~34 ms
+prop get 100k   ~640 ms   ← 属性访问仍是最大热点
+array idx 100k  ~410 ms
+```
