@@ -1,122 +1,57 @@
 package main
 
-// Measures the core assumption behind the baseline JIT: does calling a
-// closure through a []stepFn table beat a switch dispatch over the same
-// bytecode? If not, no amount of wiring will make that JIT pay off.
-//
-// This program deliberately has no dependency on the engine: it isolates the
-// dispatch mechanism itself.
-
 import (
 	"fmt"
-	"time"
+
+	"github.com/samaidev/samengine/pkg/vm"
 )
-
-type op uint8
-
-const (
-	opAdd op = iota
-	opMov
-	opSubOneJmpNZ
-)
-
-type ins struct {
-	op   op
-	a, b int
-}
-
-type regs struct {
-	acc, sum, ctr, pc int
-}
-
-func switchDispatch(code []ins, n int) int {
-	r := &regs{ctr: n}
-	for r.pc < len(code) {
-		in := code[r.pc]
-		switch in.op {
-		case opAdd:
-			r.acc += in.a
-			r.pc++
-		case opMov:
-			r.sum += r.acc
-			r.acc = in.a
-			r.pc++
-		case opSubOneJmpNZ:
-			r.ctr--
-			if r.ctr != 0 {
-				r.pc = in.b
-			} else {
-				r.pc++
-			}
-		}
-	}
-	return r.sum
-}
-
-type stepFn func(r *regs) int
-
-func closureDispatch(steps []stepFn, r *regs) int {
-	for r.pc < len(steps) {
-		next := steps[r.pc](r)
-		if next >= 0 {
-			r.pc = next
-		} else {
-			r.pc++
-		}
-	}
-	return r.sum
-}
-
-func buildSteps(code []ins) []stepFn {
-	steps := make([]stepFn, len(code))
-	for idx, in := range code {
-		in := in
-		switch in.op {
-		case opAdd:
-			steps[idx] = func(r *regs) int { r.acc += in.a; return -1 }
-		case opMov:
-			steps[idx] = func(r *regs) int { r.sum += r.acc; r.acc = in.a; return -1 }
-		case opSubOneJmpNZ:
-			steps[idx] = func(r *regs) int {
-				r.ctr--
-				if r.ctr != 0 {
-					return in.b
-				}
-				return -1
-			}
-		}
-	}
-	return steps
-}
 
 func main() {
-	code := []ins{
-		{op: opAdd, a: 3},
-		{op: opAdd, a: 5},
-		{op: opMov, a: 2},
-		{op: opAdd, a: 7},
-		{op: opSubOneJmpNZ, b: 0},
-	}
-	steps := buildSteps(code)
-	const iters = 400000
-
-	bestSwitch, bestClosure := time.Hour, time.Hour
-	var a, b int
-	for k := 0; k < 5; k++ {
-		s := time.Now()
-		a = switchDispatch(code, iters)
-		if d := time.Since(s); d < bestSwitch {
-			bestSwitch = d
-		}
-
-		s = time.Now()
-		b = closureDispatch(steps, &regs{ctr: iters})
-		if d := time.Since(s); d < bestClosure {
-			bestClosure = d
-		}
+	cases := []struct {
+		name string
+		src  string
+		want string
+	}{
+		{"hot loop", `function f(n){ var s=0; for(var i=0;i<n;i++){ s=s+i*2-1 } return s } f(100)`, "9800"},
+		{"nested call", `function g(a){ return a*a } function f(n){ var s=0; for(var i=0;i<n;i++){ s=s+g(i) } return s } f(50)`, "40425"},
+		{"strings", `function f(n){ var s=""; for(var i=0;i<n;i++){ s=s+"a" } return s } f(20)`, "aaaaaaaaaaaaaaaaaaaa"},
+		{"closure upvalue", `function mk(){ var c=0; return function(){ c++; return c } } var f=mk(); for(var i=0;i<5;i++) f(); f()`, "6"},
+		{"recursion", `function fib(n){ if(n<2) return n; return fib(n-1)+fib(n-2) } fib(15)`, "610"},
+		{"try/catch", `function f(n){ var s=0; for(var i=0;i<n;i++){ try { s=s+i } catch(e){ s=0 } } return s } f(10)`, "45"},
+		{"generator", `function* g(){ yield 1; yield 2 } var a=[]; for(var v of g()) a.push(v); a.join(",")`, "1,2"},
+		{"rest params", `function f(...a){ return a.length } f(1,2,3)`, "3"},
+		{"method call", `var o={v:10, get:function(){ return this.v }}; var s=0; for(var i=0;i<10;i++){ s=s+o.get() } s`, "100"},
+		{"array ops", `var a=[]; for(var i=0;i<100;i++) a.push(i); var s=0; for(var i=0;i<a.length;i++) s=s+a[i]; s`, "4950"},
 	}
 
-	fmt.Printf("switch  dispatch: %-14v (%d)\n", bestSwitch, a)
-	fmt.Printf("closure dispatch: %-14v (%d)\n", bestClosure, b)
-	fmt.Printf("closure/switch:   %.2fx\n", float64(bestClosure)/float64(bestSwitch))
+	fail := 0
+	for _, tc := range cases {
+		m := vm.New()
+		v, err := m.Run(tc.src)
+		if err != nil {
+			fmt.Printf("%-16s ERROR %v\n", tc.name, err)
+			fail++
+			continue
+		}
+		got := v.String()
+		if got != tc.want {
+			fmt.Printf("%-16s MISMATCH got=%q want=%q\n", tc.name, got, tc.want)
+			fail++
+		} else {
+			fmt.Printf("%-16s ok  %s\n", tc.name, got)
+		}
+	}
+	if fail == 0 {
+		fmt.Println("\nALL PASS")
+	} else {
+		fmt.Printf("\n%d FAILURES\n", fail)
+	}
+
+	m := vm.New()
+	for k := 0; k < 50; k++ {
+		m.Run(`function hot(n){ var s=0; for(var i=0;i<n;i++){ s=s+i } return s } hot(2000)`)
+	}
+	if st := m.JITStats(); st != nil {
+		fmt.Printf("\nJIT stats: %+v\n", *st)
+	}
 }

@@ -803,13 +803,31 @@ func (o *Object) Keys() []string {
 	return enumerable(o.PropertyOrder, o)
 }
 
+// PrivateKeyPrefix starts every compiler-mangled private class member key.
+// The compiler rewrites "#p" into PrivateKeyPrefix + "<classID>:p" so that the
+// same private name in two different classes stays two distinct bindings.
+const PrivateKeyPrefix = "\x00#"
+
+// IsPrivateKey reports whether k is a class private member key, in either the
+// mangled form produced by the compiler or the bare "#name" form.
+// Private members must never show up in Object.keys, for-in or JSON.
+func IsPrivateKey(k string) bool {
+	if len(k) == 0 {
+		return false
+	}
+	if k[0] == '#' {
+		return true
+	}
+	return len(k) > len(PrivateKeyPrefix) && k[:len(PrivateKeyPrefix)] == PrivateKeyPrefix
+}
+
 // enumerable filters a key list the way Object.keys must see it: removed keys
 // disappear, and class private members (stored under their "#name" key because
 // this runtime has no separate private slot) are never enumerated.
 func enumerable(order []string, o *Object) []string {
 	out := make([]string, 0, len(order))
 	for _, k := range order {
-		if len(k) > 0 && k[0] == '#' {
+		if IsPrivateKey(k) {
 			continue
 		}
 		if o != nil && o.deletedProps != nil {
@@ -826,9 +844,16 @@ func enumerable(order []string, o *Object) []string {
 func (o *Object) hasPrivateProps() bool {
 	if o.HiddenClass != nil {
 		for _, n := range o.HiddenClass.PropertyNames {
-			if len(n) > 0 && n[0] == '#' {
+			if IsPrivateKey(n) {
 				return true
 			}
+		}
+	}
+	// Objects built through Set() without a HiddenClass keep their keys only in
+	// PropertyOrder, so the shape check above can miss them.
+	for _, n := range o.PropertyOrder {
+		if IsPrivateKey(n) {
+			return true
 		}
 	}
 	return false

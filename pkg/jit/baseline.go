@@ -151,9 +151,18 @@ func (b *BaselineCompiler) Compile(fn *bytecode.Function) *BaselineEntry {
 		}
 	}
 
-	// Compile each instruction
+	// Compile each instruction, rejecting the whole function if any single
+	// instruction is unsupported. Falling back mid-execution leaves the operand
+	// stack and the reused locals buffer half-updated, and the interpreter then
+	// re-runs the function against that corrupted scratch state. Pre-scanning
+	// keeps the fast path honest: either everything compiles, or the function
+	// never runs under JIT at all.
 	for i, ins := range fn.Instructions {
-		entry.steps[i] = b.compileStep(ins, entry, i)
+		step := b.compileStep(ins, entry, i)
+		if step == nil {
+			return nil
+		}
+		entry.steps[i] = step
 	}
 
 	return entry
@@ -462,13 +471,8 @@ func (b *BaselineCompiler) compileStep(ins bytecode.Instruction, entry *Baseline
 		}
 
 	default:
-		// For unsupported instructions, fall back to interpreter
-		return func(bl *BaselineEntry, ctx *ExecContext) int {
-			// Signal fallback: set PC to current and return -2
-			ctx.PC = pc
-			
-			return -2 // special: fallback to interpreter
-		}
+		// Unsupported instruction: refuse the whole function (see Compile).
+		return nil
 	}
 }
 

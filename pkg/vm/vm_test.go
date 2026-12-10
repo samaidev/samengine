@@ -985,6 +985,33 @@ func TestClassInstanceFieldInit(t *testing.T) {
 	if result.String() != "3,6" { t.Errorf("got %v, want 3,6", result.String()) }
 }
 
+func TestPrivateFieldPerClass(t *testing.T) {
+	v := New()
+	result, err := v.Run(`
+		class A { #p = 1; get() { return this.#p } }
+		class B { #p = 2; get() { return this.#p } }
+		new A().get() + "," + new B().get()
+	`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.String() != "1,2" {
+		t.Errorf("got %v, want 1,2 (same private name in two classes must not collide)", result.String())
+	}
+}
+
+func TestPrivateFieldShadowedInSubclass(t *testing.T) {
+	v := New()
+	result, err := v.Run(`
+		class A { #p = "a"; get() { return this.#p } }
+		class B extends A { #p = "b"; get() { return this.#p } getA() { return super.get() } }
+		var b = new B();
+		b.get() + "," + b.getA()
+	`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.String() != "b,a" {
+		t.Errorf("got %v, want b,a (subclass redeclaring #p must not clobber the parent's)", result.String())
+	}
+}
+
 func TestObjectCreate(t *testing.T) {
 	v := New()
 	result, err := v.Run(`

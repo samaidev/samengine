@@ -7,6 +7,7 @@ import (
 
 	"github.com/samaidev/samengine/pkg/ast"
 	"github.com/samaidev/samengine/pkg/bytecode"
+	"github.com/samaidev/samengine/pkg/value"
 )
 
 // Compiler walks the AST and emits bytecode.
@@ -51,7 +52,7 @@ func (c *Compiler) privateKey(name string) string {
 	if len(name) == 0 || name[0] != '#' {
 		return name
 	}
-	return "\x00#" + strconv.Itoa(c.classID) + ":" + name[1:]
+	return value.PrivateKeyPrefix + strconv.Itoa(c.classID) + ":" + name[1:]
 }
 
 func newScope(parent *Scope, isFunction bool) *Scope {
