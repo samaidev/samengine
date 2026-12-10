@@ -1143,6 +1143,33 @@ func TestGeneratorDone(t *testing.T) {
 	if !r.ToBoolean() { t.Error("expected done=true after second next()") }
 }
 
+func TestYieldDelegatorGenerator(t *testing.T) {
+	v := New()
+	r, err := v.Run(`function* inner() { yield 10; yield 20 }
+function* outer() { yield* inner(); yield 30 }
+var g = outer();
+var r1 = g.next();
+var r2 = g.next();
+var r3 = g.next();
+var r4 = g.next();
+r1.value + "," + r2.value + "," + r3.value + "," + r4.done`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.String() != "10,20,30,true" { t.Errorf("got %v, want 10,20,30,true", r.String()) }
+}
+
+func TestYieldDelegatorArray(t *testing.T) {
+	v := New()
+	r, err := v.Run(`function* gen() { yield* [1, 2, 3]; yield 4 }
+var g = gen();
+var r1 = g.next();
+var r2 = g.next();
+var r3 = g.next();
+var r4 = g.next();
+r1.value + "," + r2.value + "," + r3.value + "," + r4.value`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.String() != "1,2,3,4" { t.Errorf("got %v, want 1,2,3,4", r.String()) }
+}
+
 func TestReflectGet(t *testing.T) {
 	v := New()
 	r, err := v.Run(`var obj = { a: 1, b: 2 };
@@ -1212,6 +1239,18 @@ var p = new Proxy(target, handler);
 Object.keys(p).length`)
 	if err != nil { t.Fatalf("error: %v", err) }
 	if r.Number() != 2 { t.Errorf("got %v, want 2", r.Number()) }
+}
+
+func TestProxyHas(t *testing.T) {
+	v := New()
+	r, err := v.Run(`var target = { a: 1, b: 2 };
+var handler = {
+  has: function(target, key) { return key === "a" || key === "b"; }
+};
+var p = new Proxy(target, handler);
+("a" in p) + "," + ("c" in p)`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.String() != "true,false" { t.Errorf("got %v, want true,false", r.String()) }
 }
 
 func TestForOfArray(t *testing.T) {

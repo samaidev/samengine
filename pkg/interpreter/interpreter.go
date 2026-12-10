@@ -1576,7 +1576,21 @@ func (i *Interpreter) execute() (value.Value, error) {
 			r := i.pop()
 			l := i.pop()
 			if r.IsObject() {
-				i.push(value.Bool(r.Object().HasProperty(l.ToString())))
+				o := r.Object()
+				// Proxy has trap
+				if p := o.GetProxy(); p != nil && p.Handler != nil {
+					if trap, ok := p.Handler.Get("has"); ok && trap.IsFunction() {
+						result := i.CallValue(trap, value.ObjectVal(p.Handler), value.ObjectVal(p.Target), value.String(l.ToString()))
+						i.push(value.Bool(result.ToBoolean()))
+						frame = i.currentFrame()
+						code = frame.fn.Instructions
+						continue
+					}
+					// No trap: default behavior on target
+					i.push(value.Bool(p.Target.HasProperty(l.ToString())))
+					continue
+				}
+				i.push(value.Bool(o.HasProperty(l.ToString())))
 			} else {
 				i.push(value.Bool(false))
 			}
