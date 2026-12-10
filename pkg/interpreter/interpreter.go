@@ -1007,13 +1007,11 @@ func (i *Interpreter) execute() (value.Value, error) {
 						code = frame.fn.Instructions
 						continue
 					}
-					newFrame := &Frame{
-						fn:      bf,
-						pc:      0,
-						locals:  make([]value.Value, bf.LocalCount),
-						thisVal: value.Undefined(),
-						stackBase: calleePos,
-					}
+					// Reuse a pooled frame: allocating a Frame plus its locals
+					// slice on every call was the single biggest source of GC
+					// pressure in hot call loops.
+					newFrame := i.acquireFrame(bf)
+					newFrame.stackBase = calleePos
 					for j := 0; j < bf.ParamCount && j < argCount; j++ {
 						newFrame.locals[j] = i.stack[argsStart+j]
 					}

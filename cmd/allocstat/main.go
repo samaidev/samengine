@@ -4,32 +4,27 @@ import (
 	"fmt"
 	"runtime"
 
-	"github.com/samaidev/samengine/pkg/compiler"
-	"github.com/samaidev/samengine/pkg/parser"
 	"github.com/samaidev/samengine/pkg/vm"
 )
 
-func allocsOf(src string) uint64 {
-	prog, _ := parser.New(src).ParseProgram()
-	fn, _ := compiler.Compile(prog)
+func measure(name, src string) {
 	var m0, m1 runtime.MemStats
 	runtime.GC()
 	runtime.ReadMemStats(&m0)
 	v := vm.New()
-	v.RunBytecode(fn)
+	if _, err := v.Run(src); err != nil {
+		fmt.Println(name, "ERR", err)
+		return
+	}
 	runtime.ReadMemStats(&m1)
-	return m1.Mallocs - m0.Mallocs
+	fmt.Printf("%-20s %8d allocs  %9d bytes\n", name, m1.Mallocs-m0.Mallocs, m1.TotalAlloc-m0.TotalAlloc)
 }
 
 func main() {
-	cases := map[string]string{
-		"0 calls (setup only)": `var s=0; for(var i=0;i<1;i++){ s=s+i } s`,
-		"1 call":               `function f(x){return x+1} f(1)`,
-		"10 calls":             `function f(x){return x+1} var s=0; for(var i=0;i<10;i++){ s=s+f(i) } s`,
-		"100 calls":            `function f(x){return x+1} var s=0; for(var i=0;i<100;i++){ s=s+f(i) } s`,
-		"1000 calls":           `function f(x){return x+1} var s=0; for(var i=0;i<1000;i++){ s=s+f(i) } s`,
-	}
-	for _, k := range []string{"0 calls (setup only)", "1 call", "10 calls", "100 calls", "1000 calls"} {
-		fmt.Printf("%-22s %8d allocs\n", k, allocsOf(cases[k]))
-	}
+	measure("fn call 10k", `function f(x){return x+1} var s=0; for(var i=0;i<10000;i++){ s=s+f(i) } s`)
+	measure("fib(18)", `function f(n){return n<2?n:f(n-1)+f(n-2)} f(18)`)
+	measure("closure 10k", `function mk(){var c=0; return function(){c++; return c}} var f=mk(); var s=0; for(var i=0;i<10000;i++){ s=s+f() } s`)
+	measure("obj literal 5k", `var t=0; for(var i=0;i<5000;i++){ var o={a:i,b:i+1}; t=t+o.a } t`)
+	measure("method call 5k", `var o={n:1,m:function(x){return this.n+x}}; var s=0; for(var i=0;i<5000;i++){ s=s+o.m(i) } s`)
+	measure("arith 20k", `var s=0; for(var i=0;i<20000;i++){ s=s+i*2-1 } s`)
 }
