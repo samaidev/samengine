@@ -28,7 +28,8 @@ func (ctx *ExecContext) push(v value.Value) {
 		copy(grown, ctx.Stack)
 		ctx.Stack = grown
 	}
-	ctx.push(v)
+	ctx.Stack[ctx.SP] = v
+	ctx.SP++
 }
 
 // BaselineEntry is a compiled baseline JIT function.
@@ -37,6 +38,9 @@ type BaselineEntry struct {
 	steps    []stepFn   // instruction dispatch table
 	constants []value.Value // pre-resolved constants
 	fn       *bytecode.Function
+
+	scratchLocals []value.Value
+	scratchStack  []value.Value
 	callCount int64
 }
 
@@ -472,19 +476,7 @@ func (b *BaselineCompiler) compileStep(ins bytecode.Instruction, entry *Baseline
 // Returns the result value and a fallback flag (true if interpreter should take over).
 func (bl *BaselineEntry) Execute(ctx *ExecContext) (value.Value, bool) {
 	ctx.PC = 0
-	trace := 0
 	for ctx.PC >= 0 && ctx.PC < len(bl.steps) {
-		if trace < 60 {
-			iStr, nStr := "?", "?"
-			if len(ctx.Locals) > 3 {
-				iStr = ctx.Locals[3].String()
-			}
-			if len(ctx.Locals) > 0 {
-				nStr = ctx.Locals[0].String()
-			}
-			println("[JIT] pc=", ctx.PC, "sp=", ctx.SP, "i=", iStr, "n=", nStr)
-			trace++
-		}
 		next := bl.steps[ctx.PC](bl, ctx)
 		if next == -1 {
 			// Normal return

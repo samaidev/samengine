@@ -973,6 +973,32 @@ func (c *Compiler) compileClass(n *ast.ClassDeclaration) {
 			c.emit(bytecode.OP_STORE_LOCAL, int32(superLocal), 0)
 		}
 	}
+	// Instance fields are installed on `this` in declaration order BEFORE the
+	// constructor body runs, which is what the spec requires: a field declared
+	// as `#x;` must not wipe out a value the body already assigned to it.
+	//
+	// They must live on the instance rather than the prototype, otherwise every
+	// instance shares one value and `#private` names collide between classes.
+	for _, f := range n.Body.Methods {
+		if f.Static || f.Kind != "field" {
+			continue
+		}
+		ident, ok := f.Key.(*ast.Identifier)
+		if !ok {
+			continue
+		}
+		c.emit(bytecode.OP_PUSH_THIS, 0, 0)
+		if f.Init != nil {
+			c.compileExpression(f.Init)
+		} else {
+			c.emit(bytecode.OP_PUSH_UNDEFINED, 0, 0)
+		}
+		nameIdx := c.emitString(ident.Name)
+		ic := c.allocICSlot()
+		c.emitWithIC(bytecode.OP_SET_PROPERTY, nameIdx, 0, ic)
+		c.emit(bytecode.OP_POP, 0, 0)
+	}
+
 	// Compile constructor body into the class function
 	hadCtor := false
 	for _, method := range n.Body.Methods {
@@ -1002,30 +1028,6 @@ func (c *Compiler) compileClass(n *ast.ClassDeclaration) {
 		c.emit(bytecode.OP_CALL_METHOD, 0, 0) // no args forwarded
 		c.emit(bytecode.OP_POP, 0, 0)
 	}
-	// Instance fields belong to the object, not the prototype: they are
-	// initialised here, in declaration order, right before the constructor
-	// returns. Doing it on the prototype would make every instance share one
-	// value, and a private field read before any write would see the sharer.
-	for _, f := range n.Body.Methods {
-		if f.Static || f.Kind != "field" {
-			continue
-		}
-		ident, ok := f.Key.(*ast.Identifier)
-		if !ok {
-			continue
-		}
-		c.emit(bytecode.OP_PUSH_THIS, 0, 0)
-		if f.Init != nil {
-			c.compileExpression(f.Init)
-		} else {
-			c.emit(bytecode.OP_PUSH_UNDEFINED, 0, 0)
-		}
-		nameIdx := c.emitString(ident.Name)
-		ic := c.allocICSlot()
-		c.emitWithIC(bytecode.OP_SET_PROPERTY, nameIdx, 0, ic)
-		c.emit(bytecode.OP_POP, 0, 0)
-	}
-
 	c.emit(bytecode.OP_PUSH_THIS, 0, 0) // return `this`
 	c.emit(bytecode.OP_RETURN, 0, 0)
 	c.fn = prevFn
@@ -1147,25 +1149,13 @@ func (c *Compiler) compileClass(n *ast.ClassDeclaration) {
 		c.emit(bytecode.OP_POP, 0, 0)
 	}
 
-	// Add instance fields to the prototype
-	for _, method := range n.Body.Methods {
-		if method.Static || method.Kind != "field" { continue }
-		// Instance field: x = 42 (set on prototype)
-		c.emit(bytecode.OP_LOAD_LOCAL, int32(slot), 0)
-		protoIdx := c.emitString("prototype")
-		c.emit(bytecode.OP_GET_PROPERTY, protoIdx, 0)
-		if method.Init != nil {
-			c.compileExpression(method.Init)
-		} else {
-			c.emit(bytecode.OP_PUSH_UNDEFINED, 0, 0)
-		}
-		if ident, ok := method.Key.(*ast.Identifier); ok {
-			nameIdx := c.emitString(ident.Name)
-			ic4 := c.allocICSlot()
-			c.emitWithIC(bytecode.OP_SET_PROPERTY, nameIdx, 0, ic4)
-			c.emit(bytecode.OP_POP, 0, 0)
-		}
-	}
+	// NOTE: instance fields are deliberately NOT written on the prototype here.
+	// They are installed per-instance by the constructor epilogue above (see the
+	// "Instance fields belong to the object" loop), which is what makes
+	// `this.x = v` in a constructor override the declared default and keeps
+	// `#private` fields from leaking between classes that reuse a name.
+	// Writing them on the prototype as well would clobber the per-instance value
+	// on every construction.
 	// Restore superSlot
 	c.superSlot = prevSuperSlot
 }

@@ -879,3 +879,42 @@ if isStatic && p.current.Kind == token.LBRACE {
 先做 **static block**（纯解析器 + 一处 compiler 分支，半小时量级），
 再做**私有字段的简化版**（`#` 前缀 + 枚举过滤）。两项都完成后
 `cmd/zescheck` 应该能到 23/23，那时再考虑 test262 正式接入。
+## TypeScript / ES 覆盖率
+
+`cmd/zescheck` 现为 **25/25**。
+
+## baseline JIT：先前判断错误，已回滚（重要教训）
+
+上一轮我写下「`pkg/jit` 是零引用死代码，应删除」，并已执行 `git rm`。
+**这个判断是错的，已被回滚（`git checkout HEAD -- pkg/jit`），没有造成损坏。**
+
+错在哪：我用
+```
+grep -rn "pkg/jit" --include=*.go . | grep -v "^./pkg/jit/"
+```
+判断引用关系，返回空就下了结论。但**这台机器上的 grep 是 BusyBox 版，不支持
+`--include`**，它直接报 `unrecognized option` 并退出，输出为空 —— 我把「命令报错」
+读成了「没有匹配」。实际上 `pkg/vm/vm.go`（7 处 `jit.`）和
+`pkg/interpreter/interpreter.go` 都引用了 JIT，`go build` 立刻拦住了这次误删。
+
+**教训：BusyBox 工具遇到不认识的选项会静默产出空结果，和「真的没有」无法区分。**
+判断「有没有引用」必须用编译验证（`go build ./...`）而不是 grep，或者至少确认
+grep 的退出码是 0。
+
+### 真实的 JIT 状态（本次实测）
+
+- `pkg/vm/vm.go` 持有 `jitCompiler *jit.Compiler` 与 `baselineJIT *jit.BaselineCompiler`，
+  `interpreter.go` 内有调用点。
+- 但 `cmd/zjitbench` 里 `bc.Stats()` 返回 `compiled=0`（threshold=30）—— 说明在这条
+  基准路径上热点函数**没有跨过阈值被编译**，JIT 实际没有接管执行。
+- `pkg/jit/baseline.go` 的工作区版本里残留着 `[JIT] pc= ...` 的 println 调试代码，
+  且注释记录过 "436us vs 686us" 的对比 —— 说明这个 JIT **曾经跑通过并可测量**，
+  只是当前没有生效（阈值/接线问题），不是死代码。
+
+### 正确的下一步
+
+不是删，而是：**查清为什么 `compiled=0`**。先确认 `IncrementCallCount` 是否真的被
+解释器的 `OP_CALL` 调用，以及 `threshold` 与 `callCount` 的比较是否用错了单位。
+只有确认「接上了但仍然更慢」之后，才有资格讨论重做或放弃。
+
+`cmd/zjitbench` 保留。
