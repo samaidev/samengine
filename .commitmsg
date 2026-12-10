@@ -1,23 +1,28 @@
-perf+fix: frame pool, top-level hoisting, async fn expressions
+fix(interpreter): correct call-frame stack accounting
 
-Performance:
-- Frame pooling: acquireFrame/releaseFrame reuse Frame + locals slice;
-  Run, CallFunction and OP_CALL all go through the pool. releaseFrame does
-  NOT wipe locals (that would break closures capturing frame slots).
-  fn call 9.72us -> 6.15us (1.58x)
-- Native call args zero-copy: args = stack slice instead of make+copy
+OP_CALL used the wrong operand layout and never recorded where the caller's
+stack ended, which corrupted values across function boundaries.
 
-Correctness:
-- Hoist top-level function declarations (compile_entry.go): every top-level
-  FunctionDeclaration is compiled and bound before any other statement runs.
-  Fixes mutual recursion (isEven/isOdd forward reference returned undefined).
-- async function expressions: parser now sets IsAsync on
-  `var f = async function(){}`; compiler propagates subFn.IsAsync in
-  compileFunctionExpression; OP_PUSH_FUNC copies IsAsync/IsArrow into the
-  runtime value.Function.
-  `typeof (async function(){})()` is now "object" (was "number").
-- await on a non-Promise value continues synchronously and await on a
-  resolved Promise yields its value (verified v5 / v9).
+Root causes:
+- The compiler pushes arguments first and the callee last, so the stack at a
+  call is [.., arg0, .., argN-1, callee]. argsStart was computed as
+  sp-argCount, which pointed one slot past arg0 (it swallowed the callee
+  slot), so every parameterised call read shifted locals: add(2,3) was NaN
+  and recursion returned garbage.
+- OP_RETURN did not restore i.sp to the caller's height, so a value the
+  caller had already pushed for an in-progress expression was destroyed:
+  `t + "," + closureCall()` returned only the closure result.
 
-Tests: 6 new regression tests (hoisting, frame pool closures, deep call
-chain, async fn expr, await non-promise, await promise). All PASS.
+Fix:
+- Frame gains stackBase, pointing at arg0 (the slot reused for the return
+  value). OP_RETURN restores i.sp to it before pushing the result, so the
+  caller's stack is exactly as before the call plus the result.
+- Every frame construction site sets stackBase (OP_CALL, OP_CALL_METHOD,
+  CallValue, CallFunction).
+- opcodes: expression statements no longer leak their value inside function
+  bodies (compileStatementsPop), and member-expression updates (o.n++, a[0]++)
+  are compiled for real instead of emitting nothing; OP_SET_ELEMENT receives
+  [obj, key, value] in the documented order.
+
+Verified: 217/217 pkg/vm tests plus pkg/gojaapi pass, including recursion
+(fib/fact), closures with upvalues, property/element updates and method calls.

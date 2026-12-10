@@ -329,3 +329,70 @@ fn call 10k     ~34 ms
 prop get 100k   ~640 ms   ← 属性访问仍是最大热点
 array idx 100k  ~410 ms
 ```
+
+---
+
+## 2026-12-10 调用帧栈记账修复（6 个根因）
+
+### 现象
+大量看似无关的表达式结果错误，且都不报错，只是**静默算错**：
+- `fib(10)` → 4（应 55）、`fact(6)` → 6（应 720）
+- `add(2,3)` → NaN
+- `inc()+inc()` → 4（应 3）、`2*inc()` → 1（应 2）
+- `t + "," + closure()` → 1（应 `"5,1"`）
+- `o.n++` / `o["k"]++` → PANIC: index out of range [-1]
+- `a[0]++` 不写回数组
+
+### 六个根因与修复
+
+1. **OP_CALL 从不设置 `Frame.stackBase`**
+   `OP_RETURN` 用 `frame.stackBase` 恢复 `i.sp`，缺失时恢复到 0，把调用者
+   已压栈的左操作数清掉。→ 在 3 处 `acquireFrame` 后补 `stackBase`。
+
+2. **argsStart 差 1**
+   编译器发射顺序是 `[arg0 .. argN-1, callee]`（**callee 在栈顶**），
+   而旧代码在 `callee := i.pop()` **之后**才算 `argsStart := i.sp - argCount`。
+   正确值：`argsStart := i.sp - argCount - 1`（arg0 位置），
+   `calleePos := argsStart`（返回值复用 callee 槽，把参数一并弹掉）。
+   这就是「带参数调用全部 NaN」的原因。
+
+3. **`compileUpdate` 只处理 `*ast.Identifier`**
+   `MemberExpression` 分支完全没发射字节码 → 栈失衡 → panic。
+   → 新增分支，用临时局部槽实现 `t_obj[key] = t_old ± 1`。
+
+4. **OP_SET_ELEMENT 操作数顺序写反**
+   该指令要求 `[obj, key, value]`，当时发射成 `[obj, value, key]`，
+   导致 `x[i]++` 永远写不回去。→ 修正发射顺序。
+
+5. **函数体/块内的表达式语句从不 POP**
+   每执行一次泄漏一个栈槽，后续 `OP_ADD`/`OP_MUL` 读到陈旧值。
+   → 新增 `compileStatementsPop(stmts, keepFrom)`：
+   函数体弹**全部**（`keepFrom = len(stmts)`），
+   块保留**最后一条**（`keepFrom = len(stmts)-1`，块最后一条的值是语句块的
+   结果值，`for`/`if` 依赖它）。
+
+6. **顶层 `var` 被当成函数局部变量**
+   顶层作用域 `IsFunction=true`，`var n=0` 被提升进 `<main>` 的局部槽，
+   嵌套函数再把它当 upvalue 捕获 → 多个闭包共享同一 box。
+   → `isScriptTopLevel()` 判定后改发 `OP_STORE_GLOBAL`。
+
+附带修复：`var f = async function(){}`（parser 的 ASYNC 分支只处理了 async
+箭头函数，漏了 `FUNCTION` token，返回 number 而非 Promise）。
+
+### 验证（全部实测）
+```
+two args      => 5      fact(6)  => 720    fib(10)  => 55
+nested        => 7      inc x4   => 10     obj counter => 6
+arr counter   => 6      closure sum4 => 10 full case => 4,1
+loop acc      => 45     call in args => 5  method call => 6
+```
+- `pkg/vm`：**217 tests PASS**
+- `pkg/gojaapi`：PASS
+- `go build ./...`：EXIT=0
+- commit `37dc500` 已推送
+
+### 踩坑备忘（给下一次调试的自己）
+- 栈布局约定：`OP_CALL` 参数在下、**callee 在顶**；
+  `OP_SET_ELEMENT` 是 `[obj, key, value]`；`OP_ADD` 先 pop 右再 pop 左。
+- 调试这类「静默算错」最快的手段是打印整条 `[STK]` 而不是猜 sp。
+- proot 下 `cd xxx && go ...` 偶发 `No such file or directory` / 超时，重试即可。

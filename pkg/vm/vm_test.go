@@ -2193,3 +2193,127 @@ func TestRecursionPooledFrameIsolation(t *testing.T) {
 	if err != nil { t.Fatalf("error: %v", err) }
 	if r.Number() != 6 { t.Errorf("got %v, want 6", r.Number()) }
 }
+
+// --- Regression tests for the call-frame stack discipline fixes ---
+
+func TestCallWithArguments(t *testing.T) {
+	v := New()
+	r, err := v.Run(`function add(a,b){ return a+b } add(2,3)`)
+	if err != nil {
+		t.Fatalf("error: %v", err)
+	}
+	if r.Number() != 5 {
+		t.Errorf("got %v, want 5", r.Number())
+	}
+}
+
+func TestCallArgumentsNotSwapped(t *testing.T) {
+	v := New()
+	r, err := v.Run(`function sub(a,b){ return a-b } sub(10,4)`)
+	if err != nil {
+		t.Fatalf("error: %v", err)
+	}
+	if r.Number() != 6 {
+		t.Errorf("got %v, want 6", r.Number())
+	}
+}
+
+func TestRecursionKeepsLeftOperand(t *testing.T) {
+	cases := []struct {
+		src  string
+		want float64
+	}{
+		{`function f(n){ return n<=1?1:n*f(n-1) } f(6)`, 720},
+		{`function f(n){ return n<2?n:f(n-1)+f(n-2) } f(10)`, 55},
+		{`function f(n){ return n<=0?0:n+f(n-1) } f(100)`, 5050},
+	}
+	for _, c := range cases {
+		v := New()
+		r, err := v.Run(c.src)
+		if err != nil {
+			t.Fatalf("error: %v", err)
+		}
+		if r.Number() != c.want {
+			t.Errorf("%s => got %v, want %v", c.src, r.Number(), c.want)
+		}
+	}
+}
+
+func TestClosureCallKeepsLeftOperand(t *testing.T) {
+	// A call whose callee is a closure with upvalues must not clobber values
+	// the caller already pushed for the surrounding expression.
+	v := New()
+	r, err := v.Run(`
+		function mk(){ var c=0; return function(){ c++; return c } }
+		var a=mk(), b=mk();
+		a(); a(); a();
+		var x=a();
+		x + "," + b()
+	`)
+	if err != nil {
+		t.Fatalf("error: %v", err)
+	}
+	if r.String() != "4,1" {
+		t.Errorf("got %q, want \"4,1\"", r.String())
+	}
+}
+
+func TestUpdateOnObjectAndArrayElement(t *testing.T) {
+	cases := []struct {
+		src  string
+		want string
+	}{
+		{`var o={n:0}; o.n++; o.n`, "1"},
+		{`var o={n:0}; o["n"]++; o["n"]`, "1"},
+		{`var a=[0]; a[0]++; a[0]`, "1"},
+		{`var a=[5]; a[0]--; a[0]`, "4"},
+		{`var a=[0]; a[0]++ + a[0]++`, "1"},
+	}
+	for _, c := range cases {
+		v := New()
+		r, err := v.Run(c.src)
+		if err != nil {
+			t.Fatalf("%s error: %v", c.src, err)
+		}
+		if r.String() != c.want {
+			t.Errorf("%s => got %q, want %q", c.src, r.String(), c.want)
+		}
+	}
+}
+
+func TestExpressionStatementDoesNotLeakStack(t *testing.T) {
+	cases := []struct {
+		src  string
+		want float64
+	}{
+		{`var n=0; function inc(){ n=n+1; return n } inc()+inc()+inc()+inc()`, 10},
+		{`var n=0; function inc(){ n=n+1; return n } 2*inc()`, 2},
+		{`var n=0; function inc(){ n=n+1; return n } 5+inc()`, 6},
+		{`function inc2(){ var n=3; n=n+1; return n } inc2()+inc2()`, 8},
+	}
+	for _, c := range cases {
+		v := New()
+		r, err := v.Run(c.src)
+		if err != nil {
+			t.Fatalf("%s error: %v", c.src, err)
+		}
+		if r.Number() != c.want {
+			t.Errorf("%s => got %v, want %v", c.src, r.Number(), c.want)
+		}
+	}
+}
+
+func TestMethodCallKeepsThisAndLeftOperand(t *testing.T) {
+	v := New()
+	r, err := v.Run(`
+		var o = { n: 2, f: function(x){ return this.n * x } };
+		var t = 10;
+		t + "," + o.f(3)
+	`)
+	if err != nil {
+		t.Fatalf("error: %v", err)
+	}
+	if r.String() != "10,6" {
+		t.Errorf("got %q, want \"10,6\"", r.String())
+	}
+}

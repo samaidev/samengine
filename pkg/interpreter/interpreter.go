@@ -964,12 +964,11 @@ func (i *Interpreter) execute() (value.Value, error) {
 				i.push(value.Undefined())
 				continue
 			}
-			// Stack layout at a call: [.., callee, arg0, .., argN-1] with sp just
-			// past the last argument. calleePos is where the callee lives; it is
-			// reused for the return value so the caller's stack ends up exactly
-			// as it was before the call, plus the result.
-			// Compiler layout: [.., arg0, .., argN-1, callee] -- the callee is
-			// pushed LAST and therefore sits on top of the arguments.
+			// Compiler layout: [.., arg0, .., argN-1, callee]. The callee is pushed
+			// LAST, so it sits on top of the arguments. Both argsStart and
+			// calleePos point at arg0: arguments are consumed by the new frame and
+			// the callee slot is reused for the return value, which leaves the
+			// caller's stack exactly as it was before the call plus the result.
 			argsStart := i.sp - argCount - 1
 			calleePos := argsStart
 			callee := i.pop()
