@@ -38,7 +38,11 @@ func New() *VM {
 	interp.SetBaselineJIT(baselineJIT)
 	// Set up callback function for calling bytecode functions from native code
 	realm.CallFunc = func(fn value.Value, this value.Value, args ...value.Value) value.Value {
-		return interp.CallValue(fn, this, args...)
+		// Save/restore sp because CallValue->execute() modifies the interpreter stack
+		savedSP, savedFrameIdx := interp.SaveState()
+		result := interp.CallValue(fn, this, args...)
+		interp.RestoreState(savedSP, savedFrameIdx)
+		return result
 	}
 
 	return &VM{

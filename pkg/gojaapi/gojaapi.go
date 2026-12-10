@@ -266,3 +266,61 @@ func IsSyntaxError(err error) bool {
 	return fmt.Sprintf("%v", err)[:11] == "SyntaxError"
 }
 
+
+// GetGlobal returns a global variable by name (goja-compatible alias).
+func (r *Runtime) GetGlobal(name string) Value {
+	return r.Get(name)
+}
+
+// SetGlobal sets a global variable (goja-compatible alias).
+func (r *Runtime) SetGlobal(name string, v interface{}) {
+	r.Set(name, v)
+}
+
+// NewObject creates a new JavaScript object.
+func (r *Runtime) NewObject() *Object {
+	obj := value.NewObject()
+	return &Object{obj: obj}
+}
+
+// NewArray creates a new JavaScript array.
+func (r *Runtime) NewArray() *Object {
+	arr := value.NewArray(nil)
+	return &Object{obj: arr}
+}
+
+// SetGoValue sets a property on an object with a Go value.
+func (o *Object) SetGoValue(key string, v interface{}) {
+	o.obj.Set(key, toValue(v))
+}
+
+// GetKeys returns all keys of the object.
+func (o *Object) GetKeys() []string {
+	return o.obj.Keys()
+}
+
+// SetFunction sets a native function on the object.
+func (o *Object) SetFunction(key string, fn func(Value) Value) {
+	nativeFn := value.NewFunction(key, func(this value.Value, args []value.Value) value.Value {
+		// Convert args
+		var goArgs []Value
+		if len(args) > 0 {
+			goArgs = make([]Value, len(args))
+			for i, a := range args {
+				goArgs[i] = wrapValue(a)
+			}
+		}
+		// Call with first arg as this (goja style)
+		var result Value
+		if len(goArgs) > 0 {
+			result = fn(goArgs[0])
+		} else {
+			result = fn(wrapValue(value.Undefined()))
+		}
+		if wv, ok := result.(*wrappedValue); ok {
+			return wv.v
+		}
+		return value.Undefined()
+	})
+	o.obj.Set(key, value.FunctionVal(nativeFn))
+}

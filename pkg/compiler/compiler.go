@@ -577,12 +577,19 @@ func (c *Compiler) compileSwitch(n *ast.SwitchStatement) {
 			jumpNext := c.emit(bytecode.OP_JUMP_IF_FALSE, 0, 0)
 			for _, stmt := range cas.Consequent {
 				c.compileStatement(stmt)
+				// Pop expression values (ExpressionStatement leaves value on stack)
+				if _, isExpr := stmt.(*ast.ExpressionStatement); isExpr {
+					c.emit(bytecode.OP_POP, 0, 0)
+				}
 			}
 			endJumps = append(endJumps, c.emit(bytecode.OP_JUMP, 0, 0))
 			c.fn.Patch(jumpNext, int32(c.fn.CurrentPC()))
 		} else {
 			for _, stmt := range cas.Consequent {
 				c.compileStatement(stmt)
+				if _, isExpr := stmt.(*ast.ExpressionStatement); isExpr {
+					c.emit(bytecode.OP_POP, 0, 0)
+				}
 			}
 			endJumps = append(endJumps, c.emit(bytecode.OP_JUMP, 0, 0))
 		}

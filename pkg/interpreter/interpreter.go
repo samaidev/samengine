@@ -294,6 +294,18 @@ func (i *Interpreter) SetModuleSystem(ms interface{}) {
 	i.moduleSystem = ms
 }
 
+// SaveState saves the current interpreter stack pointer and frame index.
+// Used by native callbacks (CallFunc) to prevent execute() from corrupting the caller's stack.
+func (i *Interpreter) SaveState() (sp int, frameIdx int) {
+	return i.sp, i.frameIdx
+}
+
+// RestoreState restores the interpreter stack pointer and frame index.
+func (i *Interpreter) RestoreState(sp int, frameIdx int) {
+	i.sp = sp
+	i.frameIdx = frameIdx
+}
+
 // CallValue calls a function value with the given this and args.
 // Works for both native and bytecode functions.
 func (i *Interpreter) CallValue(fn value.Value, this value.Value, args ...value.Value) value.Value {
@@ -338,7 +350,6 @@ func (i *Interpreter) CallValue(fn value.Value, this value.Value, args ...value.
 			savedFrame := i.frames[i.frameIdx]
 			savedPC := savedFrame.pc
 			savedFrameIdx := i.frameIdx
-			savedSP := i.sp
 			i.pushFrame(newFrame)
 			// Set returnFrameIdx so execute() returns when the callback's frame is popped
 			oldReturnFrameIdx := i.returnFrameIdx
@@ -351,7 +362,6 @@ func (i *Interpreter) CallValue(fn value.Value, this value.Value, args ...value.
 			// Restore frame state
 			savedFrame.pc = savedPC
 			i.frames[i.frameIdx] = savedFrame
-			i.sp = savedSP
 			return result
 		}
 	}
