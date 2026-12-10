@@ -835,9 +835,23 @@ func (c *Compiler) compileClass(n *ast.ClassDeclaration) {
 	c.stringPool = make(map[string]int32)
 	c.floatPool = make(map[float64]int32)
 	c.fn = subFn
+	// Capture the super class into the constructor scope so that `super(...)`
+	// inside the constructor body can reach it. `resolve` does not cross a
+	// function boundary, so we capture it as an upvalue and copy it into a
+	// real local slot of this function.
+	if n.SuperClass != nil {
+		if uvIdx, ok := c.currentScope().resolveUpvalue("__super__"); ok {
+			superLocal := c.currentScope().declare("__super__")
+			c.emit(bytecode.OP_LOAD_UPVALUE, int32(uvIdx), 0)
+			c.emit(bytecode.OP_STORE_LOCAL, int32(superLocal), 0)
+		}
+	}
 	// Compile constructor body into the class function
+	hadCtor := false
 	for _, method := range n.Body.Methods {
 		if method.Kind == "constructor" {
+			hadCtor = true
+			subFn.ParamCount = len(method.Value.Params)
 			for _, param := range method.Value.Params {
 				c.currentScope().declare(param.Name)
 			}
@@ -847,7 +861,22 @@ func (c *Compiler) compileClass(n *ast.ClassDeclaration) {
 			break
 		}
 	}
-	c.emit(bytecode.OP_RETURN_UNDEF, 0, 0)
+	if !hadCtor && n.SuperClass != nil {
+		// Default derived constructor: constructor(...args) { super(...args); }
+		// Stack layout for OP_CALL_METHOD: [this, fn, args...]
+		c.emit(bytecode.OP_PUSH_THIS, 0, 0) // this
+		if uvIdx, ok := c.currentScope().resolveUpvalue("__super__"); ok {
+			c.emit(bytecode.OP_LOAD_UPVALUE, int32(uvIdx), 0)
+		} else if slot, ok := c.currentScope().resolve("__super__"); ok {
+			c.emit(bytecode.OP_LOAD_LOCAL, int32(slot), 0)
+		} else {
+			c.emit(bytecode.OP_PUSH_UNDEFINED, 0, 0)
+		}
+		c.emit(bytecode.OP_CALL_METHOD, 0, 0) // no args forwarded
+		c.emit(bytecode.OP_POP, 0, 0)
+	}
+	c.emit(bytecode.OP_PUSH_THIS, 0, 0) // return `this`
+	c.emit(bytecode.OP_RETURN, 0, 0)
 	c.fn = prevFn
 	c.stringPool = prevStringPool
 	c.floatPool = prevFloatPool
@@ -903,6 +932,11 @@ func (c *Compiler) compileClass(n *ast.ClassDeclaration) {
 		dunderProtoIdx := c.emitString("__proto__")
 		c.emit(bytecode.OP_SET_PROPERTY, dunderProtoIdx, 0)
 		c.emit(bytecode.OP_POP, 0, 0)
+		// Static inheritance: B.__proto__ = A  (so B inherits A's static members)
+		c.emit(bytecode.OP_LOAD_LOCAL, int32(slot), 0)
+		c.emit(bytecode.OP_LOAD_LOCAL, int32(c.superSlot), 0)
+		c.emit(bytecode.OP_SET_PROPERTY, dunderProtoIdx, 0)
+		c.emit(bytecode.OP_POP, 0, 0)
 	}
 	// Add static methods and fields to the constructor function itself
 	for _, method := range n.Body.Methods {
@@ -919,6 +953,19 @@ func (c *Compiler) compileClass(n *ast.ClassDeclaration) {
 				nameIdx := c.emitString(ident.Name)
 				ic3 := c.allocICSlot()
 				c.emitWithIC(bytecode.OP_SET_PROPERTY, nameIdx, 0, ic3)
+				c.emit(bytecode.OP_POP, 0, 0)
+			}
+		} else if method.Kind == "get" || method.Kind == "set" {
+			// Static accessor: static get x() / static set x(v)
+			c.emit(bytecode.OP_LOAD_LOCAL, int32(slot), 0)
+			c.compileExpression(method.Value)
+			if ident, ok := method.Key.(*ast.Identifier); ok {
+				nameIdx := c.emitString(ident.Name)
+				if method.Kind == "get" {
+					c.emit(bytecode.OP_DEFINE_GETTER, nameIdx, 0)
+				} else {
+					c.emit(bytecode.OP_DEFINE_SETTER, nameIdx, 0)
+				}
 				c.emit(bytecode.OP_POP, 0, 0)
 			}
 		} else {
@@ -1365,6 +1412,25 @@ func (c *Compiler) compileConditional(n *ast.ConditionalExpression) {
 }
 
 func (c *Compiler) compileCall(n *ast.CallExpression) {
+	// Handle super(...) inside a derived constructor.
+	// Layout: OP_CALL_METHOD with `this` first so the parent constructor runs
+	// against the already-allocated `this`. Result is discarded (super() === this).
+	if _, isSuper := n.Callee.(*ast.SuperExpression); isSuper && c.superSlot >= 0 {
+		c.emit(bytecode.OP_PUSH_THIS, 0, 0) // [this]
+		if uvIdx, ok := c.currentScope().resolveUpvalue("__super__"); ok {
+			c.emit(bytecode.OP_LOAD_UPVALUE, int32(uvIdx), 0) // [this, superCtor]
+		} else if slot, ok := c.currentScope().resolve("__super__"); ok {
+			c.emit(bytecode.OP_LOAD_LOCAL, int32(slot), 0) // [this, superCtor]
+		} else {
+			c.emit(bytecode.OP_PUSH_UNDEFINED, 0, 0)
+		}
+		for _, arg := range n.Arguments {
+			c.compileExpression(arg)
+		}
+		c.emit(bytecode.OP_CALL_METHOD, int32(len(n.Arguments)), 0)
+		c.emit(bytecode.OP_POP, 0, 0) // discard result; `this` is already mutated
+		return
+	}
 	// Handle tagged template literals
 	if n.IsTaggedTemplate && len(n.Arguments) == 1 {
 		if tmpl, ok := n.Arguments[0].(*ast.TemplateLiteral); ok {

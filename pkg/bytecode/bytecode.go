@@ -281,6 +281,7 @@ type Function struct {
 	ParamCount   int
 	LocalCount   int
 	SelfSlot     int // slot for function name (for recursion), -1 if none
+	SuperSlot    int // slot holding the super class inside a derived constructor, -1 if none
 	IsArrow      bool // true for arrow functions
 	RestParamSlot int  // -1 = no rest param
 	RestParamCount int // number of named params before rest
@@ -298,6 +299,7 @@ func NewFunction(name string, paramCount int) *Function {
 		Name:       name,
 		ParamCount: paramCount,
 		SelfSlot:   -1,
+		SuperSlot:  -1,
 		RestParamSlot: -1,
 		SourceMap:  make(map[int]int),
 	}

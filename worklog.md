@@ -1,245 +1,113 @@
-# SamEngine Worklog
+# SamEngine 开发工作日志
 
-## Phase 3 Progress
+## 目标
+用 Go 实现纯 Go 的 JavaScript 引擎（带 JIT），完全对标 V8 的功能和性能。
+仓库：`https://github.com/samaidev/samengine`（private）
 
-### Completed
-- [x] Symbol type (commit cf71bd2)
-- [x] ESM Module System (commit 48c3098)
-- [x] Generator functions (commit 33efbe3) — function*, yield, yield*, next/return/throw
-- [x] Proxy / Reflect API (commit 6622c80) — get/set/has/deleteProperty traps
-- [x] for-of iterator protocol (commit 216839a) — arrays, strings, generators, custom iterators
-- [x] compileUpdate upvalue fix — i++/i-- on captured variables was a no-op
+---
 
-### Test Status
-- 128/128 tests passing (118 VM + 10 ESM)
+## 2026-12-10 会话记录
 
-### Next Steps
-- [ ] Computed property names in object literals
-- [ ] Tagged template literals
-- [ ] WeakMap / WeakSet
-- [ ] Array destructuring in for-of
-- [ ] Spread in function calls / array literals (verify)
-- [ ] test262 compliance testing
-- [ ] Optimize JIT execution path
-- [ ] Generational GC
-- [ ] goja compatibility API completion
+### commit 11b00a4 — 修复循环 break/continue 核心缺陷（重要）
 
-## Build
+**这是本次会话最重要的发现**：`break` / `continue` 在循环中一直是坏的。
+
+#### 问题根因
+
+1. **`breakTargets` 只在 `compileSwitch` 中 push**，所有循环（for/while/do-while/for-in/for-of）
+   都没有 push break target。于是 `break` 发射的 `OP_JUMP 0` 永远没有回填，跳转到 PC=0。
+2. **`continueTargets` 完全不存在**。普通 `continue` 发射 `OP_JUMP 0`，注释写着
+   "backpatched by loop"，但循环从未回填它 —— 同样跳到 PC=0。
+3. **labeled continue 的绑定错误**：`patchLabeledContinues` 只看 `labelStack` 栈顶，
+   内层循环结束时就抢走了 `continue outer`，导致跳回内层而不是外层。
+
+之前测试没发现是因为测试用例都用了简单循环（`for(var i=0;i<3;i++) x+=i`），
+没有在循环体里用 break/continue。
+
+#### 修复方案
+
+**新增字段**（`pkg/compiler/compiler.go`）：
+```go
+continueTargets [][]int   // 每个循环一层的普通 continue 跳转 PC
+pendingLabel    string    // 等待绑定到下一个循环的 label
+labelBreaks     map[string][]int  // label -> break 跳转 PC
+labelContinues  map[string][]int  // label -> continue 跳转 PC
+labelStack      []string          // 当前 label 栈
 ```
-cd samengine && /usr/bin/go build ./...
-cd samengine && /usr/bin/go test ./... -count=1 -timeout 60s
+
+**核心机制**：
+- 每个循环入口：`continueTargets = append(..., nil)` + `breakTargets = append(..., nil)`
+- 循环体编译完、update 表达式之前：回填普通 continue 到 `continuePC`
+  - for 循环：`continuePC` = update 表达式起始 PC（**不能是 loopStart，否则跳过 i++ 死循环**）
+  - while 循环：`continuePC` = `loopStart`（test 表达式）
+  - do-while：`continuePC` = test 表达式 PC
+- 循环结束：回填普通 break 到循环结束 PC
+- `LabeledStatement`：若 body 是循环，设 `pendingLabel = labelName`
+- 循环入口取 `ownLabel := c.pendingLabel; c.pendingLabel = ""`，**只有拥有该 label 的循环**
+  才会在自己的出口 patch 该 label 的 continue
+- `isLoopStmt()` 辅助函数判断 statement 是否循环
+
+#### 验证结果
+```
+plain continue inner   = 6   ✓
+labeled continue       = 3   ✓
+labeled break          = 0   ✓
+plain break inner      = 3   ✓
+while continue         = 3   ✓
+```
+全部 VM/lexer/module 测试 PASS。
+
+---
+
+### commit ee2c638 — 语法特性补全
+
+- Rest 解构：`var [a, ...b] = [1,2,3,4]`（新增 `OP_ARRAY_SLICE` 操作码）
+- String spread：`[..."hello"]` → `["h","e","l","l","o"]`
+- 对象解构默认值：`var {a=1, b=2} = {a:10}`
+- 数组解构默认值：`var [a=10, b=20] = [1]` → `a=1, b=20`
+- `Number.toPrecision` / `toExponential`
+- `Array.from` 带 map 函数
+- `Reflect.defineProperty` / `isExtensible`
+- **`OP_JUMP_IF_NOT_UNDEF` 解释器 handler**（之前编译器在默认参数里一直在 emit，
+  但解释器从未实现 handler）
+
+---
+
+## 构建与测试（Android proot 环境特殊说明）
+
+### 关键：`/workspace` 是 noexec 挂载
+Go 编译出的二进制**不能**在 `/workspace` 下执行，必须输出到 `/root/`。
+
+### 正确命令
+```bash
+cd /workspace/samengine
+GOROOT=/usr/lib/go GOTMPDIR=/workspace/gotmp /usr/lib/go/bin/go build ./...
+
+# 测试：先编译成二进制放 /root，再执行（不能直接 go test）
+GOROOT=/usr/lib/go GOTMPDIR=/workspace/gotmp \
+  /usr/lib/go/bin/go test -c -o /root/vmtest ./pkg/vm/
+timeout 90 /root/vmtest -test.timeout 80s
 ```
 
-## Session 2026-12-09 (Phase 3 continued)
+### 环境陷阱
+- `go` 不在 PATH，用完整路径 `/usr/lib/go/bin/go`
+- `cd xxx && go ...` 会导致 `inaccessible or not found` —— **用 `;` 分隔，不要用 `&&`**
+- `go test` 直接跑会失败（需要 exec 临时 binary），必须 `go test -c` 后手动执行
+- `pkill -f vmtest` 会杀掉 proot 主进程（vpid 1），**绝对不要用**
+- 用 `timeout N` 包住测试执行，防止死循环测试卡住工具
 
-### Completed Features:
-1. **Tagged Template Literals** - `compileTaggedTemplate` with strings array + expressions
-2. **WeakMap/WeakSet** - `fmt.Sprintf("%p", obj)` for object identity keys
-3. **Optional Chaining (?.)** - `OP_JUMP_IF_NOT_NULLISH` opcode, compileMember/compileCall handle Optional flag
-4. **Nullish Coalescing (??)** - Already had `OP_NULLISH`, verified working
-5. **Spread in Object Literals ({...obj})** - `OP_SPREAD_OBJECT` opcode
-6. **Numeric Separators (1_000_000)** - Lexer accepts underscores, parser strips them
-7. **for-of Array Destructuring** - `var [a,b] of pairs`, VariableDeclarator.Name changed to Expression
-8. **Promise** - Full implementation: constructor, resolve/reject, then/catch/finally, all, chaining
-   - Microtask queue in Interpreter, drained by VM.Run()
-   - InternalData stores __state__/__value__/__reason__/__callbacks__
-   - Prototype chain for method lookup
-9. **async/await** - ASYNC keyword, IsAsync on functions, OP_AWAIT opcode
-   - async functions return Promises (wrapInPromise in OP_RETURN)
-   - await synchronously unwraps Promise values
+---
 
-### Test Count: 166/166 (156 VM + 10 ESM)
-### Latest commit: f812286
+## 待办（按优先级）
 
-### Next Steps:
-- async arrow functions
-- Promise.race, Promise.allSettled
-- try/catch in async functions (await rejection)
-- Baseline JIT execution path fix
-- test262 compliance testing
-- Generational GC
-- goja compatibility API
+1. **Class static fields** — `static x = 42` 解析器不支持
+   （`ast.MethodDefinition` 已加 `Init Expression` 字段，解析器和编译器待实现）
+2. **Baseline JIT** — `pkg/jit` 接口签名不匹配
+3. **分代 GC** — Phase 4
+4. **goja 兼容接口** — `pkg/gojaapi` 已有骨架
+5. **test262 测试集接入**
+6. **ESM 模块系统完善**
 
-## 2026-12-09 Session: Getter/Setter + Regex + Math/Object/Array methods
-
-### Commits
-- `ee523f7` - Fix mutable upvalue boxes for closures + compound assignment upvalue/global + String.concat/toString/valueOf/localeCompare
-- `9dd6c9f` - Add async arrow functions support
-- `f5b292a` - Add Promise.race and Promise.allSettled
-- `90e58d4` - Add try/catch in async functions (await rejection handling)
-- `9404fd6` - feat: object getter/setter + Set/Map iterators + size getter + Value.String() fix
-- `483c1df` - Add regex literals, RegExp constructor, String.match/search
-
-### Features Added
-1. **Mutable Upvalue Boxes** - Closures can now modify outer variables (forEach, map, etc.)
-2. **Async Arrow Functions** - `async () => ...`, `async x => ...`
-3. **Promise.race / Promise.allSettled**
-4. **Try/catch in async functions** - await rejection handling
-5. **Getter/Setter** - `get x() {...}`, `set x(v) {...}` in object literals
-6. **Regex Literals** - `/pattern/flags` with proper division vs regex detection
-7. **RegExp constructor** - test(), exec(), toString()
-8. **String.match() / String.search()** - using Go regexp
-9. **Math methods** - trunc, sign, cbrt, hypot, expm1, log1p, log2, clz32, fround
-10. **Object methods** - fromEntries, getOwnPropertyNames, getOwnPropertyDescriptor, is
-11. **Array.prototype** - keys, values, entries
-12. **String methods** - concat, toString, valueOf, localeCompare
-
-### Test Count: 183 (173 VM + 10 ESM)
-### Opcode Count: 101 (0-100, including OP_NEW_REGEX)
-
-## 2025-12-10: Class Setter 死循环修复 + Regex 修复
-
-### 修复内容
-
-#### 1. Setter 死循环（根因修复）
-**问题**: `class A{set x(v){}}; var a=new A(); a.x=10` 死循环
-**根因**: `SET_PROPERTY` 中 prototype chain setter 查找的 `continue` 语句继续的是内层 `for proto != nil` 循环，而非外层 `execute()` 循环。`continue` 跳过了 `proto = proto.Prototype`，导致 `proto` 不变，无限循环。
-**修复**: 
-- 将 prototype chain setter 中的 `continue` 改为 `break`
-- 添加 `setterCalled` flag，在 setter 调用后跳过 IC/slow path
-
-#### 2. Setter 值覆盖（根因修复）
-**问题**: `class A{set x(v){this._x=v*2}; get x(){return this._x}}; a.x=5; a.x` 返回 5 而非 10
-**根因**: `break` 跳出 proto 循环后，代码继续执行 IC/slow path，`o.Set(name, val)` 用原始值覆盖了 setter 设置的值
-**修复**: 添加 `setterCalled` flag，setter 调用后 `continue` 跳过 IC/slow path
-
-#### 3. DEFINE_SETTER case 分隔修复
-**问题**: `OP_DEFINE_SETTER` 的代码被合并到 `OP_DEFINE_GETTER` 的 case 中，缺少 `case` 分隔
-**修复**: 添加 `case bytecode.OP_DEFINE_SETTER:` 分隔
-
-#### 4. OP_NEW_REGEX return 修复
-**问题**: `OP_NEW_REGEX` 末尾有 `return` 语句，导致 `execute()` 提前返回
-**修复**: 移除 `return`，改为正常 `continue`（push 后自动继续下一条指令）
-
-#### 5. 变量声明修复
-**问题**: `OP_IMPORT_SPEC`、`OP_EXPORT`、`OP_EXPORT_NAMESPACE` 中使用 `=` 而非 `:=` 声明变量
-**修复**: 改为 `:=` 声明
-
-### 测试结果
-- 195/195 测试全部通过 ✅
-- 新增 4 个 class setter/getter 测试
-- 修复 4 个 regex 测试
-
-## 2025-12-10: Generator + Promise + CallValue sp 修复
-
-### 修复内容
-
-#### 1. Generator yield 返回 undefined（根因修复）
-**问题**: `function* g(){yield 1; yield 2}; var i=g(); i.next().value + i.next().value` 返回 0 而非 3
-**根因**: `resumeGenerator` 内部的 `execute()` 修改了 `i.sp` 和 `i.frameIdx`，破坏了 `CALL_METHOD` native 路径的栈状态
-**修复**: 在 `resumeGenerator` 中保存/恢复 `i.sp` 和 `i.frameIdx`
-
-#### 2. CallValue sp 破坏（根因修复）
-**问题**: `CallValue` 内部的 `execute()` 修改了 `i.sp`，导致 native 回调（如 Promise.then）的调用方栈被破坏
-**修复**: 在 `CallValue` 中保存/恢复 `i.sp`
-
-#### 3. Promise.then 正常工作
-**问题**: `Promise.resolve(42).then(v=>v)` 返回 `[object Object]` 而非通过回调获取 42
-**根因**: `then` 返回新 Promise 对象（正确行为），但 `CallFunc` 调用回调时 sp 被破坏，回调返回值丢失
-**修复**: `CallValue` sp 保存/恢复修复后，`then` 的同步回调正确执行，`resolvePromise` 正确传播值
-
-### 测试结果
-- 198/199 测试通过 ✅（188 VM PASS + 1 SKIP + 10 ESM PASS）
-- 新增测试：TestGeneratorMultiple, TestPromiseNew
-- Phase 3 功能全部通过：Class getter/setter, super.m(), Generator yield, Promise.then, Optional chaining, Nullish coalescing, Object spread, Numeric separators, Regex
-
-## 2025-12-10: Array toString + Set.size + Proxy parsing 修复
-
-### 修复内容
-
-#### 1. Array.prototype.toString 缺失
-**问题**: `[1,2,3].toString()` 返回 `[object Object]` 而非 `1,2,3`
-**修复**: 添加 `Array.prototype.toString` 方法，调用 `join(",")`
-
-#### 2. Set.size 作为方法而非 getter
-**问题**: `new Set([1]).size` 返回 `undefined`
-**根因**: `size` 被实现为 `__get_size` 方法，不是 getter
-**修复**: 改为 `setProto.Getters["size"]` getter
-
-#### 3. Proxy handler shorthand method 解析错误
-**问题**: `{get(t,k){return t[k]}}` 解析失败
-**根因**: 对象字面量中 `get` 后面是 `(` 时，解析器仍认为是 accessor
-**修复**: accessor 检测增加 `p.peek().Kind != token.LPAREN` 条件
-
-### Phase 3 功能完成度（全部通过）
-- ✅ Class getter/setter
-- ✅ super.m()
-- ✅ Generator yield
-- ✅ Promise.then
-- ✅ Optional chaining
-- ✅ Nullish coalescing
-- ✅ Object spread
-- ✅ Numeric separators
-- ✅ Regex
-- ✅ Symbol
-- ✅ Iterator protocol (for...of)
-- ✅ Map/Set
-- ✅ Proxy/Reflect
-- ✅ async/await
-- ✅ Template literals
-- ✅ Destructuring
-- ✅ Default/rest params
-
-## 2025-12-10: CallValue sp 修复 — 根因修复多个功能
-
-### 根因
-`CallValue` 和 `resumeGenerator` 内部调用 `execute()`，`execute()` 修改了 `i.sp`。
-当从 native function 路径（`CALL_METHOD` native、getter 调用）被调用时，
-`i.sp` 被破坏，导致调用方的栈状态错误。
-
-### 修复
-在 `CallValue` 和 `resumeGenerator` 中保存/恢复 `i.sp`：
-- `savedSP := i.sp`（pushFrame 之前）
-- `i.sp = savedSP`（execute 返回后）
-
-### 连带修复的功能
-1. **Generator yield** — `resumeGenerator` 的 sp 破坏导致 `CALL_METHOD` native 路径栈错误
-2. **Promise.then** — `CallFunc` 调用 `CallValue`，sp 破坏导致回调返回值丢失
-3. **Set.size getter** — getter 调用通过 `CallValue`，sp 破坏导致返回值丢失
-4. **Array.toString** — `ToString` 调用 native `toString`，sp 破坏导致 join 失败
-
-### 测试结果
-- 198/198 测试通过 ✅（188 VM + 10 ESM）
-- Phase 3 功能全部通过
-
-## 2025-12-10: CallFunc sp 修复 + gojaapi 扩展
-
-### 修复内容
-
-#### 1. CallFunc sp/frameIdx 保存恢复
-**问题**: CallValue 中保存/恢复 i.sp 导致 OP_CALL 路径的栈被错误恢复
-**修复**: 
-- 移除 CallValue 中的 sp 保存/恢复
-- 在 CallFunc wrapper (vm.go) 中使用 SaveState/RestoreState
-- 添加 Interpreter.SaveState()/RestoreState() 公开方法
-- 这样只有从 native 回调路径调用 CallValue 时才保存/恢复 sp
-
-#### 2. gojaapi 扩展
-- 添加 NewObject, NewArray 方法
-- 添加 SetGoValue, GetKeys, SetFunction 方法
-
-### 当前状态
-- 199 测试通过 ✅
-- Phase 3 全部 16 个功能通过 ✅
-- Phase 4 开始：goja 兼容接口扩展
-
-## 2025-12-10: Symbol.iterator + spread iterator + switch default fix
-
-### 修复内容
-
-#### 1. Symbol.iterator 支持
-**问题**: `for...of` 和 `OP_SPREAD` 只查找 `__iterator` 属性，不支持 `Symbol.iterator`
-**修复**: 在 `FOR_OF_NEXT` 和 `OP_SPREAD` 中添加 `Symbol.iterator` key 查找（`Symbol(N)` 格式）
-
-#### 2. OP_SPREAD 迭代器协议支持
-**问题**: `[...generator()]` 不工作，`OP_SPREAD` 只支持数组
-**修复**: `OP_SPREAD` 现在支持迭代器协议——查找 `Symbol.iterator`/`__iterator`，获取迭代器，调用 `next()` 直到 `done`
-
-#### 3. switch default 修复
-**问题**: `switch(5){case 1:1;break; default:0}` 返回 5 而非 0
-**根因**: switch case 中的 ExpressionStatement 不 POP，导致栈上多出值
-**修复**: 在 `compileSwitch` 中为每个 case consequent 的 ExpressionStatement 添加 POP
-
-### 测试结果
-- 198/198 测试通过 ✅
-- 新增功能：自定义迭代器、generator 迭代器、spread 迭代器、switch default
+## 已知未实现语法
+- `static x = 42`（class 静态字段）
+- 其余 Phase 3 特性已基本齐备

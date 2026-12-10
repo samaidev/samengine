@@ -1328,11 +1328,128 @@ func (i *Interpreter) execute() (value.Value, error) {
 				if foundProto {
 					continue
 				}
+				// --- Object.prototype builtins (own-property helpers) ---
+				switch name {
+				case "hasOwnProperty":
+					captured := o
+					i.push(value.FunctionVal(value.NewFunction("hasOwnProperty",
+						func(this value.Value, args []value.Value) value.Value {
+							if len(args) == 0 {
+								return value.Bool(false)
+							}
+							key := args[0].ToString()
+							if captured.Properties != nil {
+								if _, ok := captured.Properties[key]; ok {
+									return value.Bool(true)
+								}
+							}
+							if captured.HiddenClass != nil && captured.HiddenClass.SlotFor(key) >= 0 {
+								return value.Bool(true)
+							}
+							return value.Bool(false)
+						})))
+					continue
+				case "propertyIsEnumerable":
+					i.push(value.FunctionVal(value.NewFunction("propertyIsEnumerable",
+						func(this value.Value, args []value.Value) value.Value {
+							return value.Bool(false)
+						})))
+					continue
+				case "isPrototypeOf":
+					captured := o
+					i.push(value.FunctionVal(value.NewFunction("isPrototypeOf",
+						func(this value.Value, args []value.Value) value.Value {
+							if len(args) == 0 || !args[0].IsObject() {
+								return value.Bool(false)
+							}
+							p := args[0].Object().Prototype
+							for p != nil {
+								if p == captured {
+									return value.Bool(true)
+								}
+								p = p.Prototype
+							}
+							return value.Bool(false)
+						})))
+					continue
+				}
 				i.push(value.Undefined())
 			} else if obj.IsFunction() {
 				// Function properties (prototype, name, length, etc.)
 				fn := obj.Function()
-				if v, ok := fn.Properties[name]; ok {
+				if fn.Properties != nil {
+					if v, ok := fn.Properties[name]; ok {
+						i.push(v)
+						continue
+					}
+				}
+				// Function.prototype builtins: call / apply / bind
+				capturedFn := fn
+				switch name {
+				case "call":
+					i.push(value.FunctionVal(value.NewFunction("call",
+						func(this value.Value, args []value.Value) value.Value {
+							if len(args) == 0 {
+								return i.CallValue(value.FunctionVal(capturedFn), value.Undefined())
+							}
+							return i.CallValue(value.FunctionVal(capturedFn), args[0], args[1:]...)
+						})))
+					continue
+				case "apply":
+					i.push(value.FunctionVal(value.NewFunction("apply",
+						func(this value.Value, args []value.Value) value.Value {
+							thisArg := value.Undefined()
+							if len(args) > 0 {
+								thisArg = args[0]
+							}
+							var callArgs []value.Value
+							if len(args) > 1 && args[1].IsObject() && args[1].Object().Class == "Array" {
+								callArgs = append(callArgs, args[1].Object().ArrayData...)
+							}
+							return i.CallValue(value.FunctionVal(capturedFn), thisArg, callArgs...)
+						})))
+					continue
+				case "bind":
+					i.push(value.FunctionVal(value.NewFunction("bind",
+						func(this value.Value, args []value.Value) value.Value {
+							thisArg := value.Undefined()
+							if len(args) > 0 {
+								thisArg = args[0]
+							}
+							var bound []value.Value
+							if len(args) > 1 {
+								bound = append(bound, args[1:]...)
+							}
+							return value.FunctionVal(value.NewFunction("bound",
+								func(self value.Value, inner []value.Value) value.Value {
+									all := append(append([]value.Value{}, bound...), inner...)
+									return i.CallValue(value.FunctionVal(capturedFn), thisArg, all...)
+								}))
+						})))
+					continue
+				case "toString":
+					i.push(value.FunctionVal(value.NewFunction("toString",
+						func(this value.Value, args []value.Value) value.Value {
+							name := "anonymous"
+							if capturedFn.Name != "" {
+								name = capturedFn.Name
+							}
+							return value.String("function " + name + "() { [native code] }")
+						})))
+					continue
+				}
+				// Walk the __proto__ chain of the function (static inheritance).
+				// Uses the property map because OP_SET_PROPERTY stores
+				// `B.__proto__ = A` there for function values.
+				if g, ok := obj.Function().Getters[name]; ok && g != nil {
+					// static getter on the constructor function
+					result := i.CallValue(value.FunctionVal(g), obj)
+					i.push(result)
+					frame = i.currentFrame()
+					code = frame.fn.Instructions
+					continue
+				}
+				if v, ok := i.lookupFunctionProperty(obj, name); ok {
 					i.push(v)
 				} else {
 					i.push(value.Undefined())
@@ -1391,6 +1508,16 @@ func (i *Interpreter) execute() (value.Value, error) {
 			name := frame.fn.Constants[ins.Operand].(string)
 			if obj.IsFunction() {
 				fn := obj.Function()
+				// static set x(v) { ... } on the constructor function
+				if fn.Setters != nil {
+					if setter, ok := fn.Setters[name]; ok && setter != nil {
+						i.CallValue(value.FunctionVal(setter), obj, val)
+						i.push(val)
+						frame = i.currentFrame()
+						code = frame.fn.Instructions
+						continue
+					}
+				}
 				fn.Properties[name] = val
 				// Don't push here - i.push(val) at end of case handles it
 			} else if obj.IsObject() {
@@ -2136,6 +2263,14 @@ func (i *Interpreter) execute() (value.Value, error) {
 				}
 				name := frame.fn.Constants[ins.Operand].(string)
 				o.Getters[name] = fn.Function()
+			} else if obj.IsFunction() && fn.IsFunction() {
+				// static get x() { ... } — accessor on the constructor function
+				f2 := obj.Function()
+				if f2.Getters == nil {
+					f2.Getters = make(map[string]*value.Function)
+				}
+				name := frame.fn.Constants[ins.Operand].(string)
+				f2.Getters[name] = fn.Function()
 			}
 			i.push(obj) // push obj back
 		case bytecode.OP_DEFINE_SETTER:
@@ -2148,6 +2283,13 @@ func (i *Interpreter) execute() (value.Value, error) {
 				}
 				name := frame.fn.Constants[ins.Operand].(string)
 				o.Setters[name] = fn.Function()
+			} else if obj.IsFunction() && fn.IsFunction() {
+				f2 := obj.Function()
+				if f2.Setters == nil {
+					f2.Setters = make(map[string]*value.Function)
+				}
+				name := frame.fn.Constants[ins.Operand].(string)
+				f2.Setters[name] = fn.Function()
 			}
 			i.push(obj) // push obj back
 		case bytecode.OP_NEW_REGEX:
@@ -2295,7 +2437,7 @@ func (i *Interpreter) getStringProperty(str value.Value, name string) value.Valu
 	switch name {
 	case "length":
 		return value.Number(float64(len(strVal)))
-	case "charAt", "charCodeAt", "codePointAt", "substring", "substr", "slice", "at", "indexOf", "lastIndexOf", "toUpperCase", "toLowerCase", "includes", "split", "trim", "repeat", "replace", "replaceAll", "startsWith", "endsWith", "padStart", "padEnd", "concat", "toString", "valueOf", "localeCompare", "match", "search":
+	case "charAt", "charCodeAt", "codePointAt", "substring", "substr", "slice", "at", "indexOf", "lastIndexOf", "toUpperCase", "toLowerCase", "includes", "split", "trim", "trimStart", "trimEnd", "trimLeft", "trimRight", "repeat", "replace", "replaceAll", "startsWith", "endsWith", "padStart", "padEnd", "concat", "toString", "valueOf", "localeCompare", "match", "search":
 		return value.FunctionVal(&value.Function{
 			Name:     name,
 			IsNative: true,
@@ -2386,6 +2528,10 @@ func (i *Interpreter) getStringProperty(str value.Value, name string) value.Valu
 					return value.ObjectVal(arr)
 				case "trim":
 					return value.String(strings.TrimSpace(s))
+				case "trimStart", "trimLeft":
+					return value.String(strings.TrimLeft(s, " \t\n\r\u00a0\ufeff"))
+				case "trimEnd", "trimRight":
+					return value.String(strings.TrimRight(s, " \t\n\r\u00a0\ufeff"))
 				case "repeat":
 					if len(args) > 0 { return value.String(strings.Repeat(s, int(args[0].ToNumber()))) }
 					return value.String(s)
@@ -2481,6 +2627,35 @@ func (i *Interpreter) getStringProperty(str value.Value, name string) value.Valu
 		})
 	}
 	return value.Undefined()
+}
+
+// lookupFunctionProperty resolves a property on a function value, walking the
+// __proto__ chain so static members are inherited via `class B extends A`.
+// `OP_SET_PROPERTY` stores `B.__proto__ = A` in the function's property map.
+func (i *Interpreter) lookupFunctionProperty(fv value.Value, name string) (value.Value, bool) {
+	seen := make(map[*value.Function]bool, 4)
+	cur := fv
+	for {
+		if !cur.IsFunction() {
+			if cur.IsObject() {
+				return cur.Object().Get(name)
+			}
+			return value.Undefined(), false
+		}
+		fn := cur.Function()
+		if seen[fn] {
+			return value.Undefined(), false
+		}
+		seen[fn] = true
+		if v, ok := fn.Properties[name]; ok {
+			return v, true
+		}
+		next, ok := fn.Properties["__proto__"]
+		if !ok || !next.IsFunction() {
+			return value.Undefined(), false
+		}
+		cur = next
+	}
 }
 
 func (i *Interpreter) getNumberProperty(num value.Value, name string) value.Value {

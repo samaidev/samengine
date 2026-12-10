@@ -714,6 +714,8 @@ type Function struct {
 	IsConstructor bool
 	Prototype  *Object
 	Properties map[string]Value
+	Getters    map[string]*Function // accessors defined on the function itself (static get x)
+	Setters    map[string]*Function // accessors defined on the function itself (static set x)
 }
 
 // Closure holds the captured environment for a compiled function.

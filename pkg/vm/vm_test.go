@@ -1261,6 +1261,71 @@ func TestLabeledContinue(t *testing.T) {
 	if r.ToNumber() != 3 { t.Errorf("got %v, want 3", r) }
 }
 
+func TestClassStaticMembers(t *testing.T) {
+	cases := []struct{ code, want string }{
+		{`class A { static x = 42 } A.x`, "42"},
+		{`class A { static x = 1+2 } A.x`, "3"},
+		{`class A { static foo() { return 42 } } A.foo()`, "42"},
+		{`class A { static s=1; i=2 } A.s + "," + new A().i`, "1,2"},
+		{`class A { x = 7 } new A().x`, "7"},
+		{`class A { static get x(){return 6} } A.x`, "6"},
+		{`class A { static set x(v){ this._v = v } } A.x = 9; A._v`, "9"},
+	}
+	for _, tc := range cases {
+		v := New()
+		r, err := v.Run(tc.code)
+		if err != nil {
+			t.Fatalf("%s: error %v", tc.code, err)
+		}
+		if r.String() != tc.want {
+			t.Errorf("%s: got %q want %q", tc.code, r.String(), tc.want)
+		}
+	}
+}
+
+func TestClassStaticInheritance(t *testing.T) {
+	cases := []struct{ code, want string }{
+		{`class A { static hi(){return "A"} } class B extends A {} B.hi()`, "A"},
+		{`class A { static hi(){return "A"} } class B extends A {} class C extends B {} C.hi()`, "A"},
+		{`class A { hi(){return "A"} } class B extends A {} new B().hi()`, "A"},
+		{`class A { hi(){return "A"} } class B extends A { hi(){ return super.hi()+"B" } } new B().hi()`, "AB"},
+		{`function F(){}; var G=function(){}; G.__proto__=F; F.hi=function(){return "A"}; G.hi()`, "A"},
+	}
+	for _, tc := range cases {
+		v := New()
+		r, err := v.Run(tc.code)
+		if err != nil {
+			t.Fatalf("%s: error %v", tc.code, err)
+		}
+		if r.String() != tc.want {
+			t.Errorf("%s: got %q want %q", tc.code, r.String(), tc.want)
+		}
+	}
+}
+
+func TestLoopBreakContinue(t *testing.T) {
+	cases := []struct{ code, want string }{
+		// plain continue must not skip the update expression
+		{`var s=0; for(var i=0;i<3;i++){ for(var j=0;j<3;j++){ if(j==1) continue; s++ } } s`, "6"},
+		// labeled continue jumps to the labelled (outer) loop
+		{`var s=0; outer: for(var i=0;i<3;i++){ for(var j=0;j<3;j++){ if(j==1) continue outer; s++ } } s`, "3"},
+		{`outer: for(var i=0;i<3;i++){ for(var j=0;j<3;j++){ if(j==1) break outer } } i`, "0"},
+		{`var s=0; for(var i=0;i<3;i++){ for(var j=0;j<3;j++){ if(j==1) break; s++ } } s`, "3"},
+		{`var i=0,s=0; while(i<5){ i++; if(i%2==0) continue; s++ } s`, "3"},
+		{`var s=0; var i=0; do { i++; if(i==2) continue; s+=i } while(i<4); s`, "8"},
+	}
+	for _, tc := range cases {
+		v := New()
+		r, err := v.Run(tc.code)
+		if err != nil {
+			t.Fatalf("%s: error %v", tc.code, err)
+		}
+		if r.String() != tc.want {
+			t.Errorf("%s: got %q want %q", tc.code, r.String(), tc.want)
+		}
+	}
+}
+
 func TestReflectGet(t *testing.T) {
 	v := New()
 	r, err := v.Run(`var obj = { a: 1, b: 2 };
