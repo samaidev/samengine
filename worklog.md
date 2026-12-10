@@ -152,6 +152,69 @@ PASS roundtrip number             = 7
 
 ---
 
+## 2026-12-10 会话 #3 — 解构赋值补全（Phase 1 收尾）
+
+### 新增：对象 rest 元素 `{ a, b, ...rest }`
+
+| 层 | 改动 |
+|----|------|
+| ast | `ObjectPattern` 新增 `Rest Expression` 字段 |
+| parser | `parseObjectPattern` 循环开头检测 `ELLIPSIS`，解析后 break（rest 必须在最后） |
+| bytecode | 新增 `OP_OBJECT_REST` |
+| compiler | 把所有具名键收集成 `[]string` 常量，`OP_OBJECT_REST` 的 operand 指向该常量 |
+| interpreter | 栈输入 `[src]`，输出 `[src, restObj]`；按常量里排除的键做浅拷贝 |
+
+**关键设计（踩坑记录）**：
+- 最初实现是「先构造一个 excluded 对象再传给 OP_OBJECT_REST」（两个栈元素），
+  但和调用方末尾那条 `OP_POP` 的栈平衡对不上，直接 panic（`index out of range [-1]`）。
+- 最终改为**常量 `[]string` 传参**，并且 **src 不弹出**（`i.peek()` 而非 `i.pop()`），
+  输出 `[src, restObj]` —— 这样 `compileDestructuring` 末尾统一的那条 `OP_POP`
+  弹掉的正是 src，栈平衡完全由既有约定保证。
+- `OP_SET_PROPERTY` 语义：弹出 `[obj, value]` 后**会把 value 压回栈**，
+  所以想丢弃返回值必须额外 `OP_POP`，这是另一个容易踩的坑。
+
+### 新增：函数 / 箭头函数参数解构
+
+```js
+function f([a,b])        {...}
+function f({x,y})        {...}
+function f({a=1,b=2}={}) {...}
+function f({a,...r})     {...}
+const g = ({x,y}) => x+y
+const g = ([a,b]) => a-b
+```
+
+**实现方式（不新增操作码）**：
+1. 参数位置遇到 `LBRACKET` / `LBRACE` 时，参数名合成 `__argN`，同时把
+   `var <pattern> = __argN;` 记录进 `p.pendingParamDestr`
+2. 解析完函数体后调用 `spliceParamDestr(from, body)`，把这些语句插到
+   `body.Body` 的最前面
+3. 对于**表达式体箭头函数**（`({x,y}) => x+y`），如果存在待插入的解构语句，
+   就把函数体改写成块体：`{ var <pattern> = __argN; return <expr>; }`
+
+**踩坑**：`BlockStatement` 的字段名是 `Body` 不是 `Statements`，
+上一轮留下的半成品代码写错字段名导致编译失败。
+
+### for-of 解构
+`for (var [k,v] of ...)` 与 `for (var {v} of ...)` 均验证通过（数组/对象模式都支持）。
+
+### 测试
+新增 `TestDestructuringComplete`（31 个用例），覆盖：
+- 数组模式：基本、默认值、rest、空位、字符串解构、嵌套
+- 对象模式：基本、重命名、默认值、嵌套、数组嵌套
+- 对象 rest：单键排除、全排除、多键排除、默认值共存、`Object.keys` 验证
+- 赋值形式（非声明）：`[a,b]=...`、`({a,b}=...)`、交换变量
+- `let` / `const` 解构
+- 函数参数：数组/对象/默认值/rest
+- 箭头函数参数
+- for-of 解构（数组 + 对象）
+
+全量测试：`pkg/vm`、`pkg/lexer`、`pkg/module`、`pkg/gojaapi` 全部 PASS。
+
+**Phase 1（核心语法）到此全部完成。**
+
+---
+
 ## 构建与测试（Android proot 环境，非常重要）
 
 ### `/workspace` 是 noexec 挂载
