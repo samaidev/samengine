@@ -981,6 +981,137 @@ func NewRealm() *Realm {
 			return arr.ArrayData[idx]
 		}))
 
+	// --- ES2023 change-array-by-copy methods -------------------------------
+	// They never mutate the receiver and always return a plain array, which is
+	// what the spec's grouped-copy signature guarantees.
+	arrayProto.Properties["toSorted"] = value.FunctionVal(value.NewFunction("toSorted",
+		func(this value.Value, args []value.Value) value.Value {
+			if !this.IsObject() || !this.Object().IsArray {
+				return value.ObjectVal(value.NewArray(nil))
+			}
+			src := this.Object().ArrayData
+			out := make([]value.Value, len(src))
+			copy(out, src)
+			if len(args) > 0 && args[0].IsFunction() {
+				cmpFn := args[0]
+				// Stable insertion sort; script arrays here are small and this
+				// keeps the comparator contract (return < 0 means "a first").
+				for i := 1; i < len(out); i++ {
+					for j := i; j > 0; j-- {
+						cr := r.CallFunc(cmpFn, value.Undefined(), out[j-1], out[j])
+						if cr.ToNumber() <= 0 {
+							break
+						}
+						out[j], out[j-1] = out[j-1], out[j]
+					}
+				}
+			} else {
+				for i := 1; i < len(out); i++ {
+					for j := i; j > 0 && out[j].ToString() < out[j-1].ToString(); j-- {
+						out[j], out[j-1] = out[j-1], out[j]
+					}
+				}
+			}
+			return value.ObjectVal(value.NewArray(out))
+		}))
+	arrayProto.Properties["toReversed"] = value.FunctionVal(value.NewFunction("toReversed",
+		func(this value.Value, args []value.Value) value.Value {
+			if !this.IsObject() || !this.Object().IsArray {
+				return value.ObjectVal(value.NewArray(nil))
+			}
+			src := this.Object().ArrayData
+			out := make([]value.Value, len(src))
+			for i, v := range src {
+				out[len(src)-1-i] = v
+			}
+			return value.ObjectVal(value.NewArray(out))
+		}))
+	arrayProto.Properties["toSpliced"] = value.FunctionVal(value.NewFunction("toSpliced",
+		func(this value.Value, args []value.Value) value.Value {
+			if !this.IsObject() || !this.Object().IsArray {
+				return value.ObjectVal(value.NewArray(nil))
+			}
+			src := this.Object().ArrayData
+			n := len(src)
+			start := 0
+			if len(args) > 0 {
+				start = int(args[0].ToNumber())
+				if start < 0 {
+					start += n
+					if start < 0 {
+						start = 0
+					}
+				} else if start > n {
+					start = n
+				}
+			}
+			del := n - start
+			if len(args) > 1 {
+				del = int(args[1].ToNumber())
+				if del < 0 {
+					del = 0
+				} else if del > n-start {
+					del = n - start
+				}
+			}
+			var ins []value.Value
+			if len(args) > 2 {
+				ins = args[2:]
+			}
+			out := make([]value.Value, 0, n-del+len(ins))
+			out = append(out, src[:start]...)
+			out = append(out, ins...)
+			out = append(out, src[start+del:]...)
+			return value.ObjectVal(value.NewArray(out))
+		}))
+	arrayProto.Properties["with"] = value.FunctionVal(value.NewFunction("with",
+		func(this value.Value, args []value.Value) value.Value {
+			if !this.IsObject() || !this.Object().IsArray || len(args) < 2 {
+				return value.Undefined()
+			}
+			src := this.Object().ArrayData
+			n := len(src)
+			idx := int(args[0].ToNumber())
+			if idx < 0 {
+				idx += n
+			}
+			if idx < 0 || idx >= n {
+				// RangeError per spec; surface it as a thrown value so callers
+				// can catch it the same way as any other engine error.
+				return throwError(r, "RangeError", "Invalid index : "+args[0].ToString())
+			}
+			out := make([]value.Value, n)
+			copy(out, src)
+			out[idx] = args[1]
+			return value.ObjectVal(value.NewArray(out))
+		}))
+	arrayProto.Properties["findLast"] = value.FunctionVal(value.NewFunction("findLast",
+		func(this value.Value, args []value.Value) value.Value {
+			if !this.IsObject() || !this.Object().IsArray || len(args) == 0 || !args[0].IsFunction() {
+				return value.Undefined()
+			}
+			arr := this.Object().ArrayData
+			for i := len(arr) - 1; i >= 0; i-- {
+				if r.CallFunc(args[0], value.Undefined(), arr[i], value.Number(float64(i)), this).ToBoolean() {
+					return arr[i]
+				}
+			}
+			return value.Undefined()
+		}))
+	arrayProto.Properties["findLastIndex"] = value.FunctionVal(value.NewFunction("findLastIndex",
+		func(this value.Value, args []value.Value) value.Value {
+			if !this.IsObject() || !this.Object().IsArray || len(args) == 0 || !args[0].IsFunction() {
+				return value.Number(-1)
+			}
+			arr := this.Object().ArrayData
+			for i := len(arr) - 1; i >= 0; i-- {
+				if r.CallFunc(args[0], value.Undefined(), arr[i], value.Number(float64(i)), this).ToBoolean() {
+					return value.Number(float64(i))
+				}
+			}
+			return value.Number(-1)
+		}))
+
 	// Function constructor
 	r.Function = value.NewObject()
 	r.Function.Class = "Function"

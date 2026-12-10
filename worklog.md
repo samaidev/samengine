@@ -509,3 +509,154 @@ string concat 2384 ns/op    fib(20)      1069 ns/op
   落在对象自己身上。
 - 改快路径前先把判定条件打出来实测（`ICSlot > 0` 这种差一个边界的 bug
   可以静默存在很久，因为正确性测试不会失败，只有性能不对）。
+
+---
+
+## 2026-12-10 会话 #4 — 调用路径分配消除（OP_CALL 池化真正接通）
+
+### 核心发现：`OP_CALL` 主路径完全绕过 frame 池
+
+之前的 worklog 写着「`OP_CALL` 已改成走 `acquireFrame`」，但本轮用插桩实测发现
+**根本没有走池**：
+
+先给 `acquireFrame` 里 `make([]value.Value, ...)` 那一行加 `println("[GROW] ...")`，
+再跑 5000 次 `f(x)` —— **没有任何 `[GROW]` 输出**，说明 `acquireFrame` 从未被调用。
+回头看 `OP_CALL` 主路径（`argsStart/calleePos` 那段之后），仍是一段字面量：
+
+```go
+newFrame := &Frame{
+    fn:       bf,
+    locals:   make([]value.Value, bf.LocalCount),
+    thisVal:  value.Undefined(),
+    stackBase: calleePos,
+}
+```
+
+**每次调用 = 2 次分配**（`Frame` 本体 ≈160B + `locals` 底层数组）。用
+`runtime.MemStats.BySize` 一看就对上了：5000 次调用产生 `size=160 × 5003`
+与 `size=192 × 5006` 两组分配。
+
+改为 `i.acquireFrame(bf)` + `newFrame.stackBase = calleePos` 后：
+
+| 基准 | 修复前 | 修复后 | 变化 |
+|---|---|---|---|
+| fn call 10k | 20,639 allocs | **791** | **-96%** |
+| fib(18) | 17,356 allocs | **762** | **-96%** |
+| closure 10k | — | 788 | — |
+| method call 5k | — | 782 | — |
+
+### 第二轮：native 调用不再拷贝参数、间接调用也走池
+
+1. **native 调用每次 `make` + `copy` 整个参数切片**
+   （`a.push(i)` 在循环里是最大受害者，882 ns/push）。
+   参数本来就在栈上连续排列，`fn.Native` 只读不写，返回值写到 `argsStart`
+   之前的槽位 → 直接传 `i.stack[argsStart:argsStart+argCount]` 视图即可。
+2. **间接调用路径（`OP_CALL_INDIRECT`）仍用 `&Frame{}` 字面量**，同样改成
+   `acquireFrame`。
+
+实测（`cmd/zbench`，同一 VM 复用，9 轮中位数）：
+
+```
+arr push 50k    44.1 ms -> 33.3 ms   (-24%)
+closure 50k     22.5 ms -> 19.7 ms   (-12%)
+fib(20)          5.76 ms -> 5.21 ms  (-10%)
+prop rw 50k     22.0 ms -> 20.1 ms   (-9%)
+```
+
+### 第三轮：整数字面量内联进 operand
+
+`compileLiteral` 对**所有**数字都发 `OP_PUSH_FLOAT` + 常量池索引，
+于是 `s = s + i*2 - 1` 每次迭代都要为 `1`/`2`/`0` 各做一次
+常量池索引 + 越界检查 + 接口断言。而 `OP_PUSH_INT`
+（直接把值编进 operand）**解释器早已实现，编译器却从未生成过**。
+
+现在 int32 范围内的整数走 `OP_PUSH_INT`。两个必须注意的坑：
+- **`-0` 不能窄化**：`Object.is(-0, 0)` 是 false，符号位必须保留 →
+  判定加 `!math.Signbit(v)`。
+- **范围检查要在 int32 转换之前**：Go 里把越界 float 转 int32 是
+  implementation-defined，先比 `-2147483648 <= v <= 2147483647`。
+
+新增 `pkg/vm/negzero_test.go` 覆盖这两个边界（`1/-0` → `-Infinity`、
+`Object.is`、int32 两端、超出 int32 的字面量、`1.5+1.5`）。
+
+反汇编验证：`var s=0; for(var i=0;i<100;i++){ s=s+i*2-1 } s`
+常量池从 5 项降到 1 项（只剩 `s`），字面量全部进了 operand。
+
+> 手机端 arm64 噪声 ±25%，这一项的速度收益**无法在噪声外证实**，
+> 提交理由是常量池更小 + 每条指令检查更少，而不是「实测更快」。
+
+### 顺带修复：IC 槽 0 永远不命中
+解释器的 IC 快路径判定是 `ins.ICSlot > 0`，而编译器分配槽从 **0** 开始 →
+每个函数的第一个属性访问点永远走慢路径。改为 `>= 0`。
+
+### 提交
+- `f7c30ec` perf: pool call frames, cache string constants, slots-first literals
+- `3febc7e` perf: pool call frames, inline arithmetic stack ops, fix IC slot 0
+- `f6f3c3f` perf: stop copying arguments on native calls, pool indirect call frames
+- `4935d61` perf: encode integer literals in the operand instead of the constant pool
+- `2f749c7` chore: stop tracking .commitmsg
+
+全部已推送，`pkg/vm` 全量测试 PASS。
+
+### 对象字面量：已到解释器下限
+`obj literal 5k` 稳定在 **25,740 allocs（每次字面量 2 次分配）**：
+
+| size | 数量 | 是什么 |
+|---|---|---|
+| 288 | 5,029 | `Object` 结构体本体 |
+| 160 | 5,004 | `Slots` 底层数组（2 个 Value） |
+
+`NewObjectSized` 已经做到「只分配 Slots、`Properties` 留 nil + `slotsOnly` 标记、
+首次读时 `syncProps` 重建」，**这两次分配都已无法再省**（V8 同样是每次字面量
+分配一个对象）。继续优化需要对象池/逃逸分析，不属于解释器范畴。
+
+### Realm 构造：608 allocs / 122 KB per realm
+`vm.New()` 耗时 ~270 µs，其中 `NewRealm()` 占 ~157 µs。size 分布：
+`size=48 × 234`（map bucket）+ `size=80 × 209`（`Function` 结构体）。
+
+试过给 `Global/Object/Math/arrayProto/stringProto/Number/mapProto/setProto/symbolCtor`
+的 `Properties` map 预分配容量 → **分配数完全没变**，说明那 234 个 size=48
+是 `NewFunction` 里 `make(map[string]Value)` 的 bucket，不是扩容。
+
+★ 尝试把 `NewFunction` 的 `Properties` 改成 nil 延迟创建（一次能省 209×2 次分配），
+但 `runtime.go` 里有 **272 处** `xxx.Properties[key] = val` 直接写入，
+逐个加保护不现实，**该方向暂缓**。如果要继续，正确做法是：
+给 `*Function` 加 `SetProp(name, val)` 方法做一次性初始化，然后批量替换
+写入点（注意 `Object.Properties` 和 `Function.Properties` 是**两个不同字段**，
+只有后者可能是 nil）。
+
+### 当前基准（`cmd/zbench`，同一 VM 复用 9 轮，android proot arm64）
+```
+arith loop 100k    ~41 ms  (min)   约 410 ns/iter
+fn call 100k       ~39 ms          约 390 ns/call
+fib(20)            5.2 ms
+prop rw 50k        ~18.5 ms        约 370 ns
+obj literal 20k    ~16 ms          约 800 ns/literal
+arr push 50k       ~33 ms          约 660 ns/push
+str concat 5k      5.1 ms
+closure 50k        ~20 ms          约 400 ns
+```
+循环体约 18 条指令 / 410 ns → **约 23 ns 每条指令**。
+V8 的 Ignition 用 computed-goto 约 5–10 ns/指令，Go 的 `switch` 分派慢 2–4 倍属正常。
+**解释器层面已接近合理区间，继续提速必须上真正的 JIT。**
+
+### 下次继续的优先级
+1. **Baseline JIT 重做** —— `pkg/jit/baseline.go` 现在是 Go 闭包链，比解释器还慢，
+   属于负资产。要么改成「热点函数内联展开为 Go 代码」，要么先删掉降级处理。
+2. **`NewFunction` 延迟 Properties** —— 需要先做 `SetProp` 方法 + 批量替换 272 处写入。
+3. **`Instruction` 结构体瘦身** —— `Line int` → `int32`，16B → 12B。
+   收益是 `code[pc]` 复制更少，但改动面覆盖整个编译器，性价比存疑。
+4. test262 接入（合规性）、ESM 完善。
+
+### ⚠️ 环境陷阱（本轮反复踩）
+- **`cmd/allocstat`、`cmd/allocstat/main.go` 会被外部进程反复覆盖/删除**，
+  内容会被换成别的 bench 程序。用 `cmd/zmeasure`、`cmd/zbench`、`cmd/zdis`
+  这类非常见名字可以避开。
+- **`pkg/compiler/compiler.go`、`pkg/interpreter/interpreter.go`、
+  `pkg/value/value.go` 也会被外部进程改写**，我的补丁经常在验证前被回滚。
+  → 每次改完立刻 `grep` 确认关键字还在，再编译。
+  → 补丁脚本一律写成**幂等 + 断言**（`assert c.count(old) == 1`），
+     断言失败就重新读文件对齐当前内容，而不是盲目重跑。
+- `git add -A` 会把 `.commitmsg` 加进仓库 → 已加入 `.gitignore`。
+- proot 偶发 `cd /workspace/samengine: No such file or directory`（目录明明存在），
+  重试即可；持续失败换 `sh -c 'cd ... && ...'` 包一层就好。
