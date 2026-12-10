@@ -1827,3 +1827,34 @@ func TestClassGetterSetterChain(t *testing.T) {
 	if err != nil { t.Fatalf("error: %v", err) }
 	if r.Number() != 100 { t.Errorf("got %v, want 100", r.Number()) }
 }
+
+func TestClassSuperMethod(t *testing.T) {
+	v := New()
+	r, err := v.Run(`class A{m(){return 1}}; class B extends A{m(){return super.m()+1}}; new B().m()`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.Number() != 2 { t.Errorf("got %v, want 2", r.Number()) }
+}
+
+func TestClassSuperMethodNoOverride(t *testing.T) {
+	v := New()
+	r, err := v.Run(`class A{m(){return 42}}; class B extends A{}; new B().m()`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.Number() != 42 { t.Errorf("got %v, want 42", r.Number()) }
+}
+
+
+func TestGeneratorMultiple(t *testing.T) {
+	v := New()
+	r, err := v.Run(`function* g(){yield 1; yield 2}; var i=g(); i.next().value + i.next().value`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.Number() != 3 { t.Errorf("got %v, want 3", r.Number()) }
+}
+
+
+
+func TestPromiseNew(t *testing.T) {
+	v := New()
+	r, err := v.Run(`var result; new Promise((resolve,reject)=>{resolve(99)}).then(v=>{result=v}); result`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.Number() != 99 { t.Errorf("got %v, want 99", r.Number()) }
+}

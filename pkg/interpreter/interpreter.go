@@ -225,6 +225,9 @@ func (i *Interpreter) createGenerator(bf *bytecode.Function, upvalues []value.Va
 
 // resumeGenerator resumes execution of a generator from its saved state.
 func (i *Interpreter) resumeGenerator(gs *value.GeneratorState, bf *bytecode.Function, upvalues []value.Value, thisVal value.Value, args []value.Value) value.Value {
+	// Save interpreter state (execute() will modify sp, frameIdx, etc.)
+	savedSP := i.sp
+	savedFrameIdx := i.frameIdx
 	// Set up locals
 	locals := make([]value.Value, bf.LocalCount)
 	for j := 0; j < bf.ParamCount && j < len(args); j++ {
@@ -267,6 +270,9 @@ func (i *Interpreter) resumeGenerator(gs *value.GeneratorState, bf *bytecode.Fun
 
 	// Restore generator state
 	i.genState = prevGenState
+	// Restore interpreter state (execute() may have modified sp)
+	i.sp = savedSP
+	i.frameIdx = savedFrameIdx
 
 	if err != nil {
 		gs.Done = true
@@ -332,6 +338,7 @@ func (i *Interpreter) CallValue(fn value.Value, this value.Value, args ...value.
 			savedFrame := i.frames[i.frameIdx]
 			savedPC := savedFrame.pc
 			savedFrameIdx := i.frameIdx
+			savedSP := i.sp
 			i.pushFrame(newFrame)
 			// Set returnFrameIdx so execute() returns when the callback's frame is popped
 			oldReturnFrameIdx := i.returnFrameIdx
@@ -344,6 +351,7 @@ func (i *Interpreter) CallValue(fn value.Value, this value.Value, args ...value.
 			// Restore frame state
 			savedFrame.pc = savedPC
 			i.frames[i.frameIdx] = savedFrame
+			i.sp = savedSP
 			return result
 		}
 	}

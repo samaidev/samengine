@@ -1159,7 +1159,12 @@ func (c *Compiler) compileCall(n *ast.CallExpression) {
 			// super.method(): push `this` as this binding, then get method from parent prototype
 			// Stack layout for OP_CALL_METHOD: [this, method, args...]
 			c.emit(bytecode.OP_PUSH_THIS, 0, 0) // [this]
-			c.emit(bytecode.OP_LOAD_LOCAL, int32(c.superSlot), 0) // [this, super]
+			// __super__ is in an enclosing function scope, access via upvalue
+			if uvIdx, ok := c.currentScope().resolveUpvalue("__super__"); ok {
+				c.emit(bytecode.OP_LOAD_UPVALUE, int32(uvIdx), 0) // [this, super]
+			} else {
+				c.emit(bytecode.OP_LOAD_LOCAL, int32(c.superSlot), 0) // [this, super]
+			}
 			protoStr := c.emitString("prototype")
 			c.emit(bytecode.OP_GET_PROPERTY, protoStr, 0) // [this, superProto]
 			if member.Computed {
