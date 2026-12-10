@@ -161,6 +161,14 @@ func (c *Compiler) emitString(s string) int32 {
 	return idx
 }
 
+// emitConstant appends an arbitrary constant (string, float64, []string, ...)
+// to the function's constant pool and returns its index.
+func (c *Compiler) emitConstant(v interface{}) int32 {
+	idx := int32(len(c.fn.Constants))
+	c.fn.Constants = append(c.fn.Constants, v)
+	return idx
+}
+
 func (c *Compiler) emitFloat(f float64) int32 {
 	if idx, ok := c.floatPool[f]; ok {
 		return idx
@@ -693,6 +701,19 @@ func (c *Compiler) compileDestructuring(pattern ast.Expression) {
 				c.emit(bytecode.OP_POP, 0, 0)
 			}
 		}
+		// Object rest: { a, ...rest } -> copy all keys except the named ones
+		if p.Rest != nil {
+			// OP_OBJECT_REST takes a constant []string of excluded key names:
+			//   stack in:  [src]
+			//   stack out: [restObj]
+			excluded := make([]string, 0, len(p.Properties))
+			for _, prop := range p.Properties {
+				excluded = append(excluded, prop.Key.Name)
+			}
+			keyIdx := c.emitConstant(excluded)
+			c.emit(bytecode.OP_OBJECT_REST, keyIdx, 0)
+			c.storePatternTarget(p.Rest)
+		}
 		c.emit(bytecode.OP_POP, 0, 0)
 	case *ast.ArrayPattern:
 		for i, elem := range p.Elements {
@@ -749,6 +770,26 @@ func (c *Compiler) compileDestructuring(pattern ast.Expression) {
 				c.emit(bytecode.OP_POP, 0, 0)
 			}
 		}
+		c.emit(bytecode.OP_POP, 0, 0)
+	}
+}
+
+
+// storePatternTarget pops the top of stack into a pattern target (identifier
+// or nested pattern).
+func (c *Compiler) storePatternTarget(target ast.Expression) {
+	switch t := target.(type) {
+	case *ast.Identifier:
+		slot, ok := c.currentScope().resolve(t.Name)
+		if !ok {
+			slot = c.currentScope().declare(t.Name)
+		}
+		c.emit(bytecode.OP_STORE_LOCAL, int32(slot), 0)
+	case *ast.ObjectPattern:
+		c.compileDestructuring(t)
+	case *ast.ArrayPattern:
+		c.compileDestructuring(t)
+	default:
 		c.emit(bytecode.OP_POP, 0, 0)
 	}
 }

@@ -1,28 +1,24 @@
-Make gojaapi a working goja drop-in replacement
+Complete destructuring support (Phase 1 finished)
 
-gojaapi:
-- Set()/Get() no longer concatenate source and re-parse it; they call
-  vm.SetGlobal()/vm.GetGlobal() directly (was O(parse) per Set, and made
-  it impossible to inject Go functions at all).
-- toValue() now wraps Go functions as native JS functions, covering
-  func(a,b int) int, func(a,b float64) float64, func(a float64) float64,
-  func(a int) int, func(a float64) int, func(a float64) bool,
-  func(a,b float64) bool, func(s string) string, func(s string) bool,
-  func() float64, func() interface{} and func(a,b int) int64.
-- Runtime keeps the realm's Array.prototype and Set() recursively links
-  freshly created array objects to it (o.Prototype + __proto__) so that
-  Go slices expose join/map/reduce instead of only length/index.
+Object rest elements: { a, b, ...rest }
+- ast.ObjectPattern gains a Rest field; parser handles the trailing ELLIPSIS
+- new OP_OBJECT_REST opcode: stack in [src] with a []string constant of
+  excluded keys, stack out [src, restObj] (src stays so the caller's
+  trailing OP_POP still balances the stack)
+- compiler collects the named keys into a constant slice and emits it
 
-value / interpreter:
-- value.Object gains a Native field so built-in constructors (String,
-  Number, Boolean) can be callable plain objects.
-- Interpreter.CallValue() now invokes o.Native for callable objects.
-  This also fixes a compile error in pkg/runtime (r.String.Native etc.).
-- OP_ADD uses toPrimitiveString() so user-defined toString() methods are
-  executed during concatenation, and falls back to numeric addition when
-  neither operand is NaN (matches V8 semantics).
+Function and arrow parameter destructuring
+- function f([a,b]) / f({x,y}) / f({a=1} = {}) / f({a,...r})
+- implemented by binding the raw argument to a hidden __argN parameter and
+  splicing a `var <pattern> = __argN;` prologue into the function body
+- expression-bodied arrows with destructuring params are rewritten into a
+  block body containing the prologue plus `return <expr>;`
+- fixed BlockStatement field name (Body, not Statements) in that path
 
-Tests: new pkg/gojaapi/gojaapi_test.go with 8 tests covering RunString,
-Set/Get, Go function injection, Go functions inside loops, single-arg Go
-functions, Export, Go map/slice injection (with join/map/reduce) and
-arrow functions calling native functions. All pass; pkg/vm unchanged.
+for-of destructuring verified for both array and object patterns.
+
+Tests: added TestDestructuringComplete (31 cases covering array/object
+patterns, defaults, renaming, nesting, rest elements, assignment forms,
+let/const, function params, arrow params and for-of).
+
+All VM / lexer / module / gojaapi tests pass.

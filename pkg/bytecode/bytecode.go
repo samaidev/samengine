@@ -141,6 +141,7 @@ const (
 	OP_DEFINE_SETTER    // define setter: pops [fn, obj], stores setter with string operand as key
 	OP_NEW_REGEX
 	OP_ARRAY_SLICE  // destructuring rest: pops [start, arr], pushes arr.slice(start)        // create RegExp from string constant (operand: string index)
+	OP_OBJECT_REST // object destructuring rest: pops [excludedKeysObj, src], pushes copy without those keys
 )
 
 var opcodeNames = [...]string{

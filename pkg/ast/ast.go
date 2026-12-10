@@ -250,6 +250,7 @@ func (d *VariableDeclarator) nodeType() string { return "VariableDeclarator" }
 type ObjectPattern struct {
 	BasePos
 	Properties []ObjectPatternProperty
+	Rest       Expression // rest element target for {a, ...rest}; nil if none
 }
 
 type ObjectPatternProperty struct {

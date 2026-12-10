@@ -1261,6 +1261,60 @@ func TestLabeledContinue(t *testing.T) {
 	if r.ToNumber() != 3 { t.Errorf("got %v, want 3", r) }
 }
 
+func TestDestructuringComplete(t *testing.T) {
+	cases := []struct{ code, want string }{
+		// array patterns
+		{`var [a,b] = [1,2]; a+","+b`, "1,2"},
+		{`var [a=10,b=20] = [1]; a+","+b`, "1,20"},
+		{`var [a,...rest] = [1,2,3,4]; rest.join("-")`, "2-3-4"},
+		{`var [a,,c] = [1,2,3]; a+","+c`, "1,3"},
+		{`var [a,b] = "hi"; a+","+b`, "h,i"},
+		{`var [x,[y,z]] = [1,[2,3]]; x+y+z`, "6"},
+		// object patterns
+		{`var {x,y} = {x:1,y:2}; x+","+y`, "1,2"},
+		{`var {x:a1} = {x:5}; a1`, "5"},
+		{`var {x=7} = {}; x`, "7"},
+		{`var {a:{b}} = {a:{b:9}}; b`, "9"},
+		{`var {x:y=5} = {}; y`, "5"},
+		{`var {p:[q,r]} = {p:[1,2]}; q+","+r`, "1,2"},
+		// object rest
+		{`var {x,...r} = {x:1,y:2,z:3}; r.y+","+r.z`, "2,3"},
+		{`var {x,...r} = {x:1,y:2,z:3}; r.x`, "undefined"},
+		{`var {...r} = {x:1,y:2}; r.y`, "2"},
+		{`var {a,b,...rest} = {a:1,b:2,c:3,d:4}; a+b+","+rest.c+","+rest.d`, "3,3,4"},
+		{`var {a,...r} = {a:1,b:2}; Object.keys(r).length`, "1"},
+		{`var {a=9,...r} = {b:2}; a+","+r.b`, "9,2"},
+		// assignment (not declaration)
+		{`var a,b; [a,b]=[3,4]; a+","+b`, "3,4"},
+		{`var a,b; ({a,b}={a:8,b:9}); a+","+b`, "8,9"},
+		{`var a=1,b=2; [a,b]=[b,a]; a+","+b`, "2,1"},
+		// let / const
+		{`let [p,q] = [10,20]; p*q`, "200"},
+		{`const {m} = {m:5}; m`, "5"},
+		// function parameters
+		{`function f([a,b]){return a+b} f([2,3])`, "5"},
+		{`function f({x,y}){return x*y} f({x:2,y:3})`, "6"},
+		{`function f({a=1,b=2}={}){return a+b} f()`, "3"},
+		{`function f({a,...r}){ return r.b+r.c } f({a:1,b:2,c:3})`, "5"},
+		// arrow parameters
+		{`var g = ({x,y}) => x+y; g({x:1,y:2})`, "3"},
+		{`var g = ([a,b]) => a-b; g([9,4])`, "5"},
+		// for-of
+		{`var s=""; for (var [k,v] of [[1,2],[3,4]]) { s += ""+k+v } s`, "1234"},
+		{`var arr=[]; for (var {v} of [{v:1},{v:2}]) { arr.push(v) } arr.join("-")`, "1-2"},
+	}
+	for _, tc := range cases {
+		v := New()
+		r, err := v.Run(tc.code)
+		if err != nil {
+			t.Fatalf("%s: error %v", tc.code, err)
+		}
+		if r.String() != tc.want {
+			t.Errorf("%s: got %q want %q", tc.code, r.String(), tc.want)
+		}
+	}
+}
+
 func TestClassStaticMembers(t *testing.T) {
 	cases := []struct{ code, want string }{
 		{`class A { static x = 42 } A.x`, "42"},

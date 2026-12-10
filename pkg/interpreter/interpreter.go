@@ -1,6 +1,7 @@
 package interpreter
 
 import (
+
 	"regexp"
 	"fmt"
 	"strconv"
@@ -2375,8 +2376,38 @@ func (i *Interpreter) execute() (value.Value, error) {
 			i.push(value.Undefined())
 		}
 
-		// --- Modules (ESM) ---
-		case bytecode.OP_IMPORT:
+	case bytecode.OP_OBJECT_REST:
+		// Stack in: [src]; operand: constant []string of excluded keys
+		// Stack out: [restObj]
+		src := i.peek()
+		var excluded []string
+		if ins.Operand >= 0 && int(ins.Operand) < len(frame.fn.Constants) {
+			if lst, ok := frame.fn.Constants[ins.Operand].([]string); ok {
+				excluded = lst
+			}
+		}
+		dst := value.NewObject()
+		if src.IsObject() {
+			srcObj := src.Object()
+			for _, k := range srcObj.Keys() {
+				skip := false
+				for _, ex := range excluded {
+					if ex == k {
+						skip = true
+						break
+					}
+				}
+				if skip {
+					continue
+				}
+				if v, ok := srcObj.Get(k); ok {
+					dst.Set(k, v)
+				}
+			}
+		}
+		i.push(value.ObjectVal(dst))
+
+	case bytecode.OP_IMPORT:
 			// Load module and push its namespace object
 			source := frame.fn.Constants[ins.Operand].(string)
 			ns := i.loadModule(source)

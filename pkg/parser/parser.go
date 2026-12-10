@@ -20,6 +20,11 @@ type Parser struct {
 	peekTok    token.Token
 	errors     []SyntaxError
 	sourceType string // "script" or "module"
+	// pendingParamDestr holds `var <pattern> = __argN;` statements produced
+	// while parsing destructuring function params. They are spliced into the
+	// function body prologue once the body has been parsed.
+	pendingParamDestr []ast.Statement
+	paramTempSeq      int
 }
 
 // SyntaxError represents a parsing error.
@@ -336,8 +341,10 @@ func (p *Parser) parseFunctionDeclaration(isAsync bool) *ast.FunctionDeclaration
 	}
 
 	name := p.parseIdentifier()
+	before := len(p.pendingParamDestr)
 	params, defaults, restParam := p.parseParamsExtended()
 	body := p.parseBlockStatement()
+	p.spliceParamDestr(before, body)
 
 	return &ast.FunctionDeclaration{
 		BasePos:     ast.BasePos{Loc: pos},
@@ -349,6 +356,31 @@ func (p *Parser) parseFunctionDeclaration(isAsync bool) *ast.FunctionDeclaration
 		IsGenerator: isGen,
 		IsAsync:     isAsync,
 	}
+}
+
+// parseIdentifierFrom builds an Identifier node for a synthesized name
+// without consuming any input token.
+func (p *Parser) parseIdentifierFrom(name string) *ast.Identifier {
+	return &ast.Identifier{BasePos: ast.BasePos{Loc: p.pos()}, Name: name}
+}
+
+// spliceParamDestr inserts the parameter-destructuring statements recorded
+// after index `from` at the front of the given block body.
+func (p *Parser) spliceParamDestr(from int, body *ast.BlockStatement) {
+	if body == nil || from >= len(p.pendingParamDestr) {
+		return
+	}
+	prologue := append([]ast.Statement{}, p.pendingParamDestr[from:]...)
+	p.pendingParamDestr = p.pendingParamDestr[:from]
+	body.Body = append(prologue, body.Body...)
+}
+
+// takeParamDestr returns and clears the pending parameter-destructuring
+// prologue statements, in insertion order.
+func (p *Parser) takeParamDestr() []ast.Statement {
+	pending := p.pendingParamDestr
+	p.pendingParamDestr = nil
+	return pending
 }
 
 func (p *Parser) parseParams() []*ast.Identifier {
@@ -382,7 +414,30 @@ func (p *Parser) parseParamsExtended() (params []*ast.Identifier, defaults []ast
 			restParam = p.parseIdentifier()
 			break
 		}
-		name := p.parseIdentifier()
+		var name *ast.Identifier
+		if p.current.Kind == token.LBRACKET || p.current.Kind == token.LBRACE {
+			// Destructuring parameter: function f([a,b]) / function f({x,y})
+			// Parse the pattern, bind it to a temp arg, and record a
+			// `var <pattern> = __argN;` prologue statement for the body.
+			var pat ast.Expression
+			if p.current.Kind == token.LBRACKET {
+				pat = p.parseArrayPattern()
+			} else {
+				pat = p.parseObjectPattern()
+			}
+			p.paramTempSeq++
+			tmpName := fmt.Sprintf("__arg%d", p.paramTempSeq)
+			name = p.parseIdentifierFrom(tmpName)
+			p.pendingParamDestr = append(p.pendingParamDestr, &ast.VariableDeclaration{
+				Kind: "var",
+				Declarations: []*ast.VariableDeclarator{{
+					Name: pat,
+					Init: p.parseIdentifierFrom(tmpName),
+				}},
+			})
+		} else {
+			name = p.parseIdentifier()
+		}
 		params = append(params, name)
 		if p.current.Kind == token.ASSIGN {
 			p.advance()
@@ -950,6 +1005,12 @@ func (p *Parser) parseObjectPattern() *ast.ObjectPattern {
 	p.expect(token.LBRACE)
 	pattern := &ast.ObjectPattern{BasePos: ast.BasePos{Loc: pos}}
 	for p.current.Kind != token.RBRACE && p.current.Kind != token.EOF {
+		if p.current.Kind == token.ELLIPSIS {
+			// Rest element: { a, ...rest }
+			p.advance()
+			pattern.Rest = p.parseIdentifier()
+			break // rest must be last
+		}
 		key := p.parseIdentifier()
 		prop := ast.ObjectPatternProperty{Key: key}
 		// Support shorthand: { a } means { a: a }
@@ -1223,14 +1284,30 @@ func (p *Parser) isArrowFunctionParams() bool {
 
 func (p *Parser) parseParenArrowFunction() *ast.ArrowFunctionExpression {
 	pos := p.pos()
+	before := len(p.pendingParamDestr)
 	params, defaults, restParam := p.parseParamsExtended()
 	p.expect(token.ARROW)
 
 	var body ast.Node
 	if p.current.Kind == token.LBRACE {
-		body = p.parseBlockStatement()
+		blk := p.parseBlockStatement()
+		p.spliceParamDestr(before, blk)
+		body = blk
 	} else {
-		body = p.parseAssignmentExpression()
+		exprBody := p.parseAssignmentExpression()
+		if before < len(p.pendingParamDestr) {
+			// Destructuring params need a block body so the prologue
+			// statements can run before the expression is evaluated.
+			blk := &ast.BlockStatement{BasePos: ast.BasePos{Loc: pos}}
+			p.spliceParamDestr(before, blk)
+			blk.Body = append(blk.Body, &ast.ReturnStatement{
+				BasePos: ast.BasePos{Loc: pos},
+				Argument: exprBody,
+			})
+			body = blk
+		} else {
+			body = exprBody
+		}
 	}
 	return &ast.ArrowFunctionExpression{
 		BasePos: ast.BasePos{Loc: pos},
@@ -1640,8 +1717,10 @@ func (p *Parser) parseFunctionExpression(isAsync bool) *ast.FunctionExpression {
 	if p.current.Kind == token.IDENT {
 		name = p.parseIdentifier()
 	}
+	before := len(p.pendingParamDestr)
 	params, defaults, restParam := p.parseParamsExtended()
 	body := p.parseBlockStatement()
+	p.spliceParamDestr(before, body)
 	return &ast.FunctionExpression{
 		BasePos:     ast.BasePos{Loc: pos},
 		Name:        name,
