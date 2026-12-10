@@ -324,7 +324,14 @@ func (i *Interpreter) RestoreState(sp int, frameIdx int) {
 // CallValue calls a function value with the given this and args.
 // Works for both native and bytecode functions.
 func (i *Interpreter) CallValue(fn value.Value, this value.Value, args ...value.Value) value.Value {
+	// Callable plain objects (built-in constructors: String, Number, Boolean...)
 	if !fn.IsFunction() {
+		if fn.IsObject() {
+			o := fn.Object()
+			if o != nil && o.Native != nil {
+				return o.Native(this, args)
+			}
+		}
 		return value.Undefined()
 	}
 	f := fn.Function()
@@ -714,9 +721,16 @@ func (i *Interpreter) execute() (value.Value, error) {
 			// If both are numbers, do numeric addition
 			if l.IsNumber() && r.IsNumber() {
 				i.push(value.Number(l.Number() + r.Number()))
+			} else if l.IsString() || r.IsString() {
+				// String concatenation must honour user-defined toString()
+				i.push(value.String(i.toPrimitiveString(l) + i.toPrimitiveString(r)))
 			} else {
-				// String concatenation
-				i.push(value.String(l.ToString() + r.ToString()))
+				nl, nr := l.ToNumber(), r.ToNumber()
+				if !math.IsNaN(nl) || !math.IsNaN(nr) {
+					i.push(value.Number(nl + nr))
+				} else {
+					i.push(value.String(i.toPrimitiveString(l) + i.toPrimitiveString(r)))
+				}
 			}
 		case bytecode.OP_SUB:
 			r := i.pop()
@@ -2720,3 +2734,23 @@ func (e *RuntimeError) Error() string {
 	return fmt.Sprintf("Uncaught %s", e.Value.ToString())
 }
 
+
+// toPrimitiveString converts a value to a string for concatenation.
+// Unlike Value.ToString, it executes user-defined (bytecode) toString
+// methods, because only the interpreter is able to run them.
+func (i *Interpreter) toPrimitiveString(v value.Value) string {
+	if !v.IsObject() {
+		return v.ToString()
+	}
+	o := v.Object()
+	if o == nil {
+		return v.ToString()
+	}
+	if ts, ok := o.Get("toString"); ok && ts.IsFunction() {
+		res := i.CallValue(ts, v)
+		if res.IsString() {
+			return res.String()
+		}
+	}
+	return v.ToString()
+}

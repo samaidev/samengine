@@ -1,0 +1,28 @@
+Make gojaapi a working goja drop-in replacement
+
+gojaapi:
+- Set()/Get() no longer concatenate source and re-parse it; they call
+  vm.SetGlobal()/vm.GetGlobal() directly (was O(parse) per Set, and made
+  it impossible to inject Go functions at all).
+- toValue() now wraps Go functions as native JS functions, covering
+  func(a,b int) int, func(a,b float64) float64, func(a float64) float64,
+  func(a int) int, func(a float64) int, func(a float64) bool,
+  func(a,b float64) bool, func(s string) string, func(s string) bool,
+  func() float64, func() interface{} and func(a,b int) int64.
+- Runtime keeps the realm's Array.prototype and Set() recursively links
+  freshly created array objects to it (o.Prototype + __proto__) so that
+  Go slices expose join/map/reduce instead of only length/index.
+
+value / interpreter:
+- value.Object gains a Native field so built-in constructors (String,
+  Number, Boolean) can be callable plain objects.
+- Interpreter.CallValue() now invokes o.Native for callable objects.
+  This also fixes a compile error in pkg/runtime (r.String.Native etc.).
+- OP_ADD uses toPrimitiveString() so user-defined toString() methods are
+  executed during concatenation, and falls back to numeric addition when
+  neither operand is NaN (matches V8 semantics).
+
+Tests: new pkg/gojaapi/gojaapi_test.go with 8 tests covering RunString,
+Set/Get, Go function injection, Go functions inside loops, single-arg Go
+functions, Export, Go map/slice injection (with join/map/reduce) and
+arrow functions calling native functions. All pass; pkg/vm unchanged.

@@ -11,16 +11,19 @@ import (
 
 // Runtime is a goja-compatible runtime that wraps SamEngine's VM.
 type Runtime struct {
-	vm     *vm.VM
-	global *value.Object
+	vm         *vm.VM
+	global     *value.Object
+	arrayProto *value.Object
 }
 
 // New creates a new goja-compatible runtime.
 func New() *Runtime {
 	v := vm.New()
-	return &Runtime{
-		vm: v,
+	r := &Runtime{vm: v}
+	if realm := v.Realm(); realm != nil {
+		r.arrayProto = realm.ArrayProto
 	}
+	return r
 }
 
 // RunString parses and executes a JavaScript string.
@@ -37,31 +40,48 @@ func (r *Runtime) Run(src string) (Value, error) {
 	return wrapValue(result), nil
 }
 
-// GetGlobal returns a global variable by name.
+// Get returns a global variable by name.
 func (r *Runtime) Get(name string) Value {
-	v, err := r.vm.Run(name)
-	if err != nil {
-		return wrapValue(value.Undefined())
-	}
-	return wrapValue(v)
+	return wrapValue(r.vm.GetGlobal(name))
 }
 
-// SetGlobal sets a global variable.
+// Set sets a global variable. Go functions are automatically wrapped as
+// native JavaScript functions so `myGoFunc(1, 2)` works from script code.
 func (r *Runtime) Set(name string, v interface{}) {
 	val := toValue(v)
-	switch val.Type() {
-	case value.TypeString:
-		r.vm.Run(name + " = " + fmt.Sprintf("%q", val.String()))
-	case value.TypeNumber:
-		r.vm.Run(name + " = " + fmt.Sprintf("%v", val.Number()))
-	case value.TypeBoolean:
-		if val.Bool() {
-			r.vm.Run(name + " = true")
-		} else {
-			r.vm.Run(name + " = false")
+	r.addProtos(val)
+	r.vm.SetGlobal(name, val)
+}
+
+// addProtos recursively links freshly-created array objects to the realm's
+// Array.prototype so that methods like join/map/push are available.
+// Only arrays that have no __proto__ yet are touched.
+func (r *Runtime) addProtos(v value.Value) {
+	if r.arrayProto == nil || !v.IsObject() {
+		return
+	}
+	o := v.Object()
+	if o == nil {
+		return
+	}
+	if o.IsArray && o.Prototype == nil {
+		o.Prototype = r.arrayProto
+		if o.Properties == nil {
+			o.Properties = make(map[string]value.Value)
 		}
-	default:
-		r.vm.Run(name + " = undefined")
+		if _, has := o.Properties["__proto__"]; !has {
+			o.Properties["__proto__"] = value.ObjectVal(r.arrayProto)
+		}
+	}
+	for _, k := range o.Keys() {
+		if child, ok := o.Get(k); ok && child.IsObject() {
+			r.addProtos(child)
+		}
+	}
+	for _, e := range o.ArrayData {
+		if e.IsObject() {
+			r.addProtos(e)
+		}
 	}
 }
 
@@ -230,9 +250,115 @@ func toValue(v interface{}) value.Value {
 		return val
 	case *Object:
 		return value.ObjectVal(val.obj)
+	case *wrappedValue:
+		return val.v
+	case func(a, b int) int:
+		return goBinaryIntFunc(val)
+	case func(a, b float64) float64:
+		return goBinaryFloatFunc(val)
+	case func(a float64) float64:
+		return value.FunctionVal(value.NewFunction("", func(this value.Value, args []value.Value) value.Value {
+			var a float64
+			if len(args) > 0 {
+				a = args[0].ToNumber()
+			}
+			return value.Number(val(a))
+		}))
+	case func() float64:
+		return value.FunctionVal(value.NewFunction("", func(this value.Value, args []value.Value) value.Value {
+			return value.Number(val())
+		}))
+	case func(a float64) int:
+		return value.FunctionVal(value.NewFunction("", func(this value.Value, args []value.Value) value.Value {
+			var a float64
+			if len(args) > 0 {
+				a = args[0].ToNumber()
+			}
+			return value.Number(float64(val(a)))
+		}))
+	case func(a float64) bool:
+		return value.FunctionVal(value.NewFunction("", func(this value.Value, args []value.Value) value.Value {
+			var a float64
+			if len(args) > 0 {
+				a = args[0].ToNumber()
+			}
+			return value.Bool(val(a))
+		}))
+	case func(s string) bool:
+		return value.FunctionVal(value.NewFunction("", func(this value.Value, args []value.Value) value.Value {
+			var s string
+			if len(args) > 0 {
+				s = args[0].ToString()
+			}
+			return value.Bool(val(s))
+		}))
+	case func(s string) string:
+		return goUnaryStringFunc(val)
+	case func(a, b int) int64:
+		return value.FunctionVal(value.NewFunction("", func(this value.Value, args []value.Value) value.Value {
+			if len(args) < 2 {
+				return value.Number(0)
+			}
+			return value.Number(float64(val(int(args[0].ToNumber()), int(args[1].ToNumber()))))
+		}))
+	case func(a int) int:
+		return value.FunctionVal(value.NewFunction("", func(this value.Value, args []value.Value) value.Value {
+			var a float64
+			if len(args) > 0 {
+				a = args[0].ToNumber()
+			}
+			return value.Number(float64(val(int(a))))
+		}))
+	case func(a, b float64) bool:
+		return value.FunctionVal(value.NewFunction("", func(this value.Value, args []value.Value) value.Value {
+			if len(args) < 2 {
+				return value.Bool(false)
+			}
+			return value.Bool(val(args[0].ToNumber(), args[1].ToNumber()))
+		}))
+	case func() interface{}:
+		return value.FunctionVal(value.NewFunction("", func(this value.Value, args []value.Value) value.Value {
+			return toValue(val())
+		}))
 	default:
 		return value.Undefined()
 	}
+}
+
+func goBinaryIntFunc(fn func(a, b int) int) value.Value {
+	return value.FunctionVal(value.NewFunction("", func(this value.Value, args []value.Value) value.Value {
+		var a, b int
+		if len(args) > 0 {
+			a = int(args[0].ToNumber())
+		}
+		if len(args) > 1 {
+			b = int(args[1].ToNumber())
+		}
+		return value.Number(float64(fn(a, b)))
+	}))
+}
+
+func goBinaryFloatFunc(fn func(a, b float64) float64) value.Value {
+	return value.FunctionVal(value.NewFunction("", func(this value.Value, args []value.Value) value.Value {
+		var a, b float64
+		if len(args) > 0 {
+			a = args[0].ToNumber()
+		}
+		if len(args) > 1 {
+			b = args[1].ToNumber()
+		}
+		return value.Number(fn(a, b))
+	}))
+}
+
+func goUnaryStringFunc(fn func(s string) string) value.Value {
+	return value.FunctionVal(value.NewFunction("", func(this value.Value, args []value.Value) value.Value {
+		var s string
+		if len(args) > 0 {
+			s = args[0].ToString()
+		}
+		return value.String(fn(s))
+	}))
 }
 
 // AssertFunction checks if a value is a function and returns a callable.

@@ -466,6 +466,25 @@ func NewRealm() *Realm {
 				}
 				return r.newArrayWithProto(vals)
 			}
+			// Set / Map and other built-in iterables
+			if args[0].IsObject() {
+				o := args[0].Object()
+				switch o.Class {
+				case "Set":
+					if data, ok := o.InternalData["values"].([]value.Value); ok {
+						return r.newArrayWithProto(append([]value.Value{}, data...))
+					}
+				case "Map":
+					if entries, ok := o.InternalData["entries"].([]mapEntry); ok {
+						out := make([]value.Value, 0, len(entries))
+						for _, e := range entries {
+							pair := value.NewArray([]value.Value{e.key, e.val})
+							out = append(out, value.ObjectVal(pair))
+						}
+						return r.newArrayWithProto(out)
+					}
+				}
+			}
 			return r.newArrayWithProto(nil)
 		}))
 	r.Array.Properties["of"] = value.FunctionVal(value.NewFunction("of",
@@ -944,6 +963,12 @@ func NewRealm() *Realm {
 	r.String = value.NewObject()
 	r.String.Class = "Function"
 	r.String.IsCallable = true
+	r.String.Native = func(this value.Value, args []value.Value) value.Value {
+		if len(args) == 0 {
+			return value.String("")
+		}
+		return value.String(args[0].ToString())
+	}
 	stringProto := value.NewObject()
 	stringProto.Class = "String"
 	r.String.Set("prototype", value.ObjectVal(stringProto))
@@ -1367,6 +1392,12 @@ func NewRealm() *Realm {
 	r.Boolean = value.NewObject()
 	r.Boolean.Class = "Function"
 	r.Boolean.IsCallable = true
+	r.Boolean.Native = func(this value.Value, args []value.Value) value.Value {
+		if len(args) == 0 {
+			return value.Bool(false)
+		}
+		return value.Bool(args[0].ToBoolean())
+	}
 
 	// Error constructors
 	r.Error = makeErrorConstructor("Error")
@@ -1880,6 +1911,68 @@ func NewRealm() *Realm {
 				}))
 			return value.ObjectVal(iter)
 		}))
+	// Map.prototype.keys / values / entries — each returns an iterator that is
+	// itself iterable (Symbol.iterator / __iterator yields the iterator again).
+	mapIteratorFor := func(o *value.Object, mode string) value.Value {
+		entries, _ := o.InternalData["entries"].([]mapEntry)
+		idx := 0
+		iter := value.NewObject()
+		iter.Properties["next"] = value.FunctionVal(value.NewFunction("next",
+			func(this value.Value, args []value.Value) value.Value {
+				result := value.NewObject()
+				if idx < len(entries) {
+					e := entries[idx]
+					switch mode {
+					case "key":
+						result.Properties["value"] = e.key
+					case "value":
+						result.Properties["value"] = e.val
+					default:
+						arr := value.NewObject()
+						arr.IsArray = true
+						arr.ArrayData = []value.Value{e.key, e.val}
+						result.Properties["value"] = value.ObjectVal(arr)
+					}
+					result.Properties["done"] = value.False()
+					idx++
+				} else {
+					result.Properties["value"] = value.Undefined()
+					result.Properties["done"] = value.True()
+				}
+				return value.ObjectVal(result)
+			}))
+		// the iterator is iterable and yields itself
+		var selfRef value.Value
+		iter.Properties["__iterator"] = value.FunctionVal(value.NewFunction("__iterator",
+			func(this value.Value, args []value.Value) value.Value {
+				return selfRef
+			}))
+		selfRef = value.ObjectVal(iter)
+		return selfRef
+	}
+
+	mapProto.Properties["keys"] = value.FunctionVal(value.NewFunction("keys",
+		func(this value.Value, args []value.Value) value.Value {
+			if !this.IsObject() {
+				return value.Undefined()
+			}
+			return mapIteratorFor(this.Object(), "key")
+		}))
+	mapProto.Properties["values"] = value.FunctionVal(value.NewFunction("values",
+		func(this value.Value, args []value.Value) value.Value {
+			if !this.IsObject() {
+				return value.Undefined()
+			}
+			return mapIteratorFor(this.Object(), "value")
+		}))
+	mapProto.Properties["entries"] = value.FunctionVal(value.NewFunction("entries",
+		func(this value.Value, args []value.Value) value.Value {
+			if !this.IsObject() {
+				return value.Undefined()
+			}
+			return mapIteratorFor(this.Object(), "entry")
+		}))
+
 	mapCtor := value.NewFunction("Map",
 		func(this value.Value, args []value.Value) value.Value {
 			m := value.NewObject()
@@ -2002,6 +2095,64 @@ func NewRealm() *Realm {
 				}))
 			return value.ObjectVal(iter)
 		}))
+	// Set.prototype.keys / values / entries — iterable iterators over set values.
+	setIteratorFor := func(o *value.Object, mode string) value.Value {
+		vals, _ := o.InternalData["values"].([]value.Value)
+		idx := 0
+		iter := value.NewObject()
+		iter.Properties["next"] = value.FunctionVal(value.NewFunction("next",
+			func(this value.Value, args []value.Value) value.Value {
+				result := value.NewObject()
+				if idx < len(vals) {
+					v := vals[idx]
+					if mode == "entry" {
+						arr := value.NewObject()
+						arr.IsArray = true
+						arr.ArrayData = []value.Value{v, v}
+						result.Properties["value"] = value.ObjectVal(arr)
+					} else {
+						result.Properties["value"] = v
+					}
+					result.Properties["done"] = value.False()
+					idx++
+				} else {
+					result.Properties["value"] = value.Undefined()
+					result.Properties["done"] = value.True()
+				}
+				return value.ObjectVal(result)
+			}))
+		var selfRef value.Value
+		iter.Properties["__iterator"] = value.FunctionVal(value.NewFunction("__iterator",
+			func(this value.Value, args []value.Value) value.Value {
+				return selfRef
+			}))
+		selfRef = value.ObjectVal(iter)
+		return selfRef
+	}
+
+	setProto.Properties["keys"] = value.FunctionVal(value.NewFunction("keys",
+		func(this value.Value, args []value.Value) value.Value {
+			if !this.IsObject() {
+				return value.Undefined()
+			}
+			return setIteratorFor(this.Object(), "value")
+		}))
+	setProto.Properties["values"] = value.FunctionVal(value.NewFunction("values",
+		func(this value.Value, args []value.Value) value.Value {
+			if !this.IsObject() {
+				return value.Undefined()
+			}
+			return setIteratorFor(this.Object(), "value")
+		}))
+	setProto.Properties["entries"] = value.FunctionVal(value.NewFunction("entries",
+		func(this value.Value, args []value.Value) value.Value {
+			if !this.IsObject() {
+				return value.Undefined()
+			}
+			return setIteratorFor(this.Object(), "entry")
+		}))
+
+
 	setCtor := value.NewFunction("Set",
 		func(this value.Value, args []value.Value) value.Value {
 			s := value.NewObject()

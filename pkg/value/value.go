@@ -423,6 +423,9 @@ type Object struct {
 	ProxyData      *ProxyData // non-nil if this object is a Proxy
 	Getters        map[string]*Function
 	Setters        map[string]*Function
+	// Native is set on callable objects (built-in constructors such as
+	// String / Number / Boolean / Object) so CallValue can invoke them.
+	Native func(this Value, args []Value) Value
 }
 
 // ProxyData holds the handler and target for a Proxy object.
