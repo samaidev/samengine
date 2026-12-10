@@ -142,3 +142,40 @@ cd samengine && /usr/bin/go test ./... -count=1 -timeout 60s
 - 198/199 测试通过 ✅（188 VM PASS + 1 SKIP + 10 ESM PASS）
 - 新增测试：TestGeneratorMultiple, TestPromiseNew
 - Phase 3 功能全部通过：Class getter/setter, super.m(), Generator yield, Promise.then, Optional chaining, Nullish coalescing, Object spread, Numeric separators, Regex
+
+## 2025-12-10: Array toString + Set.size + Proxy parsing 修复
+
+### 修复内容
+
+#### 1. Array.prototype.toString 缺失
+**问题**: `[1,2,3].toString()` 返回 `[object Object]` 而非 `1,2,3`
+**修复**: 添加 `Array.prototype.toString` 方法，调用 `join(",")`
+
+#### 2. Set.size 作为方法而非 getter
+**问题**: `new Set([1]).size` 返回 `undefined`
+**根因**: `size` 被实现为 `__get_size` 方法，不是 getter
+**修复**: 改为 `setProto.Getters["size"]` getter
+
+#### 3. Proxy handler shorthand method 解析错误
+**问题**: `{get(t,k){return t[k]}}` 解析失败
+**根因**: 对象字面量中 `get` 后面是 `(` 时，解析器仍认为是 accessor
+**修复**: accessor 检测增加 `p.peek().Kind != token.LPAREN` 条件
+
+### Phase 3 功能完成度（全部通过）
+- ✅ Class getter/setter
+- ✅ super.m()
+- ✅ Generator yield
+- ✅ Promise.then
+- ✅ Optional chaining
+- ✅ Nullish coalescing
+- ✅ Object spread
+- ✅ Numeric separators
+- ✅ Regex
+- ✅ Symbol
+- ✅ Iterator protocol (for...of)
+- ✅ Map/Set
+- ✅ Proxy/Reflect
+- ✅ async/await
+- ✅ Template literals
+- ✅ Destructuring
+- ✅ Default/rest params
