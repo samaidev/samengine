@@ -1948,7 +1948,14 @@ func (c *Compiler) compileArray(n *ast.ArrayExpression) {
 }
 
 func (c *Compiler) compileObject(n *ast.ObjectExpression) {
-	c.emit(bytecode.OP_NEW_OBJECT, 0, 0)
+	// Pre-compute the property name order for plain data literals so the
+	// interpreter can build the hidden-class chain in one pass instead of
+	// paying a map copy per property inside Object.Set.
+	if keys, ok := staticObjectKeys(n); ok {
+		c.emit(bytecode.OP_NEW_OBJECT, c.emitConstant(keys), 0)
+	} else {
+		c.emit(bytecode.OP_NEW_OBJECT, 0, 0)
+	}
 	for _, prop := range n.Properties {
 		if prop.Spread {
 			// Spread: copy properties from source object
@@ -1996,11 +2003,11 @@ func (c *Compiler) compileObject(n *ast.ObjectExpression) {
 				propName = ident.Name
 			}
 			idx := c.emitString(propName)
-			c.emit(bytecode.OP_SET_PROPERTY, idx, 0)
+			c.emit(bytecode.OP_INIT_PROP, idx, 0)
 		} else if lit, ok := prop.Key.(*ast.Literal); ok {
 			if s, ok := lit.Value.(string); ok {
 				idx := c.emitString(s)
-				c.emit(bytecode.OP_SET_PROPERTY, idx, 0)
+				c.emit(bytecode.OP_INIT_PROP, idx, 0)
 			} else if n2, ok := lit.Value.(float64); ok {
 				// Numeric key
 				c.emit(bytecode.OP_POP, 0, 0) // undo dup
@@ -2313,4 +2320,31 @@ func (c *Compiler) compileYield(n *ast.YieldExpression) {
 	c.emit(bytecode.OP_YIELD, 0, 0)
 	// After yield resumes, push the value sent via next(arg)
 	c.emit(bytecode.OP_GENERATOR_RESUME, 0, 0)
+}
+
+// staticObjectKeys reports whether every property of the literal has a static
+// name and no spread/computed/accessor entries, returning the key order.
+func staticObjectKeys(n *ast.ObjectExpression) ([]string, bool) {
+	keys := make([]string, 0, len(n.Properties))
+	for _, prop := range n.Properties {
+		if prop.Spread || prop.Computed {
+			return nil, false
+		}
+		if prop.Kind == "get" || prop.Kind == "set" {
+			return nil, false
+		}
+		switch k := prop.Key.(type) {
+		case *ast.Identifier:
+			keys = append(keys, k.Name)
+		case *ast.Literal:
+			if s, ok := k.Value.(string); ok {
+				keys = append(keys, s)
+			} else {
+				return nil, false
+			}
+		default:
+			return nil, false
+		}
+	}
+	return keys, true
 }

@@ -555,7 +555,9 @@ func (o *Object) Set(name string, v Value) {
 				}
 				o.Slots[slot] = v
 			}
-			// Also update Properties for backward compat
+			// Mirror into Properties for the APIs that still read it
+			// (HasOwn / Object.keys depend on the map today). Keep this in
+			// sync until those paths migrate to slots.
 			if _, exists := o.Properties[name]; !exists {
 				o.PropertyOrder = append(o.PropertyOrder, name)
 			}

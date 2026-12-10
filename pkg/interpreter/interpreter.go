@@ -1294,6 +1294,19 @@ func (i *Interpreter) execute() (value.Value, error) {
 
 		// --- Objects ---
 		case bytecode.OP_NEW_OBJECT:
+			if ins.Operand > 0 {
+				// Shape-precomputed literal: the compiler stored the ordered
+				// key list, so the hidden class chain is built once here
+				// instead of transition-by-transition in Object.Set.
+				keys, _ := frame.fn.Constants[ins.Operand].([]string)
+				obj := value.NewObject()
+				for _, k := range keys {
+					obj.HiddenClass = obj.HiddenClass.AddProperty(k)
+					obj.Slots = append(obj.Slots, value.Undefined())
+				}
+				i.push(value.ObjectVal(obj))
+				break
+			}
 			i.push(value.ObjectVal(value.NewObject()))
 		case bytecode.OP_NEW_ARRAY:
 			count := int(ins.Operand)
@@ -1571,7 +1584,42 @@ func (i *Interpreter) execute() (value.Value, error) {
 			} else {
 				i.push(value.Undefined())
 			}
-			case bytecode.OP_SET_PROPERTY:
+			case bytecode.OP_INIT_PROP:
+			// Fast path used only for fresh object literals: the object has no
+			// prototype, no proxy and no accessors yet, so none of the setter
+			// machinery in SET_PROPERTY can trigger. Write the slot directly.
+			val := i.pop()
+			obj := i.pop()
+			name := frame.fn.Constants[ins.Operand].(string)
+			if obj.IsObject() {
+				o := obj.Object()
+				if o.HiddenClass != nil {
+					if slot := o.HiddenClass.SlotFor(name); slot >= 0 {
+						if slot < len(o.Slots) {
+							o.Slots[slot] = val
+						} else {
+							for len(o.Slots) <= slot {
+								o.Slots = append(o.Slots, value.Undefined())
+							}
+							o.Slots[slot] = val
+						}
+						if _, exists := o.Properties[name]; !exists {
+							o.PropertyOrder = append(o.PropertyOrder, name)
+						}
+						o.Properties[name] = val
+						i.push(val)
+						break
+					}
+				}
+				o.Set(name, val)
+				i.push(val)
+				break
+			}
+			if obj.IsFunction() {
+				obj.Function().Properties[name] = val
+			}
+			i.push(val)
+		case bytecode.OP_SET_PROPERTY:
 			val := i.pop()
 			obj := i.pop()
 			name := frame.fn.Constants[ins.Operand].(string)

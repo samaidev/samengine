@@ -84,6 +84,7 @@ const (
 	OP_NEW_ARRAY    // operand: element count
 	OP_GET_PROPERTY  // operand: property name index (or stack)
 	OP_SET_PROPERTY  // operand: property name index (or stack)
+	OP_INIT_PROP     // operand: property name index; fresh-literal fast path
 	OP_GET_ELEMENT   // computed property
 	OP_SET_ELEMENT   // computed property
 	OP_DELETE_PROP
@@ -206,6 +207,7 @@ var opcodeNames = [...]string{
 	OP_NEW_ARRAY:      "NEW_ARRAY",
 	OP_GET_PROPERTY:   "GET_PROPERTY",
 	OP_SET_PROPERTY:   "SET_PROPERTY",
+	OP_INIT_PROP:      "INIT_PROP",
 	OP_GET_ELEMENT:    "GET_ELEMENT",
 	OP_SET_ELEMENT:    "SET_ELEMENT",
 	OP_DELETE_PROP:    "DELETE_PROP",
