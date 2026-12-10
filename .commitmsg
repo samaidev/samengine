@@ -1,0 +1,35 @@
+fix(vm): correct call-frame stack discipline and member update writeback
+
+Three coupled bugs made function calls, recursion and object/array
+increments produce wrong results:
+
+1. OP_RETURN restored i.sp to 0 instead of the caller's height, so any
+   value the caller had already pushed for an in-progress expression was
+   destroyed (t + "," + closureCall() yielded just the call result).
+   Frame now carries stackBase, set by every frame-creating path
+   (OP_CALL, OP_CALL_METHOD, CallValue, CallFunction) and restored by
+   OP_RETURN before pushing the return value.
+
+2. The argument base was computed after the callee was popped, which was
+   off by one. The compiler layout is [.., arg0, .., argN-1, callee] with
+   the callee on top, so argsStart = sp - argCount - 1 and argsStart is
+   also the slot reused for the result. This fixes add(2,3) -> NaN,
+   fib(10) -> 4 and fact(6) -> 2.
+
+3. compileUpdate for MemberExpression never emitted any bytecode at all,
+   panicking with "index out of range [-1]". It now lowers to a temporary
+   slot sequence (t_obj/t_old) with the stack order [obj, key, value]
+   expected by OP_SET_ELEMENT, pops the value that OP_SET_ELEMENT /
+   OP_SET_PROPERTY leave behind, and yields the old value for postfix and
+   the new value for prefix.
+
+Also:
+- Expression statements in function bodies and blocks are popped so they
+  no longer leak stack slots (inc()+inc() gave 4 instead of 3).
+- Top-level `var` binds to the global object instead of a function slot.
+- `var f = async function(){}` now produces a Promise.
+- Frame pooling resets stackBase.
+
+Tests: 224 pass (7 new regression tests covering call arguments,
+recursion, closure calls, element/property update, stack leak and
+method-call this-binding).
