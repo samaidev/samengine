@@ -1049,6 +1049,25 @@ func (i *Interpreter) execute() (value.Value, error) {
 						code = frame.fn.Instructions
 						continue
 					}
+					// Baseline JIT: once a function is hot enough the compiled
+					// form runs it ~1.5x faster than the switch dispatch below.
+					// tryBaselineJIT reports false until the call counter crosses
+					// the threshold, so this is a pure fast path that falls
+					// through to the interpreter until then.
+					if i.baselineJIT != nil && !bf.IsGenerator && bf.RestParamSlot < 0 &&
+						len(bf.UpvalueInfos) == 0 && bf.SelfSlot < 0 {
+						var jitArgs []value.Value
+						if argCount > 0 {
+							jitArgs = i.stack[argsStart : argsStart+argCount]
+						}
+						if res, ok := i.tryBaselineJIT(bf, callee, value.Undefined(), jitArgs); ok {
+							i.sp = calleePos
+							i.push(res)
+							frame = i.currentFrame()
+							code = frame.fn.Instructions
+							continue
+						}
+					}
 					// Reuse a pooled frame: allocating a Frame plus its locals
 					// slice on every call was the single biggest source of GC
 					// pressure in hot call loops.
@@ -1144,7 +1163,6 @@ func (i *Interpreter) execute() (value.Value, error) {
 								newFrame.locals[bf.RestParamSlot] = value.ObjectVal(restArr)
 							}
 						}
-						i.sp = i.sp // keep stack as is (this, method already popped)
 						if bf.SelfSlot >= 0 && bf.SelfSlot < len(newFrame.locals) {
 							newFrame.locals[bf.SelfSlot] = method
 						}

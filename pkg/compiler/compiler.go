@@ -26,6 +26,13 @@ type Compiler struct {
 	tempCounter int
 	superSlot    int // slot for parent class in class with extends
 	boundFnStack []map[*ast.FunctionDeclaration]bool
+
+	// classSeq / classID give every class a compile-time unique id so private
+	// names can be scoped per class: `#p` in class A and `#p` in class B are
+	// different bindings per the spec, and a subclass redeclaring `#p` must not
+	// clobber the parent's value. The id is baked into the property key.
+	classSeq int
+	classID  int
 }
 
 // Scope tracks variable bindings in a lexical scope.
@@ -35,6 +42,16 @@ type Scope struct {
 	Parent    *Scope
 	IsFunction bool
 	Upvalues   []bytecode.UpvalueInfo
+}
+
+// privateKey rewrites a "#name" key into a per-class unique key. Public names
+// pass through untouched. The separator byte is not legal in an identifier, so
+// a mangled key can never collide with a user-written property name.
+func (c *Compiler) privateKey(name string) string {
+	if len(name) == 0 || name[0] != '#' {
+		return name
+	}
+	return "\x00#" + strconv.Itoa(c.classID) + ":" + name[1:]
 }
 
 func newScope(parent *Scope, isFunction bool) *Scope {
@@ -319,7 +336,7 @@ func (c *Compiler) compileVariableDeclaration(n *ast.VariableDeclaration) {
 			if c.isScriptTopLevel() {
 				if d.Init != nil {
 					c.compileExpression(d.Init)
-					nameIdx := c.emitString(ident.Name)
+					nameIdx := c.emitString(c.privateKey(ident.Name))
 					c.emit(bytecode.OP_STORE_GLOBAL, nameIdx, 0)
 				}
 				continue
@@ -942,6 +959,12 @@ func (c *Compiler) compileClassExpr(n *ast.ClassExpression) {
 }
 
 func (c *Compiler) compileClass(n *ast.ClassDeclaration) {
+	// Every class gets its own private-name namespace.
+	prevClassID := c.classID
+	c.classSeq++
+	c.classID = c.classSeq
+	defer func() { c.classID = prevClassID }()
+
 	// Handle extends: compile super class and store in a slot
 	prevSuperSlot := c.superSlot
 	if n.SuperClass != nil {
@@ -993,7 +1016,7 @@ func (c *Compiler) compileClass(n *ast.ClassDeclaration) {
 		} else {
 			c.emit(bytecode.OP_PUSH_UNDEFINED, 0, 0)
 		}
-		nameIdx := c.emitString(ident.Name)
+		nameIdx := c.emitString(c.privateKey(ident.Name))
 		ic := c.allocICSlot()
 		c.emitWithIC(bytecode.OP_SET_PROPERTY, nameIdx, 0, ic)
 		c.emit(bytecode.OP_POP, 0, 0)
@@ -1047,7 +1070,7 @@ func (c *Compiler) compileClass(n *ast.ClassDeclaration) {
 			c.emit(bytecode.OP_DUP, 0, 0)
 			c.compileExpression(method.Value)
 			if ident, ok := method.Key.(*ast.Identifier); ok {
-				nameIdx := c.emitString(ident.Name)
+				nameIdx := c.emitString(c.privateKey(ident.Name))
 				if method.Kind == "get" {
 					c.emit(bytecode.OP_DEFINE_GETTER, nameIdx, 0)
 				} else {
@@ -1059,7 +1082,7 @@ func (c *Compiler) compileClass(n *ast.ClassDeclaration) {
 			c.emit(bytecode.OP_DUP, 0, 0)
 			c.compileExpression(method.Value)
 			if ident, ok := method.Key.(*ast.Identifier); ok {
-				nameIdx := c.emitString(ident.Name)
+				nameIdx := c.emitString(c.privateKey(ident.Name))
 				c.emit(bytecode.OP_SET_PROPERTY, nameIdx, 0)
 				c.emit(bytecode.OP_POP, 0, 0)
 			}
@@ -1103,7 +1126,7 @@ func (c *Compiler) compileClass(n *ast.ClassDeclaration) {
 				c.emit(bytecode.OP_PUSH_UNDEFINED, 0, 0)
 			}
 			if ident, ok := method.Key.(*ast.Identifier); ok {
-				nameIdx := c.emitString(ident.Name)
+				nameIdx := c.emitString(c.privateKey(ident.Name))
 				ic3 := c.allocICSlot()
 				c.emitWithIC(bytecode.OP_SET_PROPERTY, nameIdx, 0, ic3)
 				c.emit(bytecode.OP_POP, 0, 0)
@@ -1113,7 +1136,7 @@ func (c *Compiler) compileClass(n *ast.ClassDeclaration) {
 			c.emit(bytecode.OP_LOAD_LOCAL, int32(slot), 0)
 			c.compileExpression(method.Value)
 			if ident, ok := method.Key.(*ast.Identifier); ok {
-				nameIdx := c.emitString(ident.Name)
+				nameIdx := c.emitString(c.privateKey(ident.Name))
 				if method.Kind == "get" {
 					c.emit(bytecode.OP_DEFINE_GETTER, nameIdx, 0)
 				} else {
@@ -1126,7 +1149,7 @@ func (c *Compiler) compileClass(n *ast.ClassDeclaration) {
 			c.emit(bytecode.OP_LOAD_LOCAL, int32(slot), 0)
 			c.compileExpression(method.Value)
 			if ident, ok := method.Key.(*ast.Identifier); ok {
-				nameIdx := c.emitString(ident.Name)
+				nameIdx := c.emitString(c.privateKey(ident.Name))
 				ic3 := c.allocICSlot()
 				c.emitWithIC(bytecode.OP_SET_PROPERTY, nameIdx, 0, ic3)
 				c.emit(bytecode.OP_POP, 0, 0)
@@ -1367,7 +1390,7 @@ func (c *Compiler) compileUnary(n *ast.UnaryExpression) {
 				c.compileExpression(me.Property)
 				c.emit(bytecode.OP_DELETE_ELEMENT, 0, 0)
 			} else {
-				nameIdx := c.emitString(me.Property.(*ast.Identifier).Name)
+				nameIdx := c.emitString(c.privateKey(me.Property.(*ast.Identifier).Name))
 				c.emit(bytecode.OP_DELETE_PROP, nameIdx, 0)
 			}
 		} else {
@@ -1401,7 +1424,7 @@ func (c *Compiler) compileUnary(n *ast.UnaryExpression) {
 				c.emit(bytecode.OP_DELETE_ELEMENT, 0, 0)
 			} else {
 				// delete obj.prop — store property name as constant
-				nameIdx := c.emitString(me.Property.(*ast.Identifier).Name)
+				nameIdx := c.emitString(c.privateKey(me.Property.(*ast.Identifier).Name))
 				c.emit(bytecode.OP_DELETE_PROP, nameIdx, 0)
 			}
 		} else {
@@ -1459,7 +1482,7 @@ func (c *Compiler) compileUpdate(n *ast.UpdateExpression) {
 			return
 		}
 		// Global variable
-		nameIdx := c.emitString(ident.Name)
+		nameIdx := c.emitString(c.privateKey(ident.Name))
 		c.emit(bytecode.OP_LOAD_GLOBAL, nameIdx, 0)
 		if n.Prefix {
 			if n.Operator == "++" {
@@ -1494,7 +1517,7 @@ func (c *Compiler) compileUpdate(n *ast.UpdateExpression) {
 		computed := member.Computed
 		var nameIdx int32
 		if !computed {
-			nameIdx = c.emitString(member.Property.(*ast.Identifier).Name)
+			nameIdx = c.emitString(c.privateKey(member.Property.(*ast.Identifier).Name))
 		}
 		// t_obj = obj
 		c.compileExpression(member.Object)
@@ -1559,7 +1582,7 @@ func (c *Compiler) compileAssignment(n *ast.AssignmentExpression) {
 				c.emit(bytecode.OP_DUP, 0, 0)
 				c.emit(bytecode.OP_STORE_UPVALUE, int32(uvIdx), 0)
 			} else {
-				idx := c.emitString(ident.Name)
+				idx := c.emitString(c.privateKey(ident.Name))
 				c.emit(bytecode.OP_DUP, 0, 0)
 				c.emit(bytecode.OP_STORE_GLOBAL, idx, 0)
 			}
@@ -1575,7 +1598,7 @@ func (c *Compiler) compileAssignment(n *ast.AssignmentExpression) {
 				c.compileExpression(member.Object)  // [obj]
 				c.compileExpression(n.Right)         // [obj, val]
 				if ident, ok := member.Property.(*ast.Identifier); ok {
-					idx := c.emitString(ident.Name)
+					idx := c.emitString(c.privateKey(ident.Name))
 					c.emit(bytecode.OP_SET_PROPERTY, idx, 0)
 				}
 			}
@@ -1629,7 +1652,7 @@ func (c *Compiler) compileAssignment(n *ast.AssignmentExpression) {
 			c.emit(bytecode.OP_DUP, 0, 0)
 			c.emit(bytecode.OP_STORE_UPVALUE, int32(uvIdx), 0)
 		} else {
-			idx := c.emitString(ident.Name)
+			idx := c.emitString(c.privateKey(ident.Name))
 			c.emit(bytecode.OP_DUP, 0, 0)
 			c.emit(bytecode.OP_STORE_GLOBAL, idx, 0)
 		}
@@ -1693,7 +1716,7 @@ func (c *Compiler) compileCall(n *ast.CallExpression) {
 				c.compileExpression(member.Property)
 				c.emit(bytecode.OP_GET_ELEMENT, 0, 0)
 			} else {
-				nameIdx := c.emitString(member.Property.(*ast.Identifier).Name)
+				nameIdx := c.emitString(c.privateKey(member.Property.(*ast.Identifier).Name))
 				ic := c.allocICSlot()
 				c.emitWithIC(bytecode.OP_GET_PROPERTY, nameIdx, 0, ic)
 			}
@@ -1723,7 +1746,7 @@ func (c *Compiler) compileCall(n *ast.CallExpression) {
 				c.compileExpression(member.Property)
 				c.emit(bytecode.OP_GET_ELEMENT, 0, 0)
 			} else {
-				nameIdx := c.emitString(member.Property.(*ast.Identifier).Name)
+				nameIdx := c.emitString(c.privateKey(member.Property.(*ast.Identifier).Name))
 				ic := c.allocICSlot()
 				c.emitWithIC(bytecode.OP_GET_PROPERTY, nameIdx, 0, ic)
 			}
@@ -1751,7 +1774,7 @@ func (c *Compiler) compileCall(n *ast.CallExpression) {
 				c.compileExpression(member.Property)
 				c.emit(bytecode.OP_GET_ELEMENT, 0, 0)
 			} else {
-				nameIdx := c.emitString(member.Property.(*ast.Identifier).Name)
+				nameIdx := c.emitString(c.privateKey(member.Property.(*ast.Identifier).Name))
 				ic := c.allocICSlot()
 				c.emitWithIC(bytecode.OP_GET_PROPERTY, nameIdx, 0, ic)
 			}
@@ -1779,7 +1802,7 @@ func (c *Compiler) compileCall(n *ast.CallExpression) {
 			c.compileExpression(member.Property)
 			c.emit(bytecode.OP_GET_ELEMENT, 0, 0)
 		} else {
-			nameIdx := c.emitString(member.Property.(*ast.Identifier).Name)
+			nameIdx := c.emitString(c.privateKey(member.Property.(*ast.Identifier).Name))
 			ic := c.allocICSlot()
 			c.emitWithIC(bytecode.OP_GET_PROPERTY, nameIdx, 0, ic)
 		}
@@ -1808,7 +1831,7 @@ func (c *Compiler) compileCall(n *ast.CallExpression) {
 			// Push object as this
 			c.compileExpression(member.Object)
 			// Get method
-			nameIdx := c.emitString(member.Property.(*ast.Identifier).Name)
+			nameIdx := c.emitString(c.privateKey(member.Property.(*ast.Identifier).Name))
 			ic := c.allocICSlot()
 			c.emitWithIC(bytecode.OP_GET_PROPERTY, nameIdx, 0, ic)
 			// Stack: [obj, method]
@@ -1960,7 +1983,7 @@ func (c *Compiler) compileMember(n *ast.MemberExpression) {
 			c.emit(bytecode.OP_GET_ELEMENT, 0, 0)
 		} else {
 			if ident, ok := n.Property.(*ast.Identifier); ok {
-				idx := c.emitString(ident.Name)
+				idx := c.emitString(c.privateKey(ident.Name))
 				icSlot := c.allocICSlot()
 				c.emitWithIC(bytecode.OP_GET_PROPERTY, idx, 0, icSlot)
 			}
@@ -1972,7 +1995,7 @@ func (c *Compiler) compileMember(n *ast.MemberExpression) {
 			c.emit(bytecode.OP_GET_ELEMENT, 0, 0)
 		} else {
 			if ident, ok := n.Property.(*ast.Identifier); ok {
-				idx := c.emitString(ident.Name)
+				idx := c.emitString(c.privateKey(ident.Name))
 				icSlot := c.allocICSlot()
 				c.emitWithIC(bytecode.OP_GET_PROPERTY, idx, 0, icSlot)
 			}
@@ -2039,7 +2062,7 @@ func (c *Compiler) compileObject(n *ast.ObjectExpression) {
 			c.compileExpression(prop.Value) // [obj, fn]
 			var idx int32
 			if ident, ok := prop.Key.(*ast.Identifier); ok {
-				idx = c.emitString(ident.Name)
+				idx = c.emitString(c.privateKey(ident.Name))
 			} else if lit, ok := prop.Key.(*ast.Literal); ok {
 				if s, ok := lit.Value.(string); ok {
 					idx = c.emitString(s)
@@ -2303,7 +2326,7 @@ func (c *Compiler) compileExport(n *ast.ExportDeclaration) {
 			for _, d := range decl.Declarations {
 				if ident, ok := d.Name.(*ast.Identifier); ok {
 					c.compileIdentifier(ident)
-					nameIdx := c.emitString(ident.Name)
+					nameIdx := c.emitString(c.privateKey(ident.Name))
 					c.emit(bytecode.OP_EXPORT, nameIdx, 0)
 				}
 			}
