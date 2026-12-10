@@ -1587,8 +1587,53 @@ func (i *Interpreter) execute() (value.Value, error) {
 						}
 					}
 				} else {
-					for _, key := range obj.Keys() {
-						i.push(value.String(key))
+					// Try iterator protocol (Symbol.iterator or __iterator)
+					iterFn, hasIter := obj.Get("__iterator")
+					if !hasIter {
+						if symIter, ok := i.globals["Symbol"]; ok && symIter.IsFunction() {
+							if iterProp, ok := symIter.Function().Properties["iterator"]; ok && iterProp.IsSymbol() {
+								symKey := fmt.Sprintf("Symbol(%d)", iterProp.Symbol().ID)
+								iterFn, hasIter = obj.Get(symKey)
+							}
+						}
+					}
+					if hasIter && iterFn.IsFunction() {
+						iterator := i.CallValue(iterFn, v)
+						frame = i.currentFrame()
+						code = frame.fn.Instructions
+						if iterator.IsObject() {
+							if nextFn, ok := iterator.Object().Get("next"); ok && nextFn.IsFunction() {
+								for {
+									result := i.CallValue(nextFn, iterator)
+									frame = i.currentFrame()
+									code = frame.fn.Instructions
+									if !result.IsObject() {
+										break
+									}
+									rObj := result.Object()
+									done := false
+									if d, ok := rObj.Get("done"); ok && d.Bool() {
+										done = true
+									}
+									if done {
+										break
+									}
+									val := value.Undefined()
+									if v2, ok := rObj.Get("value"); ok {
+										val = v2
+									}
+									if len(i.stack) > 0 && i.stack[i.sp-1].IsObject() && i.stack[i.sp-1].Object().IsArray {
+										i.stack[i.sp-1].Object().ArrayData = append(i.stack[i.sp-1].Object().ArrayData, val)
+									} else {
+										i.push(val)
+									}
+								}
+							}
+						}
+					} else {
+						for _, key := range obj.Keys() {
+							i.push(value.String(key))
+						}
 					}
 				}
 			}
@@ -1653,7 +1698,16 @@ func (i *Interpreter) execute() (value.Value, error) {
 				continue
 			}
 			// Check for Symbol.iterator / __iterator
-			if iterFn, ok := o.Get("__iterator"); ok && iterFn.IsFunction() {
+			iterFn, hasIter := o.Get("__iterator")
+			if !hasIter {
+				if symIter, ok := i.globals["Symbol"]; ok && symIter.IsFunction() {
+					if iterProp, ok := symIter.Function().Properties["iterator"]; ok && iterProp.IsSymbol() {
+						symKey := fmt.Sprintf("Symbol(%d)", iterProp.Symbol().ID)
+						iterFn, hasIter = o.Get(symKey)
+					}
+				}
+			}
+			if hasIter && iterFn.IsFunction() {
 				// On first call (idx==0), create the iterator and cache it
 				var iterator value.Value
 				if cached, ok := o.Get("__cached_iter__"); ok && cached.IsObject() {
