@@ -361,10 +361,11 @@ func (b *ClassBody) nodeType() string { return "ClassBody" }
 
 type MethodDefinition struct {
 	BasePos
-	Kind   string // "method", "constructor", "get", "set", "static"
+	Kind   string // "method", "constructor", "get", "set", "field"
 	Key    Expression
 	Value  *FunctionExpression
 	Static bool
+	Init   Expression // field initializer (for "field" kind), nil if none
 }
 
 func (m *MethodDefinition) nodeType() string { return "MethodDefinition" }

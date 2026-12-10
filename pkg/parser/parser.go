@@ -466,6 +466,25 @@ func (p *Parser) parseMethodDefinition() *ast.MethodDefinition {
 		key = p.parseIdentifier()
 	}
 
+	// Check if this is a field definition (no parenthesis after key)
+	if p.current.Kind != token.LPAREN {
+		// Field definition: x = 42 or just x
+		var initExpr ast.Expression
+		if p.current.Kind == token.ASSIGN {
+			p.advance()
+			initExpr = p.parseAssignmentExpression()
+		}
+		p.consumeSemicolon()
+		return &ast.MethodDefinition{
+			BasePos: ast.BasePos{Loc: pos},
+			Kind:    "field",
+			Key:     key,
+			Value:   nil,
+			Static:  isStatic,
+			Init:    initExpr,
+		}
+	}
+
 	params, defaults, restParam := p.parseParamsExtended()
 	body := p.parseBlockStatement()
 	fn := &ast.FunctionExpression{

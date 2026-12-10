@@ -14,7 +14,12 @@ type Compiler struct {
 	scopeIdx    int
 	stringPool  map[string]int32
 	floatPool   map[float64]int32
-	breakTargets [][]int
+	breakTargets    [][]int
+	continueTargets [][]int
+	labelBreaks     map[string][]int  // label -> break jump PCs
+	labelContinues  map[string][]int  // label -> continue jump PCs
+	labelStack      []string          // current labels
+	pendingLabel    string            // label waiting to bind to the next loop
 	icCounter   int32
 	superSlot    int // slot for parent class in class with extends
 }
@@ -43,6 +48,27 @@ func (s *Scope) declare(name string) int {
 	slot := s.NextSlot
 	s.Names[name] = slot
 	s.NextSlot++
+	return slot
+}
+
+// declareVar declares a var variable, hoisting it to the nearest function scope.
+// This ensures var declarations are function-scoped, not block-scoped.
+func (s *Scope) declareVar(name string) int {
+	// Hoist to function scope
+	fnScope := s
+	for fnScope.Parent != nil && !fnScope.IsFunction {
+		fnScope = fnScope.Parent
+	}
+	if slot, ok := fnScope.Names[name]; ok {
+		return slot
+	}
+	slot := fnScope.NextSlot
+	fnScope.Names[name] = slot
+	fnScope.NextSlot++
+	// Update NextSlot in all intermediate scopes to avoid slot conflicts
+	for sc := s; sc != nil && sc != fnScope; sc = sc.Parent {
+		sc.NextSlot = fnScope.NextSlot
+	}
 	return slot
 }
 
@@ -96,7 +122,10 @@ func New() *Compiler {
 		fn:         bytecode.NewFunction("<main>", 0),
 		stringPool: make(map[string]int32),
 		floatPool:  make(map[float64]int32),
-		breakTargets: make([][]int, 0, 8),
+		breakTargets:    make([][]int, 0, 8),
+		continueTargets: make([][]int, 0, 8),
+		labelBreaks:    make(map[string][]int),
+		labelContinues: make(map[string][]int),
 	}
 	c.scopes = []*Scope{newScope(nil, true)}
 	return c
@@ -196,14 +225,27 @@ func (c *Compiler) compileStatement(node ast.Statement) {
 	case *ast.ForInStatement:
 		c.compileForIn(n)
 	case *ast.BreakStatement:
-		if len(c.breakTargets) > 0 {
+		if n.Label != "" {
+			// Labeled break: jump to end of labeled statement
+			jmpPC := c.emit(bytecode.OP_JUMP, 0, 0)
+			c.labelBreaks[n.Label] = append(c.labelBreaks[n.Label], jmpPC)
+		} else if len(c.breakTargets) > 0 {
 			jmpPC := c.emit(bytecode.OP_JUMP, 0, 0)
 			c.breakTargets[len(c.breakTargets)-1] = append(c.breakTargets[len(c.breakTargets)-1], jmpPC)
 		} else {
 			c.emit(bytecode.OP_JUMP, 0, 0)
 		}
 	case *ast.ContinueStatement:
-		c.emit(bytecode.OP_JUMP, 0, 0) // backpatched by loop
+		if n.Label != "" {
+			// Labeled continue: jump to start of labeled loop
+			jmpPC := c.emit(bytecode.OP_JUMP, 0, 0)
+			c.labelContinues[n.Label] = append(c.labelContinues[n.Label], jmpPC)
+		} else if len(c.continueTargets) > 0 {
+			jmpPC := c.emit(bytecode.OP_JUMP, 0, 0)
+			c.continueTargets[len(c.continueTargets)-1] = append(c.continueTargets[len(c.continueTargets)-1], jmpPC)
+		} else {
+			c.emit(bytecode.OP_JUMP, 0, 0)
+		}
 	case *ast.ThrowStatement:
 		c.compileExpression(n.Argument)
 		c.emit(bytecode.OP_THROW, 0, 0)
@@ -221,6 +263,24 @@ func (c *Compiler) compileStatement(node ast.Statement) {
 		c.compileImport(n)
 	case *ast.ExportDeclaration:
 		c.compileExport(n)
+	case *ast.LabeledStatement:
+		labelName := n.Label.Name
+		c.labelStack = append(c.labelStack, labelName)
+		c.labelBreaks[labelName] = nil
+		c.labelContinues[labelName] = nil
+		// If the labeled statement is a loop, bind the label to it so that
+		// `continue label` jumps to that loop's continue point (not an inner one).
+		if isLoopStmt(n.Body) {
+			c.pendingLabel = labelName
+		}
+		c.compileStatement(n.Body)
+		// Patch all breaks with this label to here (after the labeled statement)
+		for _, jmpPC := range c.labelBreaks[labelName] {
+			c.fn.Patch(jmpPC, int32(c.fn.CurrentPC()))
+		}
+		delete(c.labelBreaks, labelName)
+		delete(c.labelContinues, labelName)
+		c.labelStack = c.labelStack[:len(c.labelStack)-1]
 	default:
 		// Unhandled statement type — emit NOP
 		c.emit(bytecode.OP_NOP, 0, 0)
@@ -238,7 +298,7 @@ func (c *Compiler) compileVariableDeclaration(n *ast.VariableDeclaration) {
 			continue
 		}
 		if ident, ok := d.Name.(*ast.Identifier); ok {
-			slot := c.currentScope().declare(ident.Name)
+			slot := c.currentScope().declareVar(ident.Name)
 			if d.Init != nil {
 				c.compileExpression(d.Init)
 				c.emit(bytecode.OP_STORE_LOCAL, int32(slot), 0)
@@ -330,32 +390,104 @@ func (c *Compiler) compileIf(n *ast.IfStatement) {
 	}
 }
 
+
+// isLoopStmt reports whether a statement is a loop (for/while/do-while/for-in/for-of).
+func isLoopStmt(s ast.Statement) bool {
+	switch s.(type) {
+	case *ast.ForStatement, *ast.WhileStatement, *ast.DoWhileStatement, *ast.ForInStatement:
+		return true
+	}
+	return false
+}
+
+func (c *Compiler) patchLabeledContinues(loopStartPC int) {
+	// Only the loop that a label was bound to (pendingLabel) may consume
+	// that label's continue jumps. Inner loops must not steal them.
+	if c.pendingLabel == "" {
+		return
+	}
+	label := c.pendingLabel
+	c.pendingLabel = "" // consumed by this loop
+	if continues, ok := c.labelContinues[label]; ok {
+		for _, jmpPC := range continues {
+			c.fn.Patch(jmpPC, int32(loopStartPC))
+		}
+		c.labelContinues[label] = nil
+	}
+}
+
 func (c *Compiler) compileWhile(n *ast.WhileStatement) {
+	ownLabel := c.pendingLabel
+	c.pendingLabel = ""
 	loopStart := c.fn.CurrentPC()
+	c.continueTargets = append(c.continueTargets, nil)
+	ctIdx := len(c.continueTargets) - 1
+	c.breakTargets = append(c.breakTargets, nil)
+	btIdx := len(c.breakTargets) - 1
 	c.compileExpression(n.Test)
 	jumpEnd := c.emit(bytecode.OP_JUMP_IF_FALSE, 0, 0)
 	c.compileStatement(n.Body)
 	c.emit(bytecode.OP_JUMP, int32(loopStart), 0)
+	for _, jmpPC := range c.continueTargets[ctIdx] {
+		c.fn.Patch(jmpPC, int32(loopStart))
+	}
 	c.fn.Patch(jumpEnd, int32(c.fn.CurrentPC()))
+	c.pendingLabel = ownLabel
+	c.patchLabeledContinues(loopStart)
+	for _, jmpPC := range c.breakTargets[btIdx] {
+		c.fn.Patch(jmpPC, int32(c.fn.CurrentPC()))
+	}
+	c.breakTargets = c.breakTargets[:btIdx]
+	c.continueTargets = c.continueTargets[:ctIdx]
 }
 
 func (c *Compiler) compileDoWhile(n *ast.DoWhileStatement) {
+	ownLabel := c.pendingLabel
+	c.pendingLabel = ""
 	loopStart := c.fn.CurrentPC()
+	c.continueTargets = append(c.continueTargets, nil)
+	ctIdx := len(c.continueTargets) - 1
+	c.breakTargets = append(c.breakTargets, nil)
+	btIdx := len(c.breakTargets) - 1
 	c.compileStatement(n.Body)
+	testPC := c.fn.CurrentPC()
+	for _, jmpPC := range c.continueTargets[ctIdx] {
+		c.fn.Patch(jmpPC, int32(testPC))
+	}
 	c.compileExpression(n.Test)
 	c.emit(bytecode.OP_JUMP_IF_TRUE, int32(loopStart), 0)
+	c.pendingLabel = ownLabel
+	c.patchLabeledContinues(testPC)
+	for _, jmpPC := range c.breakTargets[btIdx] {
+		c.fn.Patch(jmpPC, int32(c.fn.CurrentPC()))
+	}
+	c.breakTargets = c.breakTargets[:btIdx]
+	c.continueTargets = c.continueTargets[:ctIdx]
 }
 
 func (c *Compiler) compileFor(n *ast.ForStatement) {
+	// This loop owns the label set by an enclosing LabeledStatement (if any).
+	ownLabel := c.pendingLabel
+	c.pendingLabel = ""
+	c.breakTargets = append(c.breakTargets, nil)
+	btIdx := len(c.breakTargets) - 1
 	c.pushScope(false)
 	if n.Init != nil {
 		c.compileStatement(n.Init)
 	}
 	loopStart := c.fn.CurrentPC()
+	c.continueTargets = append(c.continueTargets, nil)
+	ctIdx := len(c.continueTargets) - 1
+	continuePC := loopStart // default: no update, continue goes to test
 	if n.Test != nil {
 		c.compileExpression(n.Test)
 		jumpEnd := c.emit(bytecode.OP_JUMP_IF_FALSE, 0, 0)
 		c.compileStatement(n.Body)
+		// continue target is the update expression, not loopStart
+		continuePC = c.fn.CurrentPC()
+		for _, jmpPC := range c.continueTargets[ctIdx] {
+			c.fn.Patch(jmpPC, int32(continuePC))
+		}
 		if n.Update != nil {
 			c.compileExpression(n.Update)
 			c.emit(bytecode.OP_POP, 0, 0)
@@ -364,12 +496,24 @@ func (c *Compiler) compileFor(n *ast.ForStatement) {
 		c.fn.Patch(jumpEnd, int32(c.fn.CurrentPC()))
 	} else {
 		c.compileStatement(n.Body)
+		continuePC = c.fn.CurrentPC()
+		for _, jmpPC := range c.continueTargets[ctIdx] {
+			c.fn.Patch(jmpPC, int32(continuePC))
+		}
 		if n.Update != nil {
 			c.compileExpression(n.Update)
 			c.emit(bytecode.OP_POP, 0, 0)
 		}
 		c.emit(bytecode.OP_JUMP, int32(loopStart), 0)
 	}
+	c.pendingLabel = ownLabel
+	c.patchLabeledContinues(continuePC)
+	// patch plain breaks to the loop end
+	for _, jmpPC := range c.breakTargets[btIdx] {
+		c.fn.Patch(jmpPC, int32(c.fn.CurrentPC()))
+	}
+	c.breakTargets = c.breakTargets[:btIdx]
+	c.continueTargets = c.continueTargets[:ctIdx]
 	c.popScope()
 }
 
@@ -455,6 +599,7 @@ func (c *Compiler) compileForIn(n *ast.ForInStatement) {
 	c.emit(bytecode.OP_JUMP, int32(loopStart), 0)
 	// Patch exit
 	c.fn.Patch(exitJump, int32(c.fn.CurrentPC()))
+	c.patchLabeledContinues(loopStart)
 }
 
 // compileForOf compiles a for-of loop using the iterator protocol.
@@ -508,6 +653,7 @@ func (c *Compiler) compileForOf(n *ast.ForInStatement) {
 	c.fn.Patch(doneJump, int32(c.fn.CurrentPC()))
 	c.emit(bytecode.OP_POP, 0, 0) // pop done
 	c.emit(bytecode.OP_POP, 0, 0) // pop value
+	c.patchLabeledContinues(loopStart)
 }
 
 func (c *Compiler) compileDestructuring(pattern ast.Expression) {
@@ -714,7 +860,7 @@ func (c *Compiler) compileClass(n *ast.ClassDeclaration) {
 	c.emit(bytecode.OP_NEW_OBJECT, 0, 0)
 	// Set instance methods on the prototype object
 	for _, method := range n.Body.Methods {
-		if method.Kind == "constructor" || method.Static { continue }
+		if method.Kind == "constructor" || method.Static || method.Kind == "field" { continue }
 		if method.Kind == "get" || method.Kind == "set" {
 			c.emit(bytecode.OP_DUP, 0, 0)
 			c.compileExpression(method.Value)
@@ -758,15 +904,51 @@ func (c *Compiler) compileClass(n *ast.ClassDeclaration) {
 		c.emit(bytecode.OP_SET_PROPERTY, dunderProtoIdx, 0)
 		c.emit(bytecode.OP_POP, 0, 0)
 	}
-	// Add static methods to the constructor function itself
+	// Add static methods and fields to the constructor function itself
 	for _, method := range n.Body.Methods {
 		if !method.Static || method.Kind == "constructor" { continue }
+		if method.Kind == "field" {
+			// Static field: static x = 42
+			c.emit(bytecode.OP_LOAD_LOCAL, int32(slot), 0)
+			if method.Init != nil {
+				c.compileExpression(method.Init)
+			} else {
+				c.emit(bytecode.OP_PUSH_UNDEFINED, 0, 0)
+			}
+			if ident, ok := method.Key.(*ast.Identifier); ok {
+				nameIdx := c.emitString(ident.Name)
+				ic3 := c.allocICSlot()
+				c.emitWithIC(bytecode.OP_SET_PROPERTY, nameIdx, 0, ic3)
+				c.emit(bytecode.OP_POP, 0, 0)
+			}
+		} else {
+			// Static method
+			c.emit(bytecode.OP_LOAD_LOCAL, int32(slot), 0)
+			c.compileExpression(method.Value)
+			if ident, ok := method.Key.(*ast.Identifier); ok {
+				nameIdx := c.emitString(ident.Name)
+				ic3 := c.allocICSlot()
+				c.emitWithIC(bytecode.OP_SET_PROPERTY, nameIdx, 0, ic3)
+				c.emit(bytecode.OP_POP, 0, 0)
+			}
+		}
+	}
+	// Add instance fields to the prototype
+	for _, method := range n.Body.Methods {
+		if method.Static || method.Kind != "field" { continue }
+		// Instance field: x = 42 (set on prototype)
 		c.emit(bytecode.OP_LOAD_LOCAL, int32(slot), 0)
-		c.compileExpression(method.Value)
+		protoIdx := c.emitString("prototype")
+		c.emit(bytecode.OP_GET_PROPERTY, protoIdx, 0)
+		if method.Init != nil {
+			c.compileExpression(method.Init)
+		} else {
+			c.emit(bytecode.OP_PUSH_UNDEFINED, 0, 0)
+		}
 		if ident, ok := method.Key.(*ast.Identifier); ok {
 			nameIdx := c.emitString(ident.Name)
-			ic3 := c.allocICSlot()
-			c.emitWithIC(bytecode.OP_SET_PROPERTY, nameIdx, 0, ic3)
+			ic4 := c.allocICSlot()
+			c.emitWithIC(bytecode.OP_SET_PROPERTY, nameIdx, 0, ic4)
 			c.emit(bytecode.OP_POP, 0, 0)
 		}
 	}

@@ -1247,6 +1247,20 @@ func TestClassExpression(t *testing.T) {
 	if r.String() != "function" { t.Errorf("got %v, want function", r.String()) }
 }
 
+func TestLabeledBreak(t *testing.T) {
+	v := New()
+	r, err := v.Run(`outer: for(var i=0; i<3; i++) { for(var j=0; j<3; j++) { if(j==1) break outer } } i`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.ToNumber() != 0 { t.Errorf("got %v, want 0", r) }
+}
+
+func TestLabeledContinue(t *testing.T) {
+	v := New()
+	r, err := v.Run(`var s=0; outer: for(var i=0; i<3; i++) { for(var j=0; j<3; j++) { if(j==1) continue outer; s++ } } s`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.ToNumber() != 3 { t.Errorf("got %v, want 3", r) }
+}
+
 func TestReflectGet(t *testing.T) {
 	v := New()
 	r, err := v.Run(`var obj = { a: 1, b: 2 };
