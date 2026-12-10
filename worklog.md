@@ -1060,3 +1060,108 @@ ES2023 数组拷贝方法（toSorted/toReversed/toSpliced/with/findLast/findLast
    闭包链方案不如 `switch` 分派，需要换思路（热点函数线性展开）。
 2. test262 正式接入 —— 现在语法特性基本齐了，正是接入的好时机。
 3. `NewFunction` 延迟 Properties（272 处写入点需批量替换）。
+
+---
+
+## 2026-12-10 深夜 #2：解释器热点归因（numOf 快路径，8-12%）
+
+### 动机
+
+worklog 里一直写着「Baseline JIT 重做是最高价值项」。本轮先做了归因实验，
+结论是**这个判断需要修正**：在 Go 里，JIT 不是第一优先级，因为
+**大部分收益可以用更低的代价拿到**。
+
+### 实验：三个变体跑同一条 trace（`cmd/zjitprobe`）
+
+| 变体 | 耗时 | 相对 |
+|---|---|---|
+| A 装箱值（`interface{}`）+ switch 分派 | 15.43 ms | 1.00x |
+| B 类型化 `float64` + switch 分派 | 1.98 ms | **7.77x** |
+| C 直接 Go 代码（消除分派） | 0.31 ms | 49x |
+
+**读法**：从 A 到 B 只需要**换掉值的表示**，不需要写任何代码生成，
+就能拿到 7.8 倍；从 B 到 C 才是真正的 JIT 领域，再要 6.3 倍，
+但代价是运行时代码生成（Go 里没有可用的手段：`plugin` 在 arm64 不可用，
+且引擎是嵌入 samnet 的库，不能依赖外部编译器）。
+
+**所以正确的路线是：先把值的表示榨干，再谈 JIT。**
+
+### 落地的优化：`numOf` 快路径
+
+`ToNumber()` 是一个 switch over tag。热循环里每个算术操作数其实都是
+普通 double，却每次都要付这个分派。新增：
+
+```go
+func numOf(v value.Value) float64 {
+    if v.IsNumber() {   // tag == TypeNumber，单次比较
+        return v.Number()
+    }
+    return v.ToNumber()
+}
+```
+
+替换了 14 处（`OP_SUB/MUL/DIV/MOD/EXP`、一元 `NEG/POS`、全部位运算）。
+`OP_ADD` 原本就有 `IsNumber()` 判断，未动。
+
+### A/B 实测（`cmd/zbench`，min-of-7，同一 VM 复用）
+
+| 基准 | 改前 | 改后 | 变化 |
+|---|---|---|---|
+| arith loop 100k | 89.65 ms | **82.01 ms** | **-8.5%** |
+| fn call 50k | 48.84 ms | **44.39 ms** | **-9.1%** |
+| fib(20) | 12.64 ms | **11.52 ms** | **-8.9%** |
+| prop rw 50k | 50.09 ms | **44.56 ms** | **-11.0%** |
+| bitwise 100k | 110.30 ms | **97.17 ms** | **-11.9%** |
+| closure 50k | 45.20 ms | **42.96 ms** | -4.9% |
+| modulo 100k | 96.19 ms | 94.80 ms | -1.4% |
+
+算术密集场景一致提升 8-12%，跨多个基准复现，可信。
+（`array push` 单项在 ±20% 内抖动，属手机噪声，不计入。）
+
+### 验证
+
+```
+go build ./...         EXIT=0
+pkg/vm                 249 tests PASS
+pkg/lexer/module/gojaapi  PASS
+cmd/zescheck           46/46 PASS
+```
+
+### 顺带修掉的编译器 bug（外部进程提交，这里记录现象以便复现）
+
+* `abd38a6` 循环体每轮泄漏一个栈槽。
+* `036978d` **兄弟顶层函数调用返回 undefined**：`function a(){return b()} function b(){return 1}`
+  → 之前是 undefined。根因是循环体泄漏的槽位被兄弟函数当成 upvalue 捕获。
+
+### ⚠️ 本轮反复踩到的**测量假象**（非常重要，别再被骗）
+
+1. **`timeout 30 /root/x "$SRC" | head -1` 会返回 `undefined`**。
+   管道 + `head` + `timeout` 组合下，进程被 SIGPIPE / 提前终止，
+   读到的是半截结果。**正确做法：`> /tmp/out.log 2>&1` 再 `cat`。**
+2. **`grep -c '^--- PASS'` 同样会截断测试**：`grep -c` 在 BSD/BusyBox 上
+   可能提前退出，导致只统计到 38 个测试就停。**先重定向到文件再 grep 计数。**
+3. **`go run` 会命中缓存**，显示出上一次二进制里的调试打印（`[ADD] l=...`）。
+   看到幽灵输出时用 `go build -o /root/xxx` 再执行，别信 `go run`。
+4. 外部进程会在 `OP_ADD` 里插 `debugAdd` 之类的空 stub，导致
+   `undefined: debugAdd` 编译失败。**编译失败先看是不是外来残留代码。**
+
+### 修正后的优先级
+
+1. **值表示继续榨干**（本轮的 7.8x 只是理论上限的一小步）：
+   - 直接在 `Value` 上避免方法调用，让 `IsNumber()` 内的比较在调用方内联；
+   - 考虑给 `OP_ADD/SUB/MUL` 做「双数字」的独立 opcode 表单。
+2. **Baseline JIT（降级）**：在 Go 里只能做成「热点函数展开成 Go 闭包」，
+   而 `4cf9589` 已经量化过闭包链比 switch 慢 8%，**短期内不划算**。
+   除非改成 AOT（构建期生成 .go 再编译），否则不建议动。
+3. test262 正式接入。
+4. `NewFunction` 延迟 Properties（272 处写入点批量替换）。
+
+### 新增的调试命令（别再被外部进程删掉）
+
+- `cmd/zbench` —— 稳定基准，min-of-7，复用 VM。
+- `cmd/zjitprobe` —— 归因实验（装箱 / 类型化 / 直接 Go 三档对比）。
+- `cmd/zescheck` —— 46 个 ES 特性 + 算术回归用例，每个 case 独立 VM。
+- `cmd/zrun1` —— 单条源码求值，`/root/zrun1 '<src>'`。
+
+> 注意：`zdbg`、`zdbg2`、`zescheck` 这类名字都会被外部进程周期性删除，
+> 删了就照本文件的说明重建，内容都不长。
