@@ -441,9 +441,10 @@ func (b *BaselineCompiler) compileStep(ins bytecode.Instruction, entry *Baseline
 
 	case bytecode.OP_LOAD_GLOBAL:
 		return func(bl *BaselineEntry, ctx *ExecContext) int {
-			// Global lookup via interpreter
-			// For now, fall back to interpreter
-			return pc + 1
+			// Global lookup needs the interpreter's global map, which the JIT
+			// context does not carry: refuse the whole function instead of
+			// emitting a step that would leave the stack unbalanced.
+			return -2
 		}
 
 	case bytecode.OP_NEW_ARRAY:

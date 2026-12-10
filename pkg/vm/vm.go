@@ -53,6 +53,21 @@ func New() *VM {
 	}
 }
 
+// SetBaselineJIT installs or removes the baseline JIT tier. Passing nil turns
+// the tier off and makes every call go through the interpreter, which is the
+// control setting for comparing the two paths.
+func (vm *VM) SetBaselineJIT(b *jit.BaselineCompiler) {
+	if b == nil {
+		vm.baselineJIT = nil
+		vm.interpreter.SetBaselineJIT(nil)
+		vm.jitEnabled = false
+		return
+	}
+	vm.baselineJIT = b
+	vm.interpreter.SetBaselineJIT(b)
+	vm.jitEnabled = true
+}
+
 // NewWithJIT creates a VM with JIT compilation enabled.
 func NewWithJIT(backend jit.Backend) *VM {
 	vm := New()

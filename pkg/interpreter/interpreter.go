@@ -24,12 +24,6 @@ func numOf(v value.Value) float64 {
 }
 
 
-// Temporary tracing switches used while debugging the for-loop + call bug.
-var (
-	debugCall = false
-	debugAdd  = false
-)
-
 // genChannels holds the channels for generator pause/resume.
 type genChannels struct {
 	yieldChan  chan value.Value
@@ -808,8 +802,6 @@ func (i *Interpreter) execute() (value.Value, error) {
 			r := i.stack[i.sp]
 			i.sp--
 			l := i.stack[i.sp]
-			if debugAdd {
-				}
 			// If both are numbers, do numeric addition
 			if l.IsNumber() && r.IsNumber() {
 				if i.sp >= i.maxStack {
@@ -1036,10 +1028,6 @@ func (i *Interpreter) execute() (value.Value, error) {
 				}
 				i.push(value.Undefined())
 				continue
-			}
-			if debugCall {
-				println("[CALL] fn=", i.currentFrame().fn.Name, "sp=", i.sp, "argCount=", argCount,
-					"stackBase=", i.currentFrame().stackBase)
 			}
 			// Compiler layout: [.., arg0, .., argN-1, callee]. The callee is pushed
 			// LAST, so it sits on top of the arguments. Both argsStart and
