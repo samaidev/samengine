@@ -1750,7 +1750,7 @@ func (p *Parser) parseObjectExpression() *ast.ObjectExpression {
 			p.advance()
 		} else {
 			// Check for get/set accessor
-			if (p.current.Value == "get" || p.current.Value == "set") && p.peek().Kind != token.COLON {
+			if (p.current.Value == "get" || p.current.Value == "set") && p.peek().Kind != token.COLON && p.peek().Kind != token.LPAREN {
 				accessor := p.current.Value
 				p.advance()
 				// Parse the property name

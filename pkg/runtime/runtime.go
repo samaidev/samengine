@@ -365,6 +365,19 @@ func NewRealm() *Realm {
 			}
 			return value.String(strings.Join(parts, sep))
 		}))
+
+	arrayProto.Properties["toString"] = value.FunctionVal(value.NewFunction("toString",
+		func(this value.Value, args []value.Value) value.Value {
+			if !this.IsObject() || !this.Object().IsArray {
+				return value.String("[object Array]")
+			}
+			// Call join with no arguments
+			joinFn, ok := this.Object().Get("join")
+			if !ok || !joinFn.IsFunction() {
+				return value.String("")
+			}
+			return joinFn.Function().Native(this, nil)
+		}))
 	arrayProto.Properties["map"] = value.FunctionVal(value.NewFunction("map",
 		func(this value.Value, args []value.Value) value.Value {
 			if !this.IsObject() || !this.Object().IsArray || len(args) == 0 {
@@ -1615,15 +1628,18 @@ func NewRealm() *Realm {
 			}
 			return value.Undefined()
 		}))
-	// size property (stored as __get_size getter)
-	setProto.Properties["__get_size"] = value.FunctionVal(value.NewFunction("__get_size",
+	// size property (as a getter)
+	if setProto.Getters == nil {
+		setProto.Getters = make(map[string]*value.Function)
+	}
+	setProto.Getters["size"] = value.NewFunction("__get_size",
 		func(this value.Value, args []value.Value) value.Value {
 			if !this.IsObject() { return value.Number(0) }
 			o := this.Object()
 			if o.InternalData == nil { return value.Number(0) }
 			values, _ := o.InternalData["values"].([]value.Value)
 			return value.Number(float64(len(values)))
-		}))
+		})
 	setProto.Properties["__iterator"] = value.FunctionVal(value.NewFunction("__iterator",
 		func(this value.Value, args []value.Value) value.Value {
 			if !this.IsObject() { return value.Undefined() }

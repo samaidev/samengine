@@ -119,3 +119,26 @@ cd samengine && /usr/bin/go test ./... -count=1 -timeout 60s
 - 195/195 测试全部通过 ✅
 - 新增 4 个 class setter/getter 测试
 - 修复 4 个 regex 测试
+
+## 2025-12-10: Generator + Promise + CallValue sp 修复
+
+### 修复内容
+
+#### 1. Generator yield 返回 undefined（根因修复）
+**问题**: `function* g(){yield 1; yield 2}; var i=g(); i.next().value + i.next().value` 返回 0 而非 3
+**根因**: `resumeGenerator` 内部的 `execute()` 修改了 `i.sp` 和 `i.frameIdx`，破坏了 `CALL_METHOD` native 路径的栈状态
+**修复**: 在 `resumeGenerator` 中保存/恢复 `i.sp` 和 `i.frameIdx`
+
+#### 2. CallValue sp 破坏（根因修复）
+**问题**: `CallValue` 内部的 `execute()` 修改了 `i.sp`，导致 native 回调（如 Promise.then）的调用方栈被破坏
+**修复**: 在 `CallValue` 中保存/恢复 `i.sp`
+
+#### 3. Promise.then 正常工作
+**问题**: `Promise.resolve(42).then(v=>v)` 返回 `[object Object]` 而非通过回调获取 42
+**根因**: `then` 返回新 Promise 对象（正确行为），但 `CallFunc` 调用回调时 sp 被破坏，回调返回值丢失
+**修复**: `CallValue` sp 保存/恢复修复后，`then` 的同步回调正确执行，`resolvePromise` 正确传播值
+
+### 测试结果
+- 198/199 测试通过 ✅（188 VM PASS + 1 SKIP + 10 ESM PASS）
+- 新增测试：TestGeneratorMultiple, TestPromiseNew
+- Phase 3 功能全部通过：Class getter/setter, super.m(), Generator yield, Promise.then, Optional chaining, Nullish coalescing, Object spread, Numeric separators, Regex
