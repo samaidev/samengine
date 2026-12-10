@@ -281,8 +281,7 @@ func NewRealm() *Realm {
 	r.Array.Set("prototype", value.ObjectVal(arrayProto))
 	r.Array.Properties["of"] = value.FunctionVal(value.NewFunction("of",
 		func(this value.Value, args []value.Value) value.Value {
-			arr := value.NewArray(args)
-			return value.ObjectVal(arr)
+			return r.newArrayWithProto(args)
 		}))
 
 	r.Array.Properties["isArray"] = value.FunctionVal(value.NewFunction("isArray",
@@ -298,7 +297,7 @@ func NewRealm() *Realm {
 				return r.newArrayWithProto(nil)
 			}
 			if args[0].IsObject() && args[0].Object().IsArray {
-				return value.ObjectVal(value.NewArray(args[0].Object().ArrayData))
+				return r.newArrayWithProto(args[0].Object().ArrayData)
 			}
 			if args[0].IsString() {
 				s := args[0].String()
@@ -312,8 +311,7 @@ func NewRealm() *Realm {
 		}))
 	r.Array.Properties["of"] = value.FunctionVal(value.NewFunction("of",
 		func(this value.Value, args []value.Value) value.Value {
-			arr := value.NewArray(args)
-			return value.ObjectVal(arr)
+			return r.newArrayWithProto(args)
 		}))
 
 	r.Array.Properties["isArray"] = value.FunctionVal(value.NewFunction("isArray",
@@ -660,6 +658,24 @@ func NewRealm() *Realm {
 			}
 			return this
 		}))
+	arrayProto.Properties["fill"] = value.FunctionVal(value.NewFunction("fill",
+		func(this value.Value, args []value.Value) value.Value {
+			if !this.IsObject() || !this.Object().IsArray {
+				return this
+			}
+			arr := this.Object()
+			fillVal := value.Undefined()
+			if len(args) > 0 { fillVal = args[0] }
+			start := 0
+			end := len(arr.ArrayData)
+			if len(args) > 1 { start = int(args[1].ToNumber()) }
+			if len(args) > 2 { end = int(args[2].ToNumber()) }
+			if start < 0 { start = len(arr.ArrayData) + start; if start < 0 { start = 0 } }
+			if end < 0 { end = len(arr.ArrayData) + end; if end < 0 { end = 0 } }
+			if end > len(arr.ArrayData) { end = len(arr.ArrayData) }
+			for i := start; i < end; i++ { arr.ArrayData[i] = fillVal }
+			return this
+		}))
 	arrayProto.Properties["flat"] = value.FunctionVal(value.NewFunction("flat",
 		func(this value.Value, args []value.Value) value.Value {
 			if !this.IsObject() || !this.Object().IsArray {
@@ -798,6 +814,23 @@ func NewRealm() *Realm {
 				return value.Number(float64(idx))
 			}
 			return value.Number(-1)
+		}))
+	stringProto.Properties["lastIndexOf"] = value.FunctionVal(value.NewFunction("lastIndexOf",
+		func(this value.Value, args []value.Value) value.Value {
+			s := this.ToString()
+			if len(args) > 0 {
+				idx := strings.LastIndex(s, args[0].ToString())
+				return value.Number(float64(idx))
+			}
+			return value.Number(-1)
+		}))
+	stringProto.Properties["codePointAt"] = value.FunctionVal(value.NewFunction("codePointAt",
+		func(this value.Value, args []value.Value) value.Value {
+			s := this.ToString()
+			pos := 0
+			if len(args) > 0 { pos = int(args[0].ToNumber()) }
+			if pos < 0 || pos >= len(s) { return value.Undefined() }
+			return value.Number(float64(s[pos]))
 		}))
 	stringProto.Properties["slice"] = value.FunctionVal(value.NewFunction("slice",
 		func(this value.Value, args []value.Value) value.Value {
@@ -1044,6 +1077,16 @@ func NewRealm() *Realm {
 			n := args[0].Number()
 			return value.Bool(!math.IsNaN(n) && !math.IsInf(n, 0))
 		}))
+	r.Number.Properties["EPSILON"] = value.Number(2.220446049250313e-16)
+	r.Number.Properties["MAX_SAFE_INTEGER"] = value.Number(9007199254740991)
+	r.Number.Properties["MIN_SAFE_INTEGER"] = value.Number(-9007199254740991)
+	r.Number.Properties["isSafeInteger"] = value.FunctionVal(value.NewFunction("isSafeInteger",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) == 0 { return value.Bool(false) }
+			n := args[0].ToNumber()
+			if n != float64(int64(n)) { return value.Bool(false) }
+			return value.Bool(n >= -9007199254740991 && n <= 9007199254740991)
+		}))
 	r.Number.Properties["isNaN"] = value.FunctionVal(value.NewFunction("isNaN",
 		func(this value.Value, args []value.Value) value.Value {
 			if len(args) == 0 || !args[0].IsNumber() {
@@ -1257,6 +1300,11 @@ func NewRealm() *Realm {
 		func(this value.Value, args []value.Value) value.Value {
 			if len(args) == 0 { return value.Number(math.NaN()) }
 			return value.Number(math.Log1p(args[0].ToNumber()))
+		}))
+	r.Math.Properties["log10"] = value.FunctionVal(value.NewFunction("log10",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) > 0 { return value.Number(math.Log10(args[0].ToNumber())) }
+			return value.Number(math.NaN())
 		}))
 	r.Math.Properties["log2"] = value.FunctionVal(value.NewFunction("log2",
 		func(this value.Value, args []value.Value) value.Value {
@@ -1496,6 +1544,15 @@ func NewRealm() *Realm {
 			}
 			return value.False()
 		}))
+	mapProto.Getters = map[string]*value.Function{
+		"size": value.NewFunction("size", func(this value.Value, args []value.Value) value.Value {
+			if !this.IsObject() { return value.Number(0) }
+			o := this.Object()
+			if o.InternalData == nil { return value.Number(0) }
+			entries, _ := o.InternalData["entries"].([]mapEntry)
+			return value.Number(float64(len(entries)))
+		}),
+	}
 	mapProto.Properties["forEach"] = value.FunctionVal(value.NewFunction("forEach",
 		func(this value.Value, args []value.Value) value.Value {
 			if !this.IsObject() || len(args) == 0 { return value.Undefined() }

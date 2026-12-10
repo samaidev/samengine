@@ -2260,7 +2260,7 @@ func (i *Interpreter) getStringProperty(str value.Value, name string) value.Valu
 	switch name {
 	case "length":
 		return value.Number(float64(len(strVal)))
-	case "charAt", "charCodeAt", "substring", "substr", "slice", "at", "indexOf", "toUpperCase", "toLowerCase", "includes", "split", "trim", "repeat", "replace", "replaceAll", "startsWith", "endsWith", "padStart", "padEnd", "concat", "toString", "valueOf", "localeCompare", "match", "search":
+	case "charAt", "charCodeAt", "codePointAt", "substring", "substr", "slice", "at", "indexOf", "lastIndexOf", "toUpperCase", "toLowerCase", "includes", "split", "trim", "repeat", "replace", "replaceAll", "startsWith", "endsWith", "padStart", "padEnd", "concat", "toString", "valueOf", "localeCompare", "match", "search":
 		return value.FunctionVal(&value.Function{
 			Name:     name,
 			IsNative: true,
@@ -2313,6 +2313,19 @@ func (i *Interpreter) getStringProperty(str value.Value, name string) value.Valu
 						return value.Number(float64(strings.Index(s, args[0].ToString())))
 					}
 					return value.Number(-1)
+				case "lastIndexOf":
+					if len(args) > 0 {
+						return value.Number(float64(strings.LastIndex(s, args[0].ToString())))
+					}
+					return value.Number(-1)
+				case "codePointAt":
+					if len(args) > 0 {
+						idx := int(args[0].ToNumber())
+						if idx >= 0 && idx < len(s) {
+							return value.Number(float64(s[idx]))
+						}
+					}
+					return value.Undefined()
 				case "slice":
 					start := 0
 					end := len(s)
