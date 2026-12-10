@@ -201,3 +201,24 @@ cd samengine && /usr/bin/go test ./... -count=1 -timeout 60s
 ### 测试结果
 - 198/198 测试通过 ✅（188 VM + 10 ESM）
 - Phase 3 功能全部通过
+
+## 2025-12-10: CallFunc sp 修复 + gojaapi 扩展
+
+### 修复内容
+
+#### 1. CallFunc sp/frameIdx 保存恢复
+**问题**: CallValue 中保存/恢复 i.sp 导致 OP_CALL 路径的栈被错误恢复
+**修复**: 
+- 移除 CallValue 中的 sp 保存/恢复
+- 在 CallFunc wrapper (vm.go) 中使用 SaveState/RestoreState
+- 添加 Interpreter.SaveState()/RestoreState() 公开方法
+- 这样只有从 native 回调路径调用 CallValue 时才保存/恢复 sp
+
+#### 2. gojaapi 扩展
+- 添加 NewObject, NewArray 方法
+- 添加 SetGoValue, GetKeys, SetFunction 方法
+
+### 当前状态
+- 199 测试通过 ✅
+- Phase 3 全部 16 个功能通过 ✅
+- Phase 4 开始：goja 兼容接口扩展
