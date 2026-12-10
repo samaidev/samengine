@@ -910,6 +910,36 @@ func TestErrorCauseAbsent(t *testing.T) {
 	if result.String() != "undefined" { t.Errorf("got %v, want undefined", result.String()) }
 }
 
+func TestClassStaticBlock(t *testing.T) {
+	v := New()
+	result, err := v.Run(`
+		class A { static { A.v = 8 } }
+		A.v
+	`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.Number() != 8 { t.Errorf("got %v, want 8", result.Number()) }
+}
+
+func TestClassStaticBlockThis(t *testing.T) {
+	v := New()
+	result, err := v.Run(`
+		class A { static { this.k = "hi" } }
+		A.k
+	`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.String() != "hi" { t.Errorf("got %v, want hi", result.String()) }
+}
+
+func TestClassStaticBlockOrder(t *testing.T) {
+	v := New()
+	result, err := v.Run(`
+		class A { static x = 1; static { A.x = A.x + 41 } }
+		A.x
+	`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if result.Number() != 42 { t.Errorf("got %v, want 42", result.Number()) }
+}
+
 func TestObjectCreate(t *testing.T) {
 	v := New()
 	result, err := v.Run(`

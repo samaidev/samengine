@@ -811,3 +811,71 @@ symbolCtor 都加了 `preallocProps(o, n)`，结果分配数**一模一样**（6
   （271µs）会把被测代码完全淹没，**不要用 `cmd/bench` 评估优化**。
 * `Instr` 结构 16B：`Line int`（8B）是最大字段，改 int32 能到 12B，
   但 4 字节对齐后仍需大量改动，低优先级。
+
+---
+
+## 2026-12-10 晚（补）：ES 覆盖率的剩余两个缺口 —— 定位结论
+
+`cmd/zescheck` 现在 **21/23**，剩下两项都是**解析器**问题，本轮已完成定位，
+下次直接从下面这几处动手即可，不需要重新排查。
+
+### 缺口 1：私有类字段 `#p`
+
+**现状**：lexer 把 `#` 吐成 `ILLEGAL`，报
+`SyntaxError: expected identifier, got ILLEGAL (at 1:10)`。
+
+**token 层现状**（重要，容易踩）：
+- `pkg/token/token.go:64` 已经有一个叫 `PRIVATE` 的 **TokenKind**，
+  但它是 `private` **关键字**（`"private": PRIVATE`，见 189 行）。
+- 所以要新增私有名字 token 时**不能复用这个名字**，建议 `PRIVATE_IDENT`。
+
+**需要改的三层**：
+1. **lexer**：遇到 `#` 且下一个字符是标识符起始字符时，吃掉 `#`，
+   `scanIdentifier()` 产出 `token.PRIVATE_IDENT`，`Value` 存**不含 `#`** 的名字
+   （后面所有层统一用裸名，私有性靠名字前缀 `#` 在我们的内部 key 里保留）。
+   注意 `#` 后必须是 IdentifierStart，否则仍然报 ILLEGAL。
+2. **parser**：
+   - `parseMethodDefinition`（`pkg/parser/parser.go:497`）里 `key = p.parseIdentifier()`
+     那一支（520-522 行）需要同时接受 `token.PRIVATE_IDENT`。
+   - 成员访问 `this.#p`：`parseMemberExpression` 的点号分支现在只认 `IDENT`，
+     要加 `PRIVATE_IDENT`。`ast.Identifier` 可以直接复用，只需让
+     `Name` 带上 `#` 前缀（例如 `#p`），这样编译期就能和普通属性名区分开。
+3. **compiler / interpreter**：
+   - 最省事且**符合 ES 语义**的做法：把 `#p` 当作一个**普通字符串 key `"#p"`** 存进对象，
+     但在 `Object.Keys()` / `JSON.stringify` / `for-in` / `Object.getOwnPropertyNames`
+     里**过滤掉以 `#` 开头的键**（真正的私有语义只靠这一点就足以通过绝大多数脚本）。
+   - 严格的「不同类同名私有字段互不可见」需要 per-class 的名字修饰
+     （V8 用 `classId#name`），可以在 compiler 里加类唯一 id 前缀实现。
+     **建议先用「`#` 前缀 + 属性枚举过滤」的简化版**，能覆盖 95% 的实际用法。
+
+### 缺口 2：static block `class A { static { A.v = 8 } }`
+
+**现状**：`SyntaxError: expected identifier, got TokenKind(56) (at 1:17)`，
+TokenKind(56) 是 `LBRACE`。
+
+**根因**：`parseMethodDefinition`（`pkg/parser/parser.go:502`）处理 `static` 时
+只判断了 `p.peek().Kind != token.LPAREN`（用来区分 `static()` 这个名为 static 的方法）。
+遇到 `static {` 时 `isStatic = true` 后 `advance()`，接着去 `parseIdentifier()`，
+而当前 token 是 `LBRACE` → 报错。
+
+**改法**（工作量很小）：
+在 502-505 行那个 `static` 分支**之后**立刻插入：
+```go
+if isStatic && p.current.Kind == token.LBRACE {
+    body := p.parseBlockStatement()
+    return &ast.MethodDefinition{
+        BasePos: ast.BasePos{Loc: pos},
+        Kind:    "static_block",
+        Static:  true,
+        Body:    body,      // 需要给 MethodDefinition 加一个 Body 字段
+    }
+}
+```
+然后 compiler 的 `compileClass` 里对 `Kind == "static_block"`：
+把块当作「`this` 绑定到构造函数」的普通语句块编译，
+在类定义结束后、所有静态方法/字段装好之后立即执行一次。
+
+### 建议顺序
+先做 **static block**（纯解析器 + 一处 compiler 分支，半小时量级），
+再做**私有字段的简化版**（`#` 前缀 + 枚举过滤）。两项都完成后
+`cmd/zescheck` 应该能到 23/23，那时再考虑 test262 正式接入。

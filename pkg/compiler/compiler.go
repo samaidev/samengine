@@ -1107,6 +1107,22 @@ func (c *Compiler) compileClass(n *ast.ClassDeclaration) {
 			}
 		}
 	}
+	// Static initialisation blocks run in source order once the class body is
+	// built. Each one is compiled as a function and invoked with `this` bound
+	// to the constructor, so `this.x = ...` behaves like a real static block.
+	for _, method := range n.Body.Methods {
+		if method.Kind != "static_block" || method.Value == nil {
+			continue
+		}
+		// OP_CALL_METHOD expects [this, fn, args...] so `this` inside the
+		// block is the constructor itself, which is what the spec requires.
+		c.emit(bytecode.OP_LOAD_LOCAL, int32(slot), 0)
+		c.emit(bytecode.OP_LOAD_LOCAL, int32(slot), 0)
+		c.compileExpression(method.Value)
+		c.emit(bytecode.OP_CALL_METHOD, 0, 0)
+		c.emit(bytecode.OP_POP, 0, 0)
+	}
+
 	// Add instance fields to the prototype
 	for _, method := range n.Body.Methods {
 		if method.Static || method.Kind != "field" { continue }

@@ -296,6 +296,21 @@ func (b *BaselineCompiler) compileStep(ins bytecode.Instruction, entry *Baseline
 			return pc + 1
 		}
 
+	// i++ / i-- push the updated value. They are emitted for virtually every
+	// counted loop, so without them a loop body always bailed out to the
+	// interpreter on the first increment, which made the whole JIT a no-op.
+	case bytecode.OP_INC:
+		return func(bl *BaselineEntry, ctx *ExecContext) int {
+			ctx.Stack[ctx.SP-1] = value.Number(ctx.Stack[ctx.SP-1].ToNumber() + 1)
+			return pc + 1
+		}
+
+	case bytecode.OP_DEC:
+		return func(bl *BaselineEntry, ctx *ExecContext) int {
+			ctx.Stack[ctx.SP-1] = value.Number(ctx.Stack[ctx.SP-1].ToNumber() - 1)
+			return pc + 1
+		}
+
 	case bytecode.OP_LT:
 		return func(bl *BaselineEntry, ctx *ExecContext) int {
 			r := ctx.Stack[ctx.SP-1]

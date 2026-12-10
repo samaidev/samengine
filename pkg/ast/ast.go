@@ -362,11 +362,14 @@ func (b *ClassBody) nodeType() string { return "ClassBody" }
 
 type MethodDefinition struct {
 	BasePos
-	Kind   string // "method", "constructor", "get", "set", "field"
+	Kind   string // "method", "constructor", "get", "set", "field", "static_block"
 	Key    Expression
 	Value  *FunctionExpression
 	Static bool
 	Init   Expression // field initializer (for "field" kind), nil if none
+	// Body holds the statements of a "static_block" member (ES2022
+	// `static { ... }`); it is nil for every other kind.
+	Body *BlockStatement
 }
 
 func (m *MethodDefinition) nodeType() string { return "MethodDefinition" }

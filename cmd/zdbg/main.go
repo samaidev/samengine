@@ -9,20 +9,17 @@ import (
 func main() {
 	v := vm.New()
 	cases := []string{
-		`var a=[1,2,3].toSorted(); a.length`,
-		`var a=[1,2,3].toSorted(); a[0]`,
-		`var a=[1,2,3].toSorted(); Array.isArray(a)`,
-		`[1,2,3].toSorted().length`,
-		`[3,1,2].toSorted() + ""`,
-		`JSON.stringify([1,2,3])`,
-		`JSON.stringify([3,1,2].toSorted())`,
+		`class A{ static { A.v=8 } } A.v`,
+		`class A{ static x=1; static { A.x = A.x + 41 } } A.x`,
+		`class A{ static { this.k = "hi" } } A.k`,
+		`class A{ #p=1; get(){return this.#p} } new A().get()`,
 	}
 	for _, s := range cases {
 		r, err := v.Run(s)
 		if err != nil {
-			fmt.Printf("%-38s ERR %v\n", s, err)
+			fmt.Printf("%-46s ERR %v\n", s, err)
 			continue
 		}
-		fmt.Printf("%-38s => %s\n", s, r.String())
+		fmt.Printf("%-46s => %s\n", s, r.String())
 	}
 }

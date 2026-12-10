@@ -502,6 +502,21 @@ func (p *Parser) parseMethodDefinition() *ast.MethodDefinition {
 	if p.current.Kind == token.STATIC && p.peek().Kind != token.LPAREN {
 		isStatic = true
 		p.advance()
+		// Static initialisation block: `static { ... }`. There is no key and
+		// no parameter list, so it is parsed before the key logic below.
+		if p.current.Kind == token.LBRACE {
+			block := p.parseBlockStatement()
+			return &ast.MethodDefinition{
+				BasePos: ast.BasePos{Loc: pos},
+				Kind:    "static_block",
+				Key:     nil,
+				Value: &ast.FunctionExpression{
+					BasePos: ast.BasePos{Loc: pos},
+					Body:    block,
+				},
+				Static: true,
+			}
+		}
 	}
 
 	if p.current.Kind == token.IDENT && p.current.Value == "get" && p.peek().Kind != token.LPAREN {
