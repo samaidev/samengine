@@ -12,6 +12,24 @@ import (
 	"github.com/samaidev/samengine/pkg/value"
 )
 
+// numOf is ToNumber() with a fast path for values that are already numbers.
+// Anchoring arithmetic on this matters because ToNumber() is a switch over the
+// value tag: every loop iteration paid that dispatch even though essentially
+// all hot arithmetic operands are plain doubles.
+func numOf(v value.Value) float64 {
+	if v.IsNumber() {
+		return v.Number()
+	}
+	return v.ToNumber()
+}
+
+
+// Temporary tracing switches used while debugging the for-loop + call bug.
+var (
+	debugCall = false
+	debugAdd  = false
+)
+
 // genChannels holds the channels for generator pause/resume.
 type genChannels struct {
 	yieldChan  chan value.Value
@@ -790,6 +808,8 @@ func (i *Interpreter) execute() (value.Value, error) {
 			r := i.stack[i.sp]
 			i.sp--
 			l := i.stack[i.sp]
+			if debugAdd {
+				}
 			// If both are numbers, do numeric addition
 			if l.IsNumber() && r.IsNumber() {
 				if i.sp >= i.maxStack {
@@ -816,7 +836,7 @@ func (i *Interpreter) execute() (value.Value, error) {
 			if i.sp >= i.maxStack {
 				i.growStack()
 			}
-			i.stack[i.sp] = value.Number(l.ToNumber() - r.ToNumber())
+			i.stack[i.sp] = value.Number(numOf(l) - numOf(r))
 			i.sp++
 		case bytecode.OP_MUL:
 			i.sp--
@@ -826,7 +846,7 @@ func (i *Interpreter) execute() (value.Value, error) {
 			if i.sp >= i.maxStack {
 				i.growStack()
 			}
-			i.stack[i.sp] = value.Number(l.ToNumber() * r.ToNumber())
+			i.stack[i.sp] = value.Number(numOf(l) * numOf(r))
 			i.sp++
 		case bytecode.OP_DIV:
 			i.sp--
@@ -836,47 +856,47 @@ func (i *Interpreter) execute() (value.Value, error) {
 			if i.sp >= i.maxStack {
 				i.growStack()
 			}
-			i.stack[i.sp] = value.Number(l.ToNumber() / r.ToNumber())
+			i.stack[i.sp] = value.Number(numOf(l) / numOf(r))
 			i.sp++
 		case bytecode.OP_MOD:
 			r := i.pop()
 			l := i.pop()
-			i.push(value.Number(math.Mod(l.ToNumber(), r.ToNumber())))
+			i.push(value.Number(math.Mod(numOf(l), numOf(r))))
 		case bytecode.OP_EXP:
 			r := i.pop()
 			l := i.pop()
-			i.push(value.Number(math.Pow(l.ToNumber(), r.ToNumber())))
+			i.push(value.Number(math.Pow(numOf(l), numOf(r))))
 		case bytecode.OP_NEG:
 			v := i.pop()
-			i.push(value.Number(-v.ToNumber()))
+			i.push(value.Number(-numOf(v)))
 		case bytecode.OP_POS:
 			v := i.pop()
-			i.push(value.Number(v.ToNumber()))
+			i.push(value.Number(numOf(v)))
 
 		// --- Bitwise ---
 		case bytecode.OP_BITAND:
 			r := i.pop()
 			l := i.pop()
-			i.push(value.Number(float64(int32(l.ToNumber()) & int32(r.ToNumber()))))
+			i.push(value.Number(float64(int32(numOf(l)) & int32(numOf(r)))))
 		case bytecode.OP_BITOR:
 			r := i.pop()
 			l := i.pop()
-			i.push(value.Number(float64(int32(l.ToNumber()) | int32(r.ToNumber()))))
+			i.push(value.Number(float64(int32(numOf(l)) | int32(numOf(r)))))
 		case bytecode.OP_BITXOR:
 			r := i.pop()
 			l := i.pop()
-			i.push(value.Number(float64(int32(l.ToNumber()) ^ int32(r.ToNumber()))))
+			i.push(value.Number(float64(int32(numOf(l)) ^ int32(numOf(r)))))
 		case bytecode.OP_BITNOT:
 			v := i.pop()
-			i.push(value.Number(float64(^int32(v.ToNumber()))))
+			i.push(value.Number(float64(^int32(numOf(v)))))
 		case bytecode.OP_SHL:
 			r := i.pop()
 			l := i.pop()
-			i.push(value.Number(float64(int32(l.ToNumber()) << (uint32(r.ToNumber()) & 31))))
+			i.push(value.Number(float64(int32(numOf(l)) << (uint32(numOf(r)) & 31))))
 		case bytecode.OP_SHR:
 			r := i.pop()
 			l := i.pop()
-			i.push(value.Number(float64(int32(l.ToNumber()) >> (uint32(r.ToNumber()) & 31))))
+			i.push(value.Number(float64(int32(numOf(l)) >> (uint32(numOf(r)) & 31))))
 		case bytecode.OP_USHR:
 			r := i.pop()
 			l := i.pop()
@@ -1016,6 +1036,10 @@ func (i *Interpreter) execute() (value.Value, error) {
 				}
 				i.push(value.Undefined())
 				continue
+			}
+			if debugCall {
+				println("[CALL] fn=", i.currentFrame().fn.Name, "sp=", i.sp, "argCount=", argCount,
+					"stackBase=", i.currentFrame().stackBase)
 			}
 			// Compiler layout: [.., arg0, .., argN-1, callee]. The callee is pushed
 			// LAST, so it sits on top of the arguments. Both argsStart and

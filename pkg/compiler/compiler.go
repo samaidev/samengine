@@ -367,6 +367,15 @@ func (c *Compiler) compileVariableDeclaration(n *ast.VariableDeclaration) {
 // undefined at runtime. Scope.declare is idempotent, so calling this more
 // than once is harmless.
 func (c *Compiler) hoistFunctionDeclarations(stmts []ast.Statement) {
+	// At script top level declarations belong to the global object, so there is
+	// no local slot to reserve: compileFunctionDeclaration emits
+	// OP_STORE_GLOBAL for them and every reference goes through
+	// OP_LOAD_GLOBAL. Declaring a slot here anyway made the script reference
+	// its own functions through OP_LOAD_LOCAL while nested functions looked
+	// them up on the global object, where nothing had been stored.
+	if c.isScriptTopLevel() {
+		return
+	}
 	for _, stmt := range stmts {
 		fd, ok := stmt.(*ast.FunctionDeclaration)
 		if !ok || fd.Name == nil {
@@ -452,9 +461,20 @@ func (c *Compiler) compileFunctionDeclaration(n *ast.FunctionDeclaration) {
 	c.popScope()
 
 	idx := c.fn.AddConstant(subFn)
-	slot := c.currentScope().declare(n.Name.Name)
 	c.emit(bytecode.OP_PUSH_FUNC, idx, 0)
-	c.emit(bytecode.OP_STORE_LOCAL, int32(slot), 0)
+	// Top-level function declarations live on the global object, exactly like
+	// top-level `var`: a nested function resolves them through OP_LOAD_GLOBAL.
+	// Binding them to a script-local slot made every call between sibling
+	// top-level functions return undefined, because the callee looked the name
+	// up on the global object and found nothing there. That is what turned
+	// `for(...){ s = s + g(i) }` into NaN.
+	if c.isScriptTopLevel() {
+		nameIdx := c.emitString(c.privateKey(n.Name.Name))
+		c.emit(bytecode.OP_STORE_GLOBAL, nameIdx, 0)
+	} else {
+		slot := c.currentScope().declare(n.Name.Name)
+		c.emit(bytecode.OP_STORE_LOCAL, int32(slot), 0)
+	}
 }
 
 // compileBodyStatements compiles a statement list, dropping the expression
@@ -484,8 +504,26 @@ func (c *Compiler) compileStatementsPop(stmts []ast.Statement, keepFrom int) {
 
 func (c *Compiler) compileBlock(n *ast.BlockStatement) {
 	c.pushScope(false)
+	// A block keeps its last statement's value: `if (t) { a } else { b }` and
+	// similar forms consume it. Loop bodies are the one place where that value
+	// is dead and would leak a slot per iteration, so they use
+	// compileLoopBody instead of relying on this.
 	c.compileBodyStatements(n.Body)
 	c.popScope()
+}
+
+// compileLoopBody compiles a loop body whose value is discarded. Keeping the
+// last expression statement's value here leaked one evaluation-stack slot per
+// iteration, which walked the operands of the next ADD out of reach and made
+// `for(...){ s = s + f(i) }` produce NaN.
+func (c *Compiler) compileLoopBody(stmt ast.Statement) {
+	if blk, ok := stmt.(*ast.BlockStatement); ok {
+		c.pushScope(false)
+		c.compileStatementsPop(blk.Body, len(blk.Body))
+		c.popScope()
+		return
+	}
+	c.compileStatementsPop([]ast.Statement{stmt}, 1)
 }
 
 func (c *Compiler) compileIf(n *ast.IfStatement) {
@@ -538,7 +576,7 @@ func (c *Compiler) compileWhile(n *ast.WhileStatement) {
 	btIdx := len(c.breakTargets) - 1
 	c.compileExpression(n.Test)
 	jumpEnd := c.emit(bytecode.OP_JUMP_IF_FALSE, 0, 0)
-	c.compileStatement(n.Body)
+	c.compileLoopBody(n.Body)
 	c.emit(bytecode.OP_JUMP, int32(loopStart), 0)
 	for _, jmpPC := range c.continueTargets[ctIdx] {
 		c.fn.Patch(jmpPC, int32(loopStart))
@@ -561,7 +599,7 @@ func (c *Compiler) compileDoWhile(n *ast.DoWhileStatement) {
 	ctIdx := len(c.continueTargets) - 1
 	c.breakTargets = append(c.breakTargets, nil)
 	btIdx := len(c.breakTargets) - 1
-	c.compileStatement(n.Body)
+	c.compileLoopBody(n.Body)
 	testPC := c.fn.CurrentPC()
 	for _, jmpPC := range c.continueTargets[ctIdx] {
 		c.fn.Patch(jmpPC, int32(testPC))
@@ -594,7 +632,7 @@ func (c *Compiler) compileFor(n *ast.ForStatement) {
 	if n.Test != nil {
 		c.compileExpression(n.Test)
 		jumpEnd := c.emit(bytecode.OP_JUMP_IF_FALSE, 0, 0)
-		c.compileStatement(n.Body)
+		c.compileLoopBody(n.Body)
 		// continue target is the update expression, not loopStart
 		continuePC = c.fn.CurrentPC()
 		for _, jmpPC := range c.continueTargets[ctIdx] {
@@ -607,7 +645,7 @@ func (c *Compiler) compileFor(n *ast.ForStatement) {
 		c.emit(bytecode.OP_JUMP, int32(loopStart), 0)
 		c.fn.Patch(jumpEnd, int32(c.fn.CurrentPC()))
 	} else {
-		c.compileStatement(n.Body)
+		c.compileLoopBody(n.Body)
 		continuePC = c.fn.CurrentPC()
 		for _, jmpPC := range c.continueTargets[ctIdx] {
 			c.fn.Patch(jmpPC, int32(continuePC))
