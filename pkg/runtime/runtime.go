@@ -1414,6 +1414,10 @@ func NewRealm() *Realm {
 			n := args[0].ToNumber()
 			return value.Bool(!math.IsNaN(n) && !math.IsInf(n, 0))
 		}))
+	r.Global.Properties["NaN"] = value.Number(math.NaN())
+	r.Global.Properties["Infinity"] = value.Number(math.Inf(1))
+	r.Global.Properties["undefined"] = value.Undefined()
+	r.Global.Properties["globalThis"] = value.ObjectVal(r.Global)
 	r.Global.Properties["console"] = value.ObjectVal(func() *value.Object {
 		c := value.NewObject()
 		c.Properties["log"] = value.FunctionVal(value.NewFunction("log",

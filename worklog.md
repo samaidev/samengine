@@ -222,3 +222,24 @@ cd samengine && /usr/bin/go test ./... -count=1 -timeout 60s
 - 199 测试通过 ✅
 - Phase 3 全部 16 个功能通过 ✅
 - Phase 4 开始：goja 兼容接口扩展
+
+## 2025-12-10: Symbol.iterator + spread iterator + switch default fix
+
+### 修复内容
+
+#### 1. Symbol.iterator 支持
+**问题**: `for...of` 和 `OP_SPREAD` 只查找 `__iterator` 属性，不支持 `Symbol.iterator`
+**修复**: 在 `FOR_OF_NEXT` 和 `OP_SPREAD` 中添加 `Symbol.iterator` key 查找（`Symbol(N)` 格式）
+
+#### 2. OP_SPREAD 迭代器协议支持
+**问题**: `[...generator()]` 不工作，`OP_SPREAD` 只支持数组
+**修复**: `OP_SPREAD` 现在支持迭代器协议——查找 `Symbol.iterator`/`__iterator`，获取迭代器，调用 `next()` 直到 `done`
+
+#### 3. switch default 修复
+**问题**: `switch(5){case 1:1;break; default:0}` 返回 5 而非 0
+**根因**: switch case 中的 ExpressionStatement 不 POP，导致栈上多出值
+**修复**: 在 `compileSwitch` 中为每个 case consequent 的 ExpressionStatement 添加 POP
+
+### 测试结果
+- 198/198 测试通过 ✅
+- 新增功能：自定义迭代器、generator 迭代器、spread 迭代器、switch default
