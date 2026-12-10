@@ -590,6 +590,9 @@ func (o *Object) HasOwn(name string) bool {
 		_, ok := o.Properties[name]
 		return ok
 	}
+	if o.HiddenClass != nil && o.HiddenClass.SlotFor(name) >= 0 {
+		return true
+	}
 	_, ok := o.Properties[name]
 	return ok
 }
