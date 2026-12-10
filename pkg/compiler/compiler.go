@@ -557,6 +557,23 @@ func (c *Compiler) compileDestructuring(pattern ast.Expression) {
 			c.emit(bytecode.OP_PUSH_FLOAT, c.emitFloat(float64(i)), 0)
 			c.emit(bytecode.OP_GET_ELEMENT, 0, 0)
 			switch val := elem.(type) {
+			case *ast.AssignmentExpression:
+				// Array destructuring with default: [a = 10, b = 20]
+				// val.Left is the identifier, val.Right is the default
+				if ident, ok := val.Left.(*ast.Identifier); ok {
+					slot, ok2 := c.currentScope().resolve(ident.Name)
+					if !ok2 {
+						slot = c.currentScope().declare(ident.Name)
+					}
+					c.emit(bytecode.OP_DUP, 0, 0)
+					jumpNotUndef := c.emit(bytecode.OP_JUMP_IF_NOT_UNDEF, 0, 0)
+					c.emit(bytecode.OP_POP, 0, 0)
+					c.compileExpression(val.Right)
+					c.fn.Patch(jumpNotUndef, int32(c.fn.CurrentPC()))
+					c.emit(bytecode.OP_STORE_LOCAL, int32(slot), 0)
+				} else {
+					c.emit(bytecode.OP_POP, 0, 0)
+				}
 			case *ast.Identifier:
 				slot, ok2 := c.currentScope().resolve(val.Name)
 				if !ok2 {
@@ -632,6 +649,25 @@ func (c *Compiler) compileSwitch(n *ast.SwitchStatement) {
 	c.breakTargets = c.breakTargets[:btIdx]
 }
 
+func (c *Compiler) compileClassExpr(n *ast.ClassExpression) {
+	// Compile as class declaration, then load the result back onto the stack
+	c.compileClass(&ast.ClassDeclaration{
+		Name:       n.Name,
+		SuperClass: n.SuperClass,
+		Body:       n.Body,
+	})
+	// compileClass stores the class in a local slot; reload it onto the stack
+	if n.Name != nil {
+		if slot, ok := c.currentScope().resolve(n.Name.Name); ok {
+			c.emit(bytecode.OP_LOAD_LOCAL, int32(slot), 0)
+		}
+	} else {
+		if slot, ok := c.currentScope().resolve("__anon_class__"); ok {
+			c.emit(bytecode.OP_LOAD_LOCAL, int32(slot), 0)
+		}
+	}
+}
+
 func (c *Compiler) compileClass(n *ast.ClassDeclaration) {
 	// Handle extends: compile super class and store in a slot
 	prevSuperSlot := c.superSlot
@@ -640,7 +676,11 @@ func (c *Compiler) compileClass(n *ast.ClassDeclaration) {
 		c.superSlot = c.currentScope().declare("__super__")
 		c.emit(bytecode.OP_STORE_LOCAL, int32(c.superSlot), 0)
 	}
-	subFn := bytecode.NewFunction(n.Name.Name, 0)
+	className := ""
+	if n.Name != nil {
+		className = n.Name.Name
+	}
+	subFn := bytecode.NewFunction(className, 0)
 	subFn.SelfSlot = -1
 	c.pushScope(true)
 	prevFn := c.fn
@@ -700,7 +740,12 @@ func (c *Compiler) compileClass(n *ast.ClassDeclaration) {
 	protoIdx := c.emitString("prototype")
 	c.emit(bytecode.OP_SET_PROPERTY, protoIdx, 0)
 	c.emit(bytecode.OP_POP, 0, 0)
-	slot := c.currentScope().declare(n.Name.Name)
+	var slot int
+	if n.Name != nil {
+		slot = c.currentScope().declare(n.Name.Name)
+	} else {
+		slot = c.currentScope().declare("__anon_class__")
+	}
 	c.emit(bytecode.OP_STORE_LOCAL, int32(slot), 0)
 	// If extends, set up prototype chain: B.prototype.__proto__ = A.prototype
 	if n.SuperClass != nil {
@@ -784,6 +829,8 @@ func (c *Compiler) compileExpression(node ast.Expression) {
 		}
 	case *ast.YieldExpression:
 		c.compileYield(n)
+	case *ast.ClassExpression:
+		c.compileClassExpr(n)
 	case *ast.TemplateLiteral:
 		c.compileTemplateLiteral(n)
 	case *ast.ArrayExpression:

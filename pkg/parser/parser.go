@@ -644,6 +644,27 @@ func (p *Parser) parseVariableDeclarationNoSemi() *ast.VariableDeclaration {
 		declarator.Init = p.parseAssignmentExpression()
 	}
 	decl.Declarations = append(decl.Declarations, declarator)
+	// Handle comma-separated declarations: var i=0, j=10
+	for p.current.Kind == token.COMMA {
+		p.advance()
+		var name2 ast.Expression
+		if p.current.Kind == token.LBRACKET {
+			name2 = p.parseArrayPattern()
+		} else if p.current.Kind == token.LBRACE {
+			name2 = p.parseObjectPattern()
+		} else {
+			name2 = p.parseIdentifier()
+		}
+		declarator2 := &ast.VariableDeclarator{
+			BasePos: ast.BasePos{Loc: p.pos()},
+			Name:    name2,
+		}
+		if p.current.Kind == token.ASSIGN {
+			p.advance()
+			declarator2.Init = p.parseAssignmentExpression()
+		}
+		decl.Declarations = append(decl.Declarations, declarator2)
+	}
 	return decl
 }
 
@@ -957,18 +978,25 @@ func (p *Parser) parseArrayPattern() *ast.ArrayPattern {
 			pattern.Rest = p.parseIdentifier()
 			break // rest must be last
 		}
+		var elem ast.Expression
 		if p.current.Kind == token.LBRACE {
-			pattern.Elements = append(pattern.Elements, p.parseObjectPattern())
+			elem = p.parseObjectPattern()
 		} else if p.current.Kind == token.LBRACKET {
-			pattern.Elements = append(pattern.Elements, p.parseArrayPattern())
+			elem = p.parseArrayPattern()
 		} else {
-			pattern.Elements = append(pattern.Elements, p.parseIdentifier())
+			elem = p.parseIdentifier()
 		}
 		if p.current.Kind == token.ASSIGN {
-			// Default value - skip for now, just consume
+			// Default value: wrap in AssignmentExpression
 			p.advance()
-			p.parseAssignmentExpression()
+			defaultVal := p.parseAssignmentExpression()
+			elem = &ast.AssignmentExpression{
+				Left:     elem,
+				Operator: "=",
+				Right:    defaultVal,
+			}
 		}
+		pattern.Elements = append(pattern.Elements, elem)
 		if !p.accept(token.COMMA) {
 			break
 		}

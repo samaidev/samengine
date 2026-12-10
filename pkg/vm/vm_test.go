@@ -1226,6 +1226,27 @@ func TestArrayFromWithMap(t *testing.T) {
 	if r.String() != "2,4,6" { t.Errorf("got %v, want 2,4,6", r.String()) }
 }
 
+func TestArrayDestructuringDefault(t *testing.T) {
+	v := New()
+	r, err := v.Run(`var [a=10, b=20] = [1]; a + "," + b`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.String() != "1,20" { t.Errorf("got %v, want 1,20", r.String()) }
+}
+
+func TestForLoopCommaInit(t *testing.T) {
+	v := New()
+	r, err := v.Run(`var s=0; for(var i=0,j=10; i<3; i++,j--) { s += i*j } s`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.Number() != 25 { t.Errorf("got %v, want 25", r.Number()) }
+}
+
+func TestClassExpression(t *testing.T) {
+	v := New()
+	r, err := v.Run(`typeof class {}`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.String() != "function" { t.Errorf("got %v, want function", r.String()) }
+}
+
 func TestReflectGet(t *testing.T) {
 	v := New()
 	r, err := v.Run(`var obj = { a: 1, b: 2 };
