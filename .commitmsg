@@ -1,28 +1,23 @@
-perf: 2.4x faster property reads (monomorphic value cache)
+perf+fix: frame pool, top-level hoisting, async fn expressions
 
-Property read went from 1.07us to 0.45us per access.
+Performance:
+- Frame pooling: acquireFrame/releaseFrame reuse Frame + locals slice;
+  Run, CallFunction and OP_CALL all go through the pool. releaseFrame does
+  NOT wipe locals (that would break closures capturing frame slots).
+  fn call 9.72us -> 6.15us (1.58x)
+- Native call args zero-copy: args = stack slice instead of make+copy
 
-Two problems in OP_GET_PROPERTY:
-1. The inline cache was dead code. It keyed on o.HiddenClass.ID and read
-   o.Slots, but Object.Set only maintains Slots for objects that explicitly
-   opted into slot storage, and nothing ever does, so o.Slots stayed empty
-   and the cache never hit.
-2. After o.Get() walked the prototype chain and missed, the interpreter ran a
-   second full prototype walk looking for getters. That repeated traversal
-   doubled the cost of the common "property is on the object" case.
+Correctness:
+- Hoist top-level function declarations (compile_entry.go): every top-level
+  FunctionDeclaration is compiled and bound before any other statement runs.
+  Fixes mutual recursion (isEven/isOdd forward reference returned undefined).
+- async function expressions: parser now sets IsAsync on
+  `var f = async function(){}`; compiler propagates subFn.IsAsync in
+  compileFunctionExpression; OP_PUSH_FUNC copies IsAsync/IsArrow into the
+  runtime value.Function.
+  `typeof (async function(){})()` is now "object" (was "number").
+- await on a non-Promise value continues synchronously and await on a
+  resolved Promise yields its value (verified v5 / v9).
 
-Changes:
-- inlineCacheSlot gained Valid + Value. The cache now stores the resolved
-  property *value* keyed by hidden class ID, so a repeated read on a
-  same-shaped object returns straight from the cache and skips both the map
-  lookup and the prototype walk. Reads that come from an own property also
-  populate the cache on first use.
-- The second prototype walk only looks for getters and no longer re-runs
-  proto.Get() (o.Get already covered the chain).
-
-Correctness verified against monomorphic and polymorphic reads, shape
-changes, delete-then-read, prototype methods, getters (including a getter
-hit right after a cached plain property), array length, string length,
-nested objects and missing properties.
-
-All VM / lexer / module / gojaapi tests still pass.
+Tests: 6 new regression tests (hoisting, frame pool closures, deep call
+chain, async fn expr, await non-promise, await promise). All PASS.

@@ -2107,3 +2107,49 @@ func TestPromiseNew(t *testing.T) {
 	if err != nil { t.Fatalf("error: %v", err) }
 	if r.Number() != 99 { t.Errorf("got %v, want 99", r.Number()) }
 }
+
+
+// Async/await + function hoisting regression tests (framepool session).
+func TestMutualRecursionHoisting(t *testing.T) {
+	v := New()
+	r, err := v.Run(`function isEven(n){ return n===0 ? true : isOdd(n-1) }
+		function isOdd(n){ return n===0 ? false : isEven(n-1) } isEven(10)`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.String() != "true" { t.Errorf("got %v, want true", r.String()) }
+}
+
+func TestClosureFramePool(t *testing.T) {
+	v := New()
+	r, err := v.Run(`function mk(){ var c=0; return function(){ c++; return c } }
+		var a=mk(), b=mk(); a(); a(); a(); b()`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.Number() != 1 { t.Errorf("got %v, want 1", r.Number()) }
+}
+
+func TestDeepCallChain(t *testing.T) {
+	v := New()
+	r, err := v.Run(`function c(x){return x*3} function b(x){ return c(x+1) } function a(y){ return b(y+1) } a(0)`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.Number() != 6 { t.Errorf("got %v, want 6", r.Number()) }
+}
+
+func TestAsyncFunctionExpression(t *testing.T) {
+	v := New()
+	r, err := v.Run(`var f = async function(){ return 1 }; typeof f()`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.String() != "object" { t.Errorf("got %v, want object", r.String()) }
+}
+
+func TestAwaitNonPromise(t *testing.T) {
+	v := New()
+	r, err := v.Run(`var o="none"; async function f(){ var x = await 5; o = "v"+x } f(); o`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.String() != "v5" { t.Errorf("got %v, want v5", r.String()) }
+}
+
+func TestAwaitPromise(t *testing.T) {
+	v := New()
+	r, err := v.Run(`var o="none"; async function f(){ var x = await Promise.resolve(9); o = "v"+x } f(); o`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.String() != "v9" { t.Errorf("got %v, want v9", r.String()) }
+}
