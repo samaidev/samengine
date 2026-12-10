@@ -441,9 +441,11 @@ func (b *BaselineCompiler) compileStep(ins bytecode.Instruction, entry *Baseline
 
 	case bytecode.OP_LOAD_GLOBAL:
 		return func(bl *BaselineEntry, ctx *ExecContext) int {
-			// Global lookup needs the interpreter's global map, which the JIT
-			// context does not carry: refuse the whole function instead of
-			// emitting a step that would leave the stack unbalanced.
+			// Lookup needs the interpreter's global map, which ExecContext does
+			// not carry. Signal a fallback (-2) rather than returning pc+1 with
+			// nothing pushed: an empty step silently unbalances the evaluation
+			// stack, so a function reading a global would produce a wrong result
+			// with no fallback at all.
 			return -2
 		}
 
