@@ -47,13 +47,25 @@ func (r *Realm) newArrayWithProto(elements []value.Value) value.Value {
 
 
 // NewRealm creates a new JavaScript realm with all built-in objects.
+// preallocProps gives an object's property map room for n entries up front.
+// NewRealm fills its built-ins by writing Properties directly (280 assignments
+// across the file); letting each one grow the map incrementally costs a map
+// bucket allocation every few keys, which showed up as the dominant allocation
+// source when constructing a realm (608 allocs / 122 KB per realm).
+func preallocProps(o *value.Object, n int) *value.Object {
+	if o != nil && o.Properties == nil {
+		o.Properties = make(map[string]value.Value, n)
+	}
+	return o
+}
+
 func NewRealm() *Realm {
 	r := &Realm{}
-	r.Global = value.NewObject()
+	r.Global = preallocProps(value.NewObject(), 48)
 	r.Global.Class = "global"
 
 	// Create Object.prototype and Object constructor
-	r.Object = value.NewObject()
+	r.Object = preallocProps(value.NewObject(), 40)
 	r.Object.Class = "Function"
 	r.Object.IsCallable = true
 	objectProto := value.NewObject()
@@ -420,7 +432,7 @@ func NewRealm() *Realm {
 	r.Array = value.NewObject()
 	r.Array.Class = "Function"
 	r.Array.IsCallable = true
-	arrayProto := value.NewObject()
+	arrayProto := preallocProps(value.NewObject(), 40)
 	arrayProto.Class = "Array"
 	arrayProto.IsArray = true
 	r.ArrayProto = arrayProto
@@ -969,7 +981,7 @@ func NewRealm() *Realm {
 		}
 		return value.String(args[0].ToString())
 	}
-	stringProto := value.NewObject()
+	stringProto := preallocProps(value.NewObject(), 32)
 	stringProto.Class = "String"
 	r.String.Set("prototype", value.ObjectVal(stringProto))
 	stringProto.Properties["charAt"] = value.FunctionVal(value.NewFunction("charAt",
@@ -1258,7 +1270,7 @@ func NewRealm() *Realm {
 		}))
 
 	// Number constructor
-	r.Number = value.NewObject()
+	r.Number = preallocProps(value.NewObject(), 24)
 	r.Number.Class = "Function"
 	r.Number.IsCallable = true
 	r.Number.Properties["MAX_SAFE_INTEGER"] = value.Number(9007199254740991)
@@ -1406,7 +1418,7 @@ func NewRealm() *Realm {
 	r.SyntaxError = makeErrorConstructor("SyntaxError")
 
 	// Math object
-	r.Math = value.NewObject()
+	r.Math = preallocProps(value.NewObject(), 48)
 	r.Math.Class = "Math"
 	r.Math.Properties["PI"] = value.Number(math.Pi)
 	r.Math.Properties["E"] = value.Number(math.E)
@@ -1793,7 +1805,7 @@ func NewRealm() *Realm {
 	}())
 
 	// Map constructor
-	mapProto := value.NewObject()
+	mapProto := preallocProps(value.NewObject(), 16)
 	mapProto.Class = "Map"
 	mapProto.Properties["set"] = value.FunctionVal(value.NewFunction("set",
 		func(this value.Value, args []value.Value) value.Value {
@@ -2006,7 +2018,7 @@ func NewRealm() *Realm {
 	r.Global.Properties["Map"] = mapCtorFn
 
 	// Set constructor
-	setProto := value.NewObject()
+	setProto := preallocProps(value.NewObject(), 16)
 	setProto.Class = "Set"
 	setProto.Properties["add"] = value.FunctionVal(value.NewFunction("add",
 		func(this value.Value, args []value.Value) value.Value {
@@ -2329,7 +2341,7 @@ func NewRealm() *Realm {
 
 
 	// --- Symbol ---
-	symbolCtor := value.NewObject()
+	symbolCtor := preallocProps(value.NewObject(), 12)
 	symbolCtor.Class = "Function"
 	symbolCtor.IsCallable = true
 	symbolCtor.Properties["for"] = value.FunctionVal(value.NewFunction("for",

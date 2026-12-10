@@ -438,6 +438,10 @@ type Object struct {
 	// deleted marks names that were removed after a slot was assigned;
 	// the hidden class is immutable so the tombstone lives on the object.
 	deleted map[string]struct{}
+	// slotsOnly marks a literal filled exclusively through slots. While it
+	// is set, Properties/PropertyOrder lag behind Slots and are rebuilt by
+	// syncProps on first read.
+	slotsOnly bool
 }
 
 // ProxyData holds the handler and target for a Proxy object.
@@ -500,6 +504,46 @@ func NewObject() *Object {
 	}
 }
 
+// NewObjectSized creates an object prepared for a literal with n keys.
+//
+// Shape-precomputed literals fill nothing but Slots, so the property map is
+// left nil and the object is marked slotsOnly: whatever reads Properties or
+// PropertyOrder later rebuilds them from the hidden class once. That removes
+// a map allocation (plus its bucket array) from every object literal.
+func NewObjectSized(n int) *Object {
+	o := &Object{
+		Class:       "Object",
+		Extensible:  true,
+		HiddenClass: RootHiddenClass,
+	}
+	if n > 0 {
+		o.Slots = make([]Value, 0, n)
+		o.slotsOnly = true
+	} else {
+		o.Properties = make(map[string]Value)
+	}
+	return o
+}
+
+// NewObjectLiteral creates the backing object for an object literal whose
+// key set is known at compile time. Unlike NewObject it deliberately leaves
+// Properties nil: OP_INIT_PROP fills Slots directly and syncProps builds the
+// map (and the key order) only if the program ever reads them. Skipping the
+// map here removes one allocation plus one map bucket array per literal,
+// which dominated GC cost in allocation-heavy loops.
+func NewObjectLiteral(n int) *Object {
+	o := &Object{
+		Class:       "Object",
+		Extensible:  true,
+		HiddenClass: RootHiddenClass,
+	}
+	if n > 0 {
+		o.Slots = make([]Value, 0, n)
+		o.slotsOnly = true
+	}
+	return o
+}
+
 // NewArray creates a new array object.
 func NewArray(elements []Value) *Object {
 	o := NewObject()
@@ -513,6 +557,20 @@ func NewArray(elements []Value) *Object {
 func (o *Object) Get(name string) (Value, bool) {
 	if o == nil {
 		return Undefined(), false
+	}
+	if o.slotsOnly {
+		// Slots may answer without building the map.
+		if o.HiddenClass != nil {
+			if slot := o.HiddenClass.SlotFor(name); slot >= 0 && slot < len(o.Slots) {
+				if o.deletedProps == nil {
+					return o.Slots[slot], true
+				}
+				if _, gone := o.deletedProps[name]; !gone {
+					return o.Slots[slot], true
+				}
+			}
+		}
+		o.syncProps()
 	}
 	if o.IsArray {
 		if idx, err := strconv.Atoi(name); err == nil && idx >= 0 && idx < len(o.ArrayData) {
@@ -542,9 +600,14 @@ func (o *Object) Get(name string) (Value, bool) {
 
 // Set sets a property.
 func (o *Object) Set(name string, v Value) {
+	// A literal filled through slots may not have a map yet.
+	o.syncProps()
 	if o == nil {
 		return
 	}
+	// A literal keeps its data in slots only; materialise the map before any
+	// branch below reads or writes it.
+	o.syncProps()
 	if !o.Extensible {
 		// Frozen object: check if property already exists
 		if _, ok := o.Properties[name]; !ok {
@@ -607,10 +670,55 @@ func (o *Object) Set(name string, v Value) {
 		}
 		o.Slots[slot] = v
 	}
+	if o.Properties == nil {
+		o.Properties = make(map[string]Value, 8)
+	}
 	if _, exists := o.Properties[name]; !exists {
 		o.PropertyOrder = append(o.PropertyOrder, name)
 	}
 	o.Properties[name] = v
+}
+
+// SyncProps flushes the slot view of a fresh literal into the Properties map
+// (and the key order). Safe to call on any object.
+func (o *Object) SyncProps() { o.syncProps() }
+
+// syncProps materialises Properties/PropertyOrder from the hidden class chain
+// for an object that was filled through Slots only.
+func (o *Object) syncProps() {
+	if !o.slotsOnly {
+		if o.Properties == nil {
+			o.Properties = make(map[string]Value)
+		}
+		return
+	}
+	o.slotsOnly = false
+	if o.HiddenClass == nil {
+		if o.Properties == nil {
+			o.Properties = make(map[string]Value)
+		}
+		return
+	}
+	names := o.HiddenClass.PropertyNames
+	if o.Properties == nil {
+		o.Properties = make(map[string]Value, len(names))
+	}
+	o.PropertyOrder = o.PropertyOrder[:0]
+	for i, n := range names {
+		if o.deletedProps != nil {
+			if _, gone := o.deletedProps[n]; gone {
+				continue
+			}
+		}
+		var v Value
+		if i < len(o.Slots) {
+			v = o.Slots[i]
+		} else {
+			v = Undefined()
+		}
+		o.Properties[n] = v
+		o.PropertyOrder = append(o.PropertyOrder, n)
+	}
 }
 
 // HasOwn checks if the object has an own property.
@@ -627,6 +735,7 @@ func (o *Object) HasOwn(name string) bool {
 		if idx, err := strconv.Atoi(name); err == nil && idx >= 0 && idx < len(o.ArrayData) {
 			return true
 		}
+		o.syncProps()
 		_, ok := o.Properties[name]
 		return ok
 	}
@@ -656,6 +765,7 @@ func (o *Object) Delete(name string) bool {
 	if o == nil {
 		return false
 	}
+	o.syncProps()
 	if _, ok := o.Properties[name]; !ok {
 		return true
 	}
@@ -678,6 +788,7 @@ func (o *Object) Delete(name string) bool {
 
 // Keys returns own property keys.
 func (o *Object) Keys() []string {
+	o.syncProps()
 	if o.IsArray {
 		keys := make([]string, 0, len(o.ArrayData)+len(o.Properties))
 		for i := range o.ArrayData {
@@ -820,9 +931,16 @@ func (f *Function) AsObject() *Object {
 // NewFunction creates a native function.
 func NewFunction(name string, native func(this Value, args []Value) Value) *Function {
 	return &Function{
-		Name:     name,
-		Native:   native,
-		IsNative: true,
+		Name:       name,
+		Native:     native,
+		IsNative:   true,
 		Properties: make(map[string]Value),
 	}
 }
+
+// IsSlotsOnly reports whether the Properties map still lags behind Slots.
+func (o *Object) IsSlotsOnly() bool { return o.slotsOnly }
+
+// MarkSlotsOnly tells the object that its slots are authoritative and that
+// Properties/PropertyOrder have not been filled in yet.
+func (o *Object) MarkSlotsOnly() { o.slotsOnly = true }

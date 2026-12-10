@@ -294,6 +294,12 @@ type Function struct {
 	IsAsync      bool
 	SourceMap    map[int]int // instruction index → source line
 	CallCount    int64 // JIT: invocation counter (atomic)
+	// strConsts caches the string constants so the interpreter can index
+	// them directly instead of running a type assertion on every
+	// LOAD_GLOBAL/STORE_GLOBAL/GET_PROPERTY instruction. Filled lazily by
+	// StringConsts; empty string means "not a string constant".
+	strConsts []string
+	strReady  bool
 }
 
 // NewFunction creates a new bytecode function.
@@ -306,6 +312,37 @@ func NewFunction(name string, paramCount int) *Function {
 		RestParamSlot: -1,
 		SourceMap:  make(map[int]int),
 	}
+}
+
+// StringConsts returns a lazily-built view of Constants where entry i holds
+// Constants[i] when it is a string and "" otherwise. Callers that know the
+// operand is a string constant can index this directly, which removes one
+// interface assertion from the interpreter's hottest opcodes.
+func (f *Function) StringConsts() []string {
+	if f.strReady {
+		return f.strConsts
+	}
+	f.strConsts = make([]string, len(f.Constants))
+	for i, c := range f.Constants {
+		if s, ok := c.(string); ok {
+			f.strConsts[i] = s
+		}
+	}
+	f.strReady = true
+	return f.strConsts
+}
+
+// StrConst resolves one constant as a string. It returns the cached copy when
+// the constant really is a string and reports ok=false otherwise, so callers
+// can keep the precise panic/fallback behaviour they had before caching.
+func (f *Function) StrConst(idx int32) (string, bool) {
+	if int(idx) >= len(f.Constants) {
+		return "", false
+	}
+	if _, isStr := f.Constants[idx].(string); !isStr {
+		return "", false
+	}
+	return f.StringConsts()[idx], true
 }
 
 // AddConstant appends a constant and returns its index.

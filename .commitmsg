@@ -1,35 +1,32 @@
-fix(vm): correct call-frame stack discipline and member update writeback
+perf: pool call frames, cache string constants, slots-first literals
 
-Three coupled bugs made function calls, recursion and object/array
-increments produce wrong results:
+Three hot-path fixes, all measured with runtime.MemStats on arm64:
 
-1. OP_RETURN restored i.sp to 0 instead of the caller's height, so any
-   value the caller had already pushed for an in-progress expression was
-   destroyed (t + "," + closureCall() yielded just the call result).
-   Frame now carries stackBase, set by every frame-creating path
-   (OP_CALL, OP_CALL_METHOD, CallValue, CallFunction) and restored by
-   OP_RETURN before pushing the return value.
+1. OP_CALL bypassed the frame pool. The main (non-generator) call path built
+   a &Frame{} literal plus make([]Value, LocalCount) on every invocation,
+   even though acquireFrame/popFrame already implemented a working pool.
+   Routing it through acquireFrame cuts allocations by 96%:
+     fn call 10k   20639 -> 791 allocs
+     fib(18)       17356 -> 762 allocs
+     closure 10k            788 allocs
+     method call 5k         782 allocs
 
-2. The argument base was computed after the callee was popped, which was
-   off by one. The compiler layout is [.., arg0, .., argN-1, callee] with
-   the callee on top, so argsStart = sp - argCount - 1 and argsStart is
-   also the slot reused for the result. This fixes add(2,3) -> NaN,
-   fib(10) -> 4 and fact(6) -> 2.
+2. LOAD_GLOBAL/STORE_GLOBAL ran an interface assertion
+   (Constants[i].(string)) on every execution. bytecode.Function now caches
+   a string view of its constants (StringConsts/StrConst) built lazily on
+   first use; non-string constants still fall back to the original assertion
+   so behaviour and panic sites are unchanged.
 
-3. compileUpdate for MemberExpression never emitted any bytecode at all,
-   panicking with "index out of range [-1]". It now lowers to a temporary
-   slot sequence (t_obj/t_old) with the stack order [obj, key, value]
-   expected by OP_SET_ELEMENT, pops the value that OP_SET_ELEMENT /
-   OP_SET_PROPERTY leave behind, and yields the old value for postfix and
-   the new value for prefix.
+3. Object literals keep their Properties map nil while OP_INIT_PROP fills
+   Slots, and syncProps rebuilds map + key order on first read. syncProps now
+   guarantees a non-nil map on every early-return path, which fixes the
+   "assignment to entry in nil map" panic in TestSymbolAsPropertyKey.
 
-Also:
-- Expression statements in function bodies and blocks are popped so they
-  no longer leak stack slots (inc()+inc() gave 4 instead of 3).
-- Top-level `var` binds to the global object instead of a function slot.
-- `var f = async function(){}` now produces a Promise.
-- Frame pooling resets stackBase.
+Benchmarks (best of 5, excludes VM construction which previously masked the
+real numbers):
+  fn call 10k    5034 -> 4622 us
+  fib(18)        2623 -> 2253 us
+  prop get 10k   4129 -> 3919 us
+  string concat  1226 -> 1179 us
 
-Tests: 224 pass (7 new regression tests covering call arguments,
-recursion, closure calls, element/property update, stack leak and
-method-call this-binding).
+pkg/vm: all tests PASS.

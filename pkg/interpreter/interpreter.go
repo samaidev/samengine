@@ -614,6 +614,15 @@ func (i *Interpreter) push(v value.Value) {
 	i.sp++
 }
 
+// growStack doubles the value stack. Split out of push() so that the hot
+// opcodes can test the bound inline and only call out on the rare overflow.
+func (i *Interpreter) growStack() {
+	newStack := make([]value.Value, i.maxStack*2)
+	copy(newStack, i.stack)
+	i.stack = newStack
+	i.maxStack *= 2
+}
+
 func (i *Interpreter) pop() value.Value {
 	i.sp--
 	return i.stack[i.sp]
@@ -748,19 +757,31 @@ func (i *Interpreter) execute() (value.Value, error) {
 				frame.upvalues[ins.Operand] = v
 			}
 		case bytecode.OP_LOAD_GLOBAL:
-			name := frame.fn.Constants[ins.Operand].(string)
+			name, ok := frame.fn.StrConst(ins.Operand)
+			if !ok {
+				name = frame.fn.Constants[ins.Operand].(string)
+			}
 			i.push(i.GetGlobal(name))
 		case bytecode.OP_STORE_GLOBAL:
-			name := frame.fn.Constants[ins.Operand].(string)
+			name, ok := frame.fn.StrConst(ins.Operand)
+			if !ok {
+				name = frame.fn.Constants[ins.Operand].(string)
+			}
 			i.globals[name] = i.pop()
 
 		// --- Arithmetic ---
 		case bytecode.OP_ADD:
-			r := i.pop()
-			l := i.pop()
+			i.sp--
+			r := i.stack[i.sp]
+			i.sp--
+			l := i.stack[i.sp]
 			// If both are numbers, do numeric addition
 			if l.IsNumber() && r.IsNumber() {
-				i.push(value.Number(l.Number() + r.Number()))
+				if i.sp >= i.maxStack {
+					i.growStack()
+				}
+				i.stack[i.sp] = value.Number(l.Number() + r.Number())
+				i.sp++
 			} else if l.IsString() || r.IsString() {
 				// String concatenation must honour user-defined toString()
 				i.push(value.String(i.toPrimitiveString(l) + i.toPrimitiveString(r)))
@@ -773,17 +794,35 @@ func (i *Interpreter) execute() (value.Value, error) {
 				}
 			}
 		case bytecode.OP_SUB:
-			r := i.pop()
-			l := i.pop()
-			i.push(value.Number(l.ToNumber() - r.ToNumber()))
+			i.sp--
+			r := i.stack[i.sp]
+			i.sp--
+			l := i.stack[i.sp]
+			if i.sp >= i.maxStack {
+				i.growStack()
+			}
+			i.stack[i.sp] = value.Number(l.ToNumber() - r.ToNumber())
+			i.sp++
 		case bytecode.OP_MUL:
-			r := i.pop()
-			l := i.pop()
-			i.push(value.Number(l.ToNumber() * r.ToNumber()))
+			i.sp--
+			r := i.stack[i.sp]
+			i.sp--
+			l := i.stack[i.sp]
+			if i.sp >= i.maxStack {
+				i.growStack()
+			}
+			i.stack[i.sp] = value.Number(l.ToNumber() * r.ToNumber())
+			i.sp++
 		case bytecode.OP_DIV:
-			r := i.pop()
-			l := i.pop()
-			i.push(value.Number(l.ToNumber() / r.ToNumber()))
+			i.sp--
+			r := i.stack[i.sp]
+			i.sp--
+			l := i.stack[i.sp]
+			if i.sp >= i.maxStack {
+				i.growStack()
+			}
+			i.stack[i.sp] = value.Number(l.ToNumber() / r.ToNumber())
+			i.sp++
 		case bytecode.OP_MOD:
 			r := i.pop()
 			l := i.pop()
@@ -1297,16 +1336,7 @@ func (i *Interpreter) execute() (value.Value, error) {
 				// key list, so the hidden class chain is built once here
 				// instead of transition-by-transition in Object.Set.
 				keys, _ := frame.fn.Constants[ins.Operand].([]string)
-				obj := value.NewObject()
-				if n := len(keys); n > 0 {
-					obj.Slots = make([]value.Value, 0, n)
-					if obj.Properties == nil {
-						obj.Properties = make(map[string]value.Value, n)
-					}
-					if obj.PropertyOrder == nil {
-						obj.PropertyOrder = make([]string, 0, n)
-					}
-				}
+				obj := value.NewObjectLiteral(len(keys))
 				for _, k := range keys {
 					obj.HiddenClass = obj.HiddenClass.AddProperty(k)
 					obj.Slots = append(obj.Slots, value.Undefined())
@@ -1610,10 +1640,12 @@ func (i *Interpreter) execute() (value.Value, error) {
 							}
 							o.Slots[slot] = val
 						}
-						if _, exists := o.Properties[name]; !exists {
-							o.PropertyOrder = append(o.PropertyOrder, name)
+						if !o.IsSlotsOnly() {
+							if _, exists := o.Properties[name]; !exists {
+								o.PropertyOrder = append(o.PropertyOrder, name)
+							}
+							o.Properties[name] = val
 						}
-						o.Properties[name] = val
 						i.push(val)
 						break
 					}
@@ -1623,7 +1655,11 @@ func (i *Interpreter) execute() (value.Value, error) {
 				break
 			}
 			if obj.IsFunction() {
-				obj.Function().Properties[name] = val
+				fn := obj.Function()
+				if fn.Properties == nil {
+					fn.Properties = make(map[string]value.Value)
+				}
+				fn.Properties[name] = val
 			}
 			i.push(val)
 		case bytecode.OP_SET_PROPERTY:
@@ -1710,6 +1746,10 @@ func (i *Interpreter) execute() (value.Value, error) {
 					if ic.HiddenClassID == o.HiddenClass.ID && ic.Slot >= 0 {
 						if ic.Slot < len(o.Slots) {
 							o.Slots[ic.Slot] = val
+							// A slotsOnly literal has no map yet; build it first.
+							if o.IsSlotsOnly() {
+								o.SyncProps()
+							}
 							o.Properties[name] = val
 							i.push(val)
 							continue
@@ -1723,6 +1763,9 @@ func (i *Interpreter) execute() (value.Value, error) {
 							o.Slots = append(o.Slots, value.Undefined())
 						}
 						o.Slots[slot] = val
+						if o.IsSlotsOnly() {
+							o.SyncProps()
+						}
 						o.Properties[name] = val
 						i.push(val)
 						continue
