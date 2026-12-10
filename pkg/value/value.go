@@ -426,6 +426,18 @@ type Object struct {
 	// Native is set on callable objects (built-in constructors such as
 	// String / Number / Boolean / Object) so CallValue can invoke them.
 	Native func(this Value, args []Value) Value
+	// HadDeletes marks an object that lost at least one property. The
+	// hidden class still lists removed names, so slot lookups can only be
+	// trusted for shapes that were never mutated this way.
+	HadDeletes bool
+	// deletedProps remembers names removed from the shape. Hidden classes
+	// are shared between objects, so a delete cannot rewrite them; the set
+	// lets HasOwn/SlotFor-driven lookups report the key as gone.
+	deletedProps map[string]struct{}
+
+	// deleted marks names that were removed after a slot was assigned;
+	// the hidden class is immutable so the tombstone lives on the object.
+	deleted map[string]struct{}
 }
 
 // ProxyData holds the handler and target for a Proxy object.
@@ -461,6 +473,23 @@ func NewProxy(target *Object, handler *Object) *Object {
 	return o
 }
 
+// MarkDeleted records that `name` was removed from this object.
+func (o *Object) MarkDeleted(name string) {
+	if o.deletedProps == nil {
+		o.deletedProps = make(map[string]struct{}, 4)
+	}
+	o.deletedProps[name] = struct{}{}
+}
+
+// IsDeleted reports whether `name` was removed from this object.
+func (o *Object) IsDeleted(name string) bool {
+	if o.deletedProps == nil {
+		return false
+	}
+	_, gone := o.deletedProps[name]
+	return gone
+}
+
 // NewObject creates a new empty object.
 func NewObject() *Object {
 	return &Object{
@@ -494,8 +523,9 @@ func (o *Object) Get(name string) (Value, bool) {
 			return Number(float64(len(o.ArrayData))), true
 		}
 	}
-	// Fast path: HiddenClass slot lookup
-	if o.HiddenClass != nil && len(o.Slots) > 0 {
+	// Fast path: HiddenClass slot lookup. Skip it once a property has been
+	// removed, because the shape still lists the deleted name.
+	if !o.HadDeletes && o.HiddenClass != nil && len(o.Slots) > 0 {
 		if slot := o.HiddenClass.SlotFor(name); slot >= 0 && slot < len(o.Slots) {
 			return o.Slots[slot], true
 		}
@@ -583,6 +613,11 @@ func (o *Object) HasOwn(name string) bool {
 	if o == nil {
 		return false
 	}
+	if o.deletedProps != nil {
+		if _, gone := o.deletedProps[name]; gone {
+			return false
+		}
+	}
 	if o.IsArray {
 		if idx, err := strconv.Atoi(name); err == nil && idx >= 0 && idx < len(o.ArrayData) {
 			return true
@@ -590,7 +625,7 @@ func (o *Object) HasOwn(name string) bool {
 		_, ok := o.Properties[name]
 		return ok
 	}
-	if o.HiddenClass != nil && o.HiddenClass.SlotFor(name) >= 0 {
+	if !o.HadDeletes && o.HiddenClass != nil && o.HiddenClass.SlotFor(name) >= 0 {
 		return true
 	}
 	_, ok := o.Properties[name]
@@ -619,6 +654,7 @@ func (o *Object) Delete(name string) bool {
 	if _, ok := o.Properties[name]; !ok {
 		return true
 	}
+	o.HadDeletes = true
 	delete(o.Properties, name)
 	for i, p := range o.PropertyOrder {
 		if p == name {
@@ -645,7 +681,16 @@ func (o *Object) Keys() []string {
 		keys = append(keys, o.PropertyOrder...)
 		return keys
 	}
-	return o.PropertyOrder
+	if o.deletedProps == nil {
+		return o.PropertyOrder
+	}
+	out := make([]string, 0, len(o.PropertyOrder))
+	for _, k := range o.PropertyOrder {
+		if _, gone := o.deletedProps[k]; !gone {
+			out = append(out, k)
+		}
+	}
+	return out
 }
 
 // HiddenClass represents V8-style hidden classes for object shape optimization.

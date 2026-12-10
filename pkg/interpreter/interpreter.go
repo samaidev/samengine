@@ -1366,7 +1366,7 @@ func (i *Interpreter) execute() (value.Value, error) {
 					continue
 				}
 				// Inline cache fast path
-				if o.HiddenClass != nil && !o.IsArray && ins.ICSlot >= 0 {
+				if o.HiddenClass != nil && !o.IsArray && ins.ICSlot > 0 {
 					ic := i.icSlot(ins.ICSlot)
 					if ic.HiddenClassID == o.HiddenClass.ID && ic.Slot >= 0 && ic.Slot < len(o.Slots) {
 						i.push(o.Slots[ic.Slot])
@@ -1707,7 +1707,7 @@ func (i *Interpreter) execute() (value.Value, error) {
 					continue
 				}
 				// Inline cache fast path
-				if o.HiddenClass != nil && !o.IsArray && ins.ICSlot >= 0 {
+				if o.HiddenClass != nil && !o.IsArray && ins.ICSlot > 0 {
 					ic := i.icSlot(ins.ICSlot)
 					if ic.HiddenClassID == o.HiddenClass.ID && ic.Slot >= 0 {
 						if ic.Slot < len(o.Slots) {
@@ -1796,6 +1796,7 @@ func (i *Interpreter) execute() (value.Value, error) {
 						}
 					}
 					delete(p.Target.Properties, name)
+					p.Target.MarkDeleted(name)
 					i.push(value.Bool(true))
 					continue
 				}
@@ -1808,6 +1809,12 @@ func (i *Interpreter) execute() (value.Value, error) {
 						break
 					}
 				}
+				if o.HiddenClass != nil {
+					if slot := o.HiddenClass.SlotFor(name); slot >= 0 && slot < len(o.Slots) {
+						o.Slots[slot] = value.Undefined()
+					}
+				}
+				o.MarkDeleted(name)
 				i.push(value.Bool(existed))
 			} else {
 				i.push(value.Bool(true))
@@ -1839,6 +1846,7 @@ func (i *Interpreter) execute() (value.Value, error) {
 						}
 					}
 					delete(p.Target.Properties, keyStr)
+					p.Target.MarkDeleted(keyStr)
 					i.push(value.Bool(true))
 					continue
 				}
@@ -1850,6 +1858,14 @@ func (i *Interpreter) execute() (value.Value, error) {
 						break
 					}
 				}
+				// Slot lookup answers HasOwn/'in', so the slot must be cleared
+				// too or the key keeps reporting as present after delete.
+				if o.HiddenClass != nil {
+					if slot := o.HiddenClass.SlotFor(keyStr); slot >= 0 && slot < len(o.Slots) {
+						o.Slots[slot] = value.Undefined()
+					}
+				}
+				o.MarkDeleted(keyStr)
 				i.push(value.Bool(existed))
 			} else {
 				i.push(value.Bool(true))

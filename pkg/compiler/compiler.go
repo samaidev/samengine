@@ -24,6 +24,7 @@ type Compiler struct {
 	icCounter   int32
 	tempCounter int
 	superSlot    int // slot for parent class in class with extends
+	boundFnStack []map[*ast.FunctionDeclaration]bool
 }
 
 // Scope tracks variable bindings in a lexical scope.
@@ -359,6 +360,21 @@ func (c *Compiler) hoistFunctionDeclarations(stmts []ast.Statement) {
 	}
 }
 
+// boundFnMark records that a prologue already emitted fd's value.
+func (c *Compiler) boundFnMark(fd *ast.FunctionDeclaration) {
+	if n := len(c.boundFnStack); n > 0 {
+		c.boundFnStack[n-1][fd] = true
+	}
+}
+
+// boundFnHas reports whether the innermost body already bound fd.
+func (c *Compiler) boundFnHas(fd *ast.FunctionDeclaration) bool {
+	if n := len(c.boundFnStack); n > 0 {
+		return c.boundFnStack[n-1][fd]
+	}
+	return false
+}
+
 func (c *Compiler) compileFunctionDeclaration(n *ast.FunctionDeclaration) {
 	subFn := bytecode.NewFunction(n.Name.Name, len(n.Params))
 	subFn.IsGenerator = n.IsGenerator
@@ -397,7 +413,17 @@ func (c *Compiler) compileFunctionDeclaration(n *ast.FunctionDeclaration) {
 		c.emit(bytecode.OP_REST_COLLECT, int32(restSlot), 0)
 	}
 	c.hoistFunctionDeclarations(n.Body.Body)
+	// Bind every hoisted declaration before the first statement runs, so
+	// calling a function above its declaration works (JS semantics).
+	c.boundFnStack = append(c.boundFnStack, make(map[*ast.FunctionDeclaration]bool))
+	for _, stmt := range n.Body.Body {
+		if fd, ok := stmt.(*ast.FunctionDeclaration); ok && fd.Name != nil {
+			c.compileFunctionDeclaration(fd)
+			c.boundFnMark(fd)
+		}
+	}
 	c.compileStatementsPop(n.Body.Body, len(n.Body.Body))
+	c.boundFnStack = c.boundFnStack[:len(c.boundFnStack)-1]
 	c.emit(bytecode.OP_RETURN_UNDEF, 0, 0)
 	c.fn = prevFn
 	c.stringPool = prevStringPool
@@ -425,6 +451,9 @@ func (c *Compiler) compileBodyStatements(stmts []ast.Statement) {
 // at an index below keepFrom (keepFrom = len(stmts) means pop them all).
 func (c *Compiler) compileStatementsPop(stmts []ast.Statement, keepFrom int) {
 	for i, stmt := range stmts {
+		if fd, ok := stmt.(*ast.FunctionDeclaration); ok && c.boundFnHas(fd) {
+			continue
+		}
 		c.compileStatement(stmt)
 		if i < keepFrom {
 			if _, isExpr := stmt.(*ast.ExpressionStatement); isExpr {
@@ -2068,9 +2097,16 @@ func (c *Compiler) compileFunctionExpression(n *ast.FunctionExpression) {
 		subFn.RestParamCount = len(n.Params)
 		c.emit(bytecode.OP_REST_COLLECT, int32(restSlot), 0)
 	}
+	c.hoistFunctionDeclarations(n.Body.Body)
+	c.boundFnStack = append(c.boundFnStack, make(map[*ast.FunctionDeclaration]bool))
 	for _, stmt := range n.Body.Body {
-		c.compileStatement(stmt)
+		if fd, ok := stmt.(*ast.FunctionDeclaration); ok && fd.Name != nil {
+			c.compileFunctionDeclaration(fd)
+			c.boundFnMark(fd)
+		}
 	}
+	c.compileStatementsPop(n.Body.Body, len(n.Body.Body))
+	c.boundFnStack = c.boundFnStack[:len(c.boundFnStack)-1]
 	c.emit(bytecode.OP_RETURN_UNDEF, 0, 0)
 	c.fn = prevFn
 	c.stringPool = prevStringPool
