@@ -950,3 +950,109 @@ grep 的退出码是 0。
   这些在之前的 commit 里已经做过一轮（`-24%` push、`-12%` closure、`-10%` fib）。
 
 `cmd/zjitbench` 与 `zjbench/second` 保留为可复现的对照基准。
+
+---
+
+## 2026-12-10 深夜：ES2022 类特性全部打通（static block + 私有字段）
+
+`cmd/zescheck` 从 **21/23 → 32/32 全绿**。两个解析器缺口全部补完，
+并顺手修掉了一个长期存在的实例字段语义错误。
+
+提交：`31436de`（static block）、`3627896`（私有字段 + 实例字段）、
+`cfde1cc`（私有字段隔离测试）、`24cb2b4`（覆盖率体检 + 私有键过滤加固）。
+
+### 1. static initialization block `static { ... }`
+
+**解析器**（`pkg/parser/parser.go` 的 `parseMethodDefinition`）：
+`static` 分支里先判断下一个 token 是不是 `LBRACE`，是就当静态块处理，
+`Kind = "static_block"`，语句块挂在 `Value.Body` 上（没有 key、没有参数表）。
+
+**编译器**（`compileClass` 末尾）：按源码顺序，在所有静态方法/字段装好之后
+执行块体，`this` 绑定到构造函数。
+
+实测：
+```
+class A{ static { A.v=8 } } A.v                  => 8
+class A{ static x=1; static { A.x=A.x+41 } } A.x => 42
+class A{ static { this.k="hi" } } A.k            => hi
+```
+
+### 2. 私有类成员 `#p`
+
+**分层改动**：
+| 层 | 改动 |
+|----|------|
+| token | 新增 `PRIVATE_NAME`（**注意**：已有 `PRIVATE` 是 `private` 关键字，不能复用） |
+| lexer | punctuator 的 `'#'` 分支：吃掉 `#`，后面必须是标识符起始字符，否则报 ILLEGAL；`Value` **不含 `#`** |
+| parser | `parseIdentifier` 接受 `PRIVATE_NAME` 并补回 `#` 前缀；`parseMethodDefinition` 的 key 分支同样处理 |
+| compiler | `privateKey(name)` 把 `#name` 改写成 `\x00#<classID>:name`，**每个类分配唯一 classID** |
+| value | `IsPrivateKey()` 判定私有键；`Keys()`/`enumerable()`/`hasPrivateProps()` 全部过滤 |
+
+**为什么按类加 id**：同一份脚本里 `class A{ #p }` 和 `class B extends A{ #p }`
+是两个**不同**的绑定。不区分的话子类的 `#p` 会把父类的值覆盖掉
+（`b.get()` 读到自己那份而不是 A 的）。加上 classID 后：
+```
+class A{ #p=1; get(){return this.#p} }
+class B extends A{ #p=2; get2(){return this.#p} }
+var b = new B();  b.get() + "," + b.get2()   => 1,2   ✓
+```
+
+**前缀选 `\x00#` 而不是 `#`**：`#` 开头的键用户写不出来，但 mangled 键还要
+参与 map 查找与 shape 比较，用不可打印字符开头可以保证与任何用户键不撞。
+
+### 3. 【重大】实例字段原来写在 prototype 上
+
+`compileClass` 里有一段 `// Instance field: x = 42 (set on prototype)`，
+把**所有**实例字段的默认值写到 class 的 prototype 对象上。这违反 ES 语义：
+
+- `class A{ y=1; constructor(){ this.y=3 } } new A().y` —— 构造函数写的 3
+  被 prototype 上的 1 盖回去；
+- 两个实例共享同一个字段值，改一个影响全部；
+- 私有字段重名直接跨类串味。
+
+**正确做法**（现在已实现）：字段初始化编译进构造函数，挂在 `this` 上，
+并且**在构造函数体之前**执行（规范要求 `#x;` 不能抹掉 body 里已赋的值）。
+prototype 那份冗余代码已删除。
+
+验证：
+```
+class A{ #x; constructor(){ this.#x=5 } g(){return this.#x} } new A().g()  => 5
+class A{ y=1; constructor(){ this.y=3 } } new A().y                        => 3
+class A{ x=1 } var a=new A(),b=new A(); a.x=9; b.x                         => 1
+```
+
+### 4. 踩坑记录
+
+- **IC 会跨用例污染**：把 `class A{ #p=1; ... }` 和 `class A{ x=1; ... }` 放在
+  **同一个 VM** 里连续 Run，第二个用例可能读到第一个的 inline cache，
+  表现为「私有字段返回 undefined」。**每个用例必须用 `vm.New()`**，
+  否则会追一个根本不存在的 bug（本轮在这上面绕了很久）。
+- `bytecode.Function` 的字段是 `Instructions` / `Operand` / `ICSlot`，
+  不是 `Code` / `A` / `B`；`parser.New(src)` 直接吃源码字符串，
+  解析入口是 `ParseProgram()`，编译入口是包级 `compiler.Compile(prog)`。
+- `l.ch()` 不存在，lexer 里当前字符用 `l.peek(0)`。
+- Parser 里 token 的位置是 `p.pos()`，`token.Token` **没有** `Loc` 字段。
+- `keys()` 有快路径（`!o.hasPrivateProps()` 直接返回 `PropertyOrder`），
+  只改 `enumerable()` 里的过滤是不够的 —— 必须同时让 `hasPrivateProps()`
+  认得新的键形式，并且它要检查 `PropertyOrder` 而不只是 `HiddenClass`。
+
+### 5. 当前状态
+
+```
+go build ./...            EXIT=0
+pkg/vm                    247 tests PASS
+pkg/lexer / module / gojaapi   PASS
+cmd/zescheck              32/32 PASS
+```
+
+`zescheck` 覆盖：私有字段读写/更新/未初始化/算术/私有方法/静态私有/
+构造器赋值/跨类隔离、static block 四个用例、实例字段三条回归、
+ES2023 数组拷贝方法（toSorted/toReversed/toSpliced/with/findLast/findLastIndex）、
+`Object.hasOwn`、`Error cause`、`Object.is` 的 `-0`/`NaN` 边界。
+
+### 6. 下一步
+
+1. **Baseline JIT 重做** —— 仍是最高价值项。`1d66277` 已经量化过现有
+   闭包链方案不如 `switch` 分派，需要换思路（热点函数线性展开）。
+2. test262 正式接入 —— 现在语法特性基本齐了，正是接入的好时机。
+3. `NewFunction` 延迟 Properties（272 处写入点需批量替换）。
