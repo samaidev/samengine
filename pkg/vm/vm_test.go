@@ -2153,3 +2153,43 @@ func TestAwaitPromise(t *testing.T) {
 	if err != nil { t.Fatalf("error: %v", err) }
 	if r.String() != "v9" { t.Errorf("got %v, want v9", r.String()) }
 }
+
+
+// TestFunctionHoistingMutualRecursion verifies that top-level function
+// declarations are bound before any statement runs, so mutually recursive
+// functions can call each other regardless of declaration order.
+func TestFunctionHoistingMutualRecursion(t *testing.T) {
+	v := New()
+	r, err := v.Run(`function isEven(n){ return n===0 ? true : isOdd(n-1) }
+		function isOdd(n){ return n===0 ? false : isEven(n-1) }
+		isEven(10) ? "even" : "odd"`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.String() != "even" { t.Errorf("got %q, want \"even\"", r.String()) }
+
+	v2 := New()
+	r2, err := v2.Run(`function a(x){ return b(x)+1 }
+		function b(x){ return x*2 }
+		a(5)`)
+	if err != nil { t.Fatalf("forward ref error: %v", err) }
+	if r2.Number() != 11 { t.Errorf("forward ref got %v, want 11", r2.Number()) }
+}
+
+
+// TestClosureAcrossRepeatedCalls guards the frame pool: reusing interpreter
+// frames must not leak locals between calls or break captured boxes.
+func TestClosureAcrossPooledFrames(t *testing.T) {
+	v := New()
+	r, err := v.Run(`function mk(){ var c=0; return function(){ c++; return c } }
+		var a=mk(), b=mk(); a(); a(); a(); var x=a(); x + "," + b()`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.String() != "4,1" { t.Errorf("got %q, want \"4,1\"", r.String()) }
+}
+
+// TestRecursionLocalIsolation guards the frame pool: recursive calls must not
+// clobber the caller's locals.
+func TestRecursionPooledFrameIsolation(t *testing.T) {
+	v := New()
+	r, err := v.Run(`function f(n){ var x = n*2; if(n>0){ f(n-1) } return x } f(3)`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r.Number() != 6 { t.Errorf("got %v, want 6", r.Number()) }
+}

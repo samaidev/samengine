@@ -66,10 +66,11 @@ func (i *Interpreter) drainMicrotasks() {
 			} else if fn.Closure != nil {
 				if bf, ok := fn.Closure.Bytecode.(*bytecode.Function); ok {
 					newFrame := &Frame{
-						fn:      bf,
-						pc:      0,
-						locals:  make([]value.Value, bf.LocalCount),
-						thisVal: value.Undefined(),
+						fn:        bf,
+						pc:        0,
+						locals:    make([]value.Value, bf.LocalCount),
+						thisVal:   value.Undefined(),
+						stackBase: i.sp,
 					}
 					if bf.ParamCount > 0 {
 						newFrame.locals[0] = mt.arg
@@ -121,6 +122,10 @@ type Frame struct {
 	upvBoxes   []*value.UpvalueBox
 	localBoxes map[int]*value.UpvalueBox
 	argCount   int
+	// stackBase is the interpreter stack height of the caller at the moment
+	// this frame was entered. OP_RETURN restores i.sp to it so values pushed
+	// earlier in the caller's expression are preserved.
+	stackBase int
 }
 
 // handlerEntry tracks a try/catch handler.
@@ -342,6 +347,7 @@ func (i *Interpreter) CallValue(fn value.Value, this value.Value, args ...value.
 	if f.Closure != nil {
 		if bf, ok := f.Closure.Bytecode.(*bytecode.Function); ok {
 			newFrame := i.acquireFrame(bf)
+			newFrame.stackBase = i.sp
 			newFrame.pc = 0
 			newFrame.thisVal = this
 			newFrame.argCount = len(args)
@@ -533,14 +539,47 @@ func (i *Interpreter) pushFrame(f *Frame) {
 }
 
 func (i *Interpreter) popFrame() {
+	if i.frameIdx > 0 {
+		f := i.frames[i.frameIdx]
+		i.frames[i.frameIdx] = nil
+		i.frameIdx--
+		if f != nil && len(i.framePool) < 64 {
+			i.framePool = append(i.framePool, f)
+		}
+		return
+	}
 	i.frames[i.frameIdx] = nil
 	i.frameIdx--
 }
 
 func (i *Interpreter) acquireFrame(fn *bytecode.Function) *Frame {
+	var f *Frame
+	if n := len(i.framePool); n > 0 {
+		f = i.framePool[n-1]
+		i.framePool = i.framePool[:n-1]
+		f.fn = fn
+		f.pc = 0
+		f.thisVal = value.Undefined()
+		f.upvalues = nil
+		f.upvBoxes = nil
+		f.localBoxes = nil
+		f.argCount = 0
+		f.stackBase = 0
+		if cap(f.locals) < fn.LocalCount {
+			f.locals = make([]value.Value, fn.LocalCount)
+		} else {
+			f.locals = f.locals[:fn.LocalCount]
+			for k := range f.locals {
+				f.locals[k] = value.Undefined()
+			}
+		}
+		return f
+	}
 	return &Frame{
-		fn:     fn,
-		locals: make([]value.Value, fn.LocalCount),
+		fn:        fn,
+		locals:    make([]value.Value, fn.LocalCount),
+		thisVal:   value.Undefined(),
+		stackBase: 0,
 	}
 }
 
@@ -902,6 +941,7 @@ func (i *Interpreter) execute() (value.Value, error) {
 							pc:      0,
 							locals:  make([]value.Value, bf.LocalCount),
 							thisVal: value.Undefined(),
+							stackBase: i.sp,
 						}
 						for j := 0; j < bf.ParamCount && j < len(args); j++ {
 							newFrame.locals[j] = args[j]
@@ -924,9 +964,15 @@ func (i *Interpreter) execute() (value.Value, error) {
 				i.push(value.Undefined())
 				continue
 			}
+			// Stack layout at a call: [.., callee, arg0, .., argN-1] with sp just
+			// past the last argument. calleePos is where the callee lives; it is
+			// reused for the return value so the caller's stack ends up exactly
+			// as it was before the call, plus the result.
+			// Compiler layout: [.., arg0, .., argN-1, callee] -- the callee is
+			// pushed LAST and therefore sits on top of the arguments.
+			argsStart := i.sp - argCount - 1
+			calleePos := argsStart
 			callee := i.pop()
-			// Args are on stack at [sp-argCount, sp)
-			argsStart := i.sp - argCount
 			if !callee.IsFunction() {
 				i.sp = argsStart
 				i.push(value.Undefined())
@@ -967,6 +1013,7 @@ func (i *Interpreter) execute() (value.Value, error) {
 						pc:      0,
 						locals:  make([]value.Value, bf.LocalCount),
 						thisVal: value.Undefined(),
+						stackBase: calleePos,
 					}
 					for j := 0; j < bf.ParamCount && j < argCount; j++ {
 						newFrame.locals[j] = i.stack[argsStart+j]
@@ -984,7 +1031,7 @@ func (i *Interpreter) execute() (value.Value, error) {
 							newFrame.locals[bf.RestParamSlot] = value.ObjectVal(restArr)
 						}
 					}
-					i.sp = argsStart
+					i.sp = calleePos
 					if bf.SelfSlot >= 0 && bf.SelfSlot < len(newFrame.locals) {
 						newFrame.locals[bf.SelfSlot] = callee
 					}
@@ -1039,6 +1086,7 @@ func (i *Interpreter) execute() (value.Value, error) {
 							continue
 						}
 						newFrame := i.acquireFrame(bf)
+						newFrame.stackBase = i.sp
 						newFrame.pc = 0
 						newFrame.thisVal = thisVal
 						newFrame.argCount = len(args)
@@ -1110,6 +1158,7 @@ func (i *Interpreter) execute() (value.Value, error) {
 			if fn.Closure != nil {
 				if bf, ok := fn.Closure.Bytecode.(*bytecode.Function); ok {
 					newFrame := i.acquireFrame(bf)
+					newFrame.stackBase = thisIdx
 					newFrame.pc = 0
 					newFrame.thisVal = thisVal
 					newFrame.argCount = argCount
@@ -1202,6 +1251,7 @@ func (i *Interpreter) execute() (value.Value, error) {
 				return v, nil
 			}
 			isAsync := frame.fn.IsAsync
+			base := frame.stackBase
 			i.popFrame()
 			if i.frameIdx < 0 || (i.returnFrameIdx >= 0 && i.frameIdx <= i.returnFrameIdx) {
 				if isAsync {
@@ -1209,6 +1259,9 @@ func (i *Interpreter) execute() (value.Value, error) {
 				}
 				return v, nil
 			}
+			// Restore the caller's stack height so values it pushed before the
+			// call survive (e.g. the left operand of a+','+f()).
+			i.sp = base
 			if isAsync {
 				i.push(wrapInPromise(v, i))
 			} else {
@@ -1223,6 +1276,7 @@ func (i *Interpreter) execute() (value.Value, error) {
 				return value.Undefined(), nil
 			}
 			isAsync := frame.fn.IsAsync
+			base := frame.stackBase
 			i.popFrame()
 			if i.frameIdx < 0 || (i.returnFrameIdx >= 0 && i.frameIdx <= i.returnFrameIdx) {
 				if isAsync {
@@ -1230,6 +1284,7 @@ func (i *Interpreter) execute() (value.Value, error) {
 				}
 				return value.Undefined(), nil
 			}
+			i.sp = base
 			if isAsync {
 				i.push(wrapInPromise(value.Undefined(), i))
 			} else {

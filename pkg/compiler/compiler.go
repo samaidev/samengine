@@ -1,6 +1,7 @@
 package compiler
 
 import (
+	"strconv"
 	"fmt"
 
 	"github.com/samaidev/samengine/pkg/ast"
@@ -21,6 +22,7 @@ type Compiler struct {
 	labelStack      []string          // current labels
 	pendingLabel    string            // label waiting to bind to the next loop
 	icCounter   int32
+	tempCounter int
 	superSlot    int // slot for parent class in class with extends
 }
 
@@ -295,6 +297,12 @@ func (c *Compiler) compileStatement(node ast.Statement) {
 	}
 }
 
+// isScriptTopLevel reports whether emission currently happens at the outermost
+// script scope (not inside a function or block).
+func (c *Compiler) isScriptTopLevel() bool {
+	return len(c.scopes) == 1 && c.fn != nil && c.fn.Name == "<main>"
+}
+
 func (c *Compiler) compileVariableDeclaration(n *ast.VariableDeclaration) {
 	for _, d := range n.Declarations {
 		if d.Name == nil && d.Init != nil {
@@ -306,6 +314,14 @@ func (c *Compiler) compileVariableDeclaration(n *ast.VariableDeclaration) {
 			continue
 		}
 		if ident, ok := d.Name.(*ast.Identifier); ok {
+			if c.isScriptTopLevel() {
+				if d.Init != nil {
+					c.compileExpression(d.Init)
+					nameIdx := c.emitString(ident.Name)
+					c.emit(bytecode.OP_STORE_GLOBAL, nameIdx, 0)
+				}
+				continue
+			}
 			slot := c.currentScope().declareVar(ident.Name)
 			if d.Init != nil {
 				c.compileExpression(d.Init)
@@ -381,9 +397,7 @@ func (c *Compiler) compileFunctionDeclaration(n *ast.FunctionDeclaration) {
 		c.emit(bytecode.OP_REST_COLLECT, int32(restSlot), 0)
 	}
 	c.hoistFunctionDeclarations(n.Body.Body)
-	for _, stmt := range n.Body.Body {
-		c.compileStatement(stmt)
-	}
+	c.compileStatementsPop(n.Body.Body, len(n.Body.Body))
 	c.emit(bytecode.OP_RETURN_UNDEF, 0, 0)
 	c.fn = prevFn
 	c.stringPool = prevStringPool
@@ -398,11 +412,31 @@ func (c *Compiler) compileFunctionDeclaration(n *ast.FunctionDeclaration) {
 	c.emit(bytecode.OP_STORE_LOCAL, int32(slot), 0)
 }
 
+// compileBodyStatements compiles a statement list, dropping the expression
+// value of every non-final expression statement. Those values are otherwise
+// never consumed and leak stack slots, which made later ADD/MUL opcodes read
+// stale numbers (inc()+inc() evaluated to 4 instead of 3). The final statement
+// keeps its value because `Compile` uses it as the script result.
+func (c *Compiler) compileBodyStatements(stmts []ast.Statement) {
+	c.compileStatementsPop(stmts, len(stmts)-1)
+}
+
+// compileStatementsPop compiles the list and pops every expression statement
+// at an index below keepFrom (keepFrom = len(stmts) means pop them all).
+func (c *Compiler) compileStatementsPop(stmts []ast.Statement, keepFrom int) {
+	for i, stmt := range stmts {
+		c.compileStatement(stmt)
+		if i < keepFrom {
+			if _, isExpr := stmt.(*ast.ExpressionStatement); isExpr {
+				c.emit(bytecode.OP_POP, 0, 0)
+			}
+		}
+	}
+}
+
 func (c *Compiler) compileBlock(n *ast.BlockStatement) {
 	c.pushScope(false)
-	for _, stmt := range n.Body {
-		c.compileStatement(stmt)
-	}
+	c.compileBodyStatements(n.Body)
 	c.popScope()
 }
 
@@ -1372,6 +1406,70 @@ func (c *Compiler) compileUpdate(n *ast.UpdateExpression) {
 				c.emit(bytecode.OP_DEC, 0, 0)
 			}
 			c.emit(bytecode.OP_STORE_GLOBAL, nameIdx, 0)
+		}
+		return
+	}
+	// obj.prop++ / obj[expr]++ — this path previously emitted no bytecode at
+	// all, which desynchronised the stack and panicked the interpreter.
+	// Lower through temp locals so the stack discipline stays trivial.
+	// The computed key is re-evaluated instead of parked in a temp slot:
+	// keySlot allocation collided with the enclosing function's slot
+	// bookkeeping and produced undefined keys.
+	if member, ok := n.Argument.(*ast.MemberExpression); ok {
+		t := c.tempCounter
+		c.tempCounter++
+		tmpObj := c.currentScope().declare("$uo" + strconv.Itoa(t))
+		tmpOld := c.currentScope().declare("$uv" + strconv.Itoa(t))
+		computed := member.Computed
+		var nameIdx int32
+		if !computed {
+			nameIdx = c.emitString(member.Property.(*ast.Identifier).Name)
+		}
+		// t_obj = obj
+		c.compileExpression(member.Object)
+		c.emit(bytecode.OP_STORE_LOCAL, int32(tmpObj), 0)
+		// t_old = t_obj[key]
+		c.emit(bytecode.OP_LOAD_LOCAL, int32(tmpObj), 0)
+		if computed {
+			c.compileExpression(member.Property)
+			c.emit(bytecode.OP_GET_ELEMENT, 0, 0)
+		} else {
+			c.emit(bytecode.OP_GET_PROPERTY, nameIdx, 0)
+		}
+		c.emit(bytecode.OP_STORE_LOCAL, int32(tmpOld), 0)
+		// t_obj[key] = t_old +/- 1
+		// OP_SET_ELEMENT expects the stack order [obj, key, value].
+		if computed {
+			c.emit(bytecode.OP_LOAD_LOCAL, int32(tmpObj), 0)
+			c.compileExpression(member.Property)
+			c.emit(bytecode.OP_LOAD_LOCAL, int32(tmpOld), 0)
+			if n.Operator == "++" {
+				c.emit(bytecode.OP_INC, 0, 0)
+			} else {
+				c.emit(bytecode.OP_DEC, 0, 0)
+			}
+			c.emit(bytecode.OP_SET_ELEMENT, 0, 0)
+		} else {
+			c.emit(bytecode.OP_LOAD_LOCAL, int32(tmpObj), 0)
+			c.emit(bytecode.OP_LOAD_LOCAL, int32(tmpOld), 0)
+			if n.Operator == "++" {
+				c.emit(bytecode.OP_INC, 0, 0)
+			} else {
+				c.emit(bytecode.OP_DEC, 0, 0)
+			}
+			c.emit(bytecode.OP_SET_PROPERTY, nameIdx, 0)
+		}
+		// expression result: prefix -> new value, postfix -> old value
+		if n.Prefix {
+			c.emit(bytecode.OP_LOAD_LOCAL, int32(tmpObj), 0)
+			if computed {
+				c.compileExpression(member.Property)
+				c.emit(bytecode.OP_GET_ELEMENT, 0, 0)
+			} else {
+				c.emit(bytecode.OP_GET_PROPERTY, nameIdx, 0)
+			}
+		} else {
+			c.emit(bytecode.OP_LOAD_LOCAL, int32(tmpOld), 0)
 		}
 	}
 }
