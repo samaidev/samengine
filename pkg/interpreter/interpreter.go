@@ -805,6 +805,13 @@ func (i *Interpreter) execute() (value.Value, error) {
 		case bytecode.OP_ADD_LOCAL_LOCAL:
 			// LOAD_LOCAL a; LOAD_LOCAL b; ADD
 			a, b := int(ins.Operand)>>16, int(ins.Operand)&0xffff
+			if frame.localBoxes == nil && a < len(frame.locals) && b < len(frame.locals) {
+				lv, rv := frame.locals[a], frame.locals[b]
+				if lv.IsNumber() && rv.IsNumber() {
+					i.push(value.Number(lv.Number() + rv.Number()))
+					continue
+				}
+			}
 			lv := frame.localAt(a)
 			rv := frame.localAt(b)
 			if lv.IsNumber() && rv.IsNumber() {
@@ -880,12 +887,21 @@ func (i *Interpreter) execute() (value.Value, error) {
 
 		case bytecode.OP_INC_LOCAL:
 			// LOAD_LOCAL a; DUP; INC; STORE_LOCAL a; POP  =>  locals[a] += 1
+			// Inlined: this runs once per loop iteration, so it must not pay a
+			// call or an interface round-trip on the common path.
 			idx := int(ins.Operand)
+			if frame.localBoxes == nil && idx < len(frame.locals) {
+				cur := frame.locals[idx]
+				if cur.IsNumber() {
+					frame.locals[idx] = value.Number(cur.Number() + 1)
+					continue
+				}
+			}
 			v := value.Number(frame.localAt(idx).ToNumber() + 1)
 			if frame.localBoxes != nil {
 				if box, ok := frame.localBoxes[idx]; ok {
 					box.Value = v
-					break
+					continue
 				}
 			}
 			if idx < len(frame.locals) {

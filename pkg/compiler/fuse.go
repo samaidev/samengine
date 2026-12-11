@@ -30,7 +30,11 @@ package compiler
 // Fused instructions keep the Line of the first instruction they replace, so
 // stack traces still point at the right source line.
 
-import "github.com/samaidev/samengine/pkg/bytecode"
+import (
+	"os"
+
+	"github.com/samaidev/samengine/pkg/bytecode"
+)
 
 // isJumpTarget records which instruction indices are branch destinations.
 func isJumpTarget(code []bytecode.Instruction) map[int]bool {
@@ -215,7 +219,14 @@ func FuseFunction(f *bytecode.Function) {
 }
 
 // FuseCode fuses one function's own instructions and rebuilds its source map.
+// fuseEnabled lets a benchmark A/B the pass at runtime from a single binary,
+// which matters on a phone where CPU frequency drifts between builds.
+var fuseEnabled = os.Getenv("SAMENGINE_NO_FUSE") == ""
+
 func FuseCode(f *bytecode.Function) {
+	if !fuseEnabled {
+		return
+	}
 	n := len(f.Instructions)
 	fused := Fuse(f.Instructions)
 	if len(fused) == n {
