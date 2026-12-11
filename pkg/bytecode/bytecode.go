@@ -139,7 +139,6 @@ const (
 	OP_SPREAD_OBJECT   // spread object properties: pops [src, dst], copies props from src to dst, pushes dst
 	OP_AWAIT           // await: pops promise, pushes resolved value (synchronous)
 
-	OP_STORE_LOCAL_KEEP  // locals[a] = peek()          (fuses DUP; STORE_LOCAL a; POP)
 	OP_DEFINE_GETTER    // define getter: pops [fn, obj], stores getter with string operand as key
 	OP_DEFINE_SETTER    // define setter: pops [fn, obj], stores setter with string operand as key
 	OP_NEW_REGEX
@@ -157,6 +156,9 @@ const (
 	OP_SUB_INT           // push operand - popped       (fuses PUSH_INT n; SUB)
 	OP_STORE_GLOBAL_KEEP // globals[a] = peek()         (fuses DUP; STORE_GLOBAL a; POP)
 	OP_INC_LOCAL         // locals[a] += 1              (fuses LOAD_LOCAL a; DUP; INC; STORE_LOCAL a; POP)
+	OP_STORE_LOCAL_KEEP  // locals[a] = peek()          (fuses DUP; STORE_LOCAL a; POP)
+	OP_ADD_GLOBAL_GLOBAL // push globals[a] + globals[b] (fuses LOAD_GLOBAL a; LOAD_GLOBAL b; ADD)
+	OP_LT_LOCAL_INT      // push locals[a] < operand    (fuses LOAD_LOCAL a; PUSH_INT n; LT)
 )
 // OpcodeNames maps an opcode to its Go constant name. Disassemblers and
 // debugging output use it; the interpreter does not.
@@ -272,6 +274,8 @@ var OpcodeNames = [256]string{
 	OP_SUB_INT: "OP_SUB_INT",
 	OP_STORE_GLOBAL_KEEP: "OP_STORE_GLOBAL_KEEP",
 	OP_INC_LOCAL: "OP_INC_LOCAL",
+	OP_ADD_GLOBAL_GLOBAL: "OP_ADD_GLOBAL_GLOBAL",
+	OP_LT_LOCAL_INT: "OP_LT_LOCAL_INT",
 	OP_STORE_LOCAL_KEEP: "OP_STORE_LOCAL_KEEP",
 }
 
@@ -388,6 +392,8 @@ var opcodeNames = [...]string{
 	OP_SUB_INT:           "SUB_INT",
 	OP_STORE_GLOBAL_KEEP: "STORE_GLOBAL_KEEP",
 	OP_INC_LOCAL:         "INC_LOCAL",
+
+	OP_STORE_LOCAL_KEEP:  "STORE_LOCAL_KEEP",
 }
 
 func (op Opcode) String() string {

@@ -124,6 +124,26 @@ func tryFuse(code []bytecode.Instruction, i int, targets map[int]bool, out *byte
 		return 0
 	}
 
+	// LOAD_GLOBAL a; LOAD_GLOBAL b; ADD  ->  ADD_GLOBAL_GLOBAL a|b
+	if match(bytecode.OP_LOAD_GLOBAL, bytecode.OP_LOAD_GLOBAL, bytecode.OP_ADD) {
+		a, b := code[i].Operand, code[i+1].Operand
+		if a >= 0 && a < 0x10000 && b >= 0 && b < 0x10000 {
+			*out = bytecode.Instruction{Op: bytecode.OP_ADD_GLOBAL_GLOBAL, Operand: a<<16 | b, Line: in.Line, ICSlot: -1}
+			return 3
+		}
+		return 0
+	}
+
+	// LOAD_LOCAL a; PUSH_INT n; LT  ->  LT_LOCAL_INT a with n in the high half
+	if match(bytecode.OP_LOAD_LOCAL, bytecode.OP_PUSH_INT, bytecode.OP_LT) {
+		a, n := code[i].Operand, code[i+1].Operand
+		if a >= 0 && a < 0x10000 && n >= -32768 && n <= 32767 {
+			*out = bytecode.Instruction{Op: bytecode.OP_LT_LOCAL_INT, Operand: n<<16 | a, Line: in.Line, ICSlot: -1}
+			return 3
+		}
+		return 0
+	}
+
 	// PUSH_INT n; <arith>  ->  <arith>_INT n
 	if in.Op == bytecode.OP_PUSH_INT && i+1 < n && !targets[i+1] {
 		var op bytecode.Opcode

@@ -885,6 +885,30 @@ func (i *Interpreter) execute() (value.Value, error) {
 				frame.locals[idx] = v
 			}
 
+		case bytecode.OP_ADD_GLOBAL_GLOBAL:
+			// LOAD_GLOBAL a; LOAD_GLOBAL b; ADD
+			a, b := int(ins.Operand)>>16, int(ins.Operand)&0xffff
+			na, ok := frame.fn.StrConst(int32(a))
+			if !ok {
+				na = frame.fn.Constants[a].(string)
+			}
+			nb, ok := frame.fn.StrConst(int32(b))
+			if !ok {
+				nb = frame.fn.Constants[b].(string)
+			}
+			lv := i.GetGlobal(na)
+			rv := i.GetGlobal(nb)
+			if lv.IsNumber() && rv.IsNumber() {
+				i.push(value.Number(lv.Number() + rv.Number()))
+			} else {
+				i.push(i.addValues(lv, rv))
+			}
+
+		case bytecode.OP_LT_LOCAL_INT:
+			// LOAD_LOCAL a; PUSH_INT n; LT  =>  locals[a] < n
+			lv := frame.localAt(int(ins.Operand & 0xffff))
+			i.push(value.Bool(lv.ToNumber() < float64(int32(ins.Operand >> 16))))
+
 		case bytecode.OP_INC_LOCAL:
 			// LOAD_LOCAL a; DUP; INC; STORE_LOCAL a; POP  =>  locals[a] += 1
 			// Inlined: this runs once per loop iteration, so it must not pay a
