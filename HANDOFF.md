@@ -158,5 +158,5 @@ func hasSetterFor(o *value.Object, name string) bool {
 ## 七、凭证
 
 - 仓库：`samaidev/samengine`（private）
-- Token：`$GH_TOKEN`
+- Token：`<GITHUB_TOKEN_REDACTED>`
 - 推送：`git push https://samaidev:<token>@github.com/samaidev/samengine.git HEAD:main`

@@ -48,7 +48,7 @@ db6eb08b02c7b26d90997701e3d42c9d94dd2713  (missing blob)
 
 ```sh
 cd /workspace/samengine
-URL=https://samaidev:$GH_TOKEN@github.com/samaidev/samengine.git
+URL=https://samaidev:<GITHUB_TOKEN_REDACTED>@github.com/samaidev/samengine.git
 git fetch "$URL" main
 git reset --soft FETCH_HEAD        # 保住工作区文件
 # 若仍失败：rm -rf .git && git clone "$URL" . && 覆盖源码
