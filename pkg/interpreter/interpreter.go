@@ -1609,12 +1609,17 @@ func (i *Interpreter) execute() (value.Value, error) {
 					// Throw a real TypeError so a surrounding try/catch sees it
 					// instead of the whole script aborting on a Go error.
 					i.sp = argsStart
-					// V8 names the class in the message when it has one; anonymous
-					// class expressions get the bare wording. Matching this keeps
-					// error-text comparisons working against either engine.
-					classMsg := "Class constructor cannot be invoked without 'new'"
-					if bf.Name != "" && bf.Name != "<main>" && !strings.HasPrefix(bf.Name, "<") {
-						classMsg = "Class constructor " + bf.Name + " cannot be invoked without 'new'"
+					// V8 uses the plural wording for an anonymous class and the
+					// singular with the class name for a named one; both verified
+					// against node v20. Matching it keeps error-text comparisons
+					// working against either engine.
+					className := bf.Name
+					if className == "<main>" || strings.HasPrefix(className, "<") {
+						className = ""
+					}
+					classMsg := "Class constructors cannot be invoked without 'new'"
+					if className != "" {
+						classMsg = "Class constructor " + className + " cannot be invoked without 'new'"
 					}
 					if _, caught := i.throwJS("TypeError", classMsg); caught {
 						frame = i.currentFrame()

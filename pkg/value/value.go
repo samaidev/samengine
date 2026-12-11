@@ -441,12 +441,11 @@ func numberToString(n float64) string {
 	// exponential outside that range -- and the exponent carries no leading
 	// zero ("1e-7", not Go's "1e-07").
 	if abs >= 1e-6 && abs < 1e21 {
-		if n == math.Trunc(n) {
-			return strconv.FormatInt(int64(n), 10)
-		}
-		// 'f' with the shortest representation that round-trips.
-		s := strconv.FormatFloat(n, 'f', -1, 64)
-		return s
+		// FormatFloat with 'f' and precision -1 prints the shortest decimal
+		// that round-trips, which is exactly what the spec asks for. Going
+		// through int64 first would silently saturate above 2^63
+		// (123456789012345680000 came out as 9223372036854775807).
+		return strconv.FormatFloat(n, 'f', -1, 64)
 	}
 	s := strconv.FormatFloat(n, 'e', -1, 64)
 	// Go writes e-07 / e+21; JS writes e-7 / e+21.
