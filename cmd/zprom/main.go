@@ -9,9 +9,11 @@ import (
 func main() {
 	v := vm.New()
 	r, err := v.Run(`var result; new Promise((resolve,reject)=>{resolve(99)}).then(v=>{result=v}); result`)
-	fmt.Printf("first: %q err=%v\n", r.String(), err)
-	r2, err2 := v.Run(`result`)
-	fmt.Printf("second: %q err=%v\n", r2.String(), err2)
-	r3, err3 := v.Run(`result`)
-	fmt.Printf("third: %q err=%v\n", r3.String(), err3)
+	if err != nil {
+		fmt.Println("ERR", err)
+		return
+	}
+	fmt.Printf("sync read undefined=%v value=%q\n", r.IsUndefined(), r.String())
+	r2, _ := v.Run(`result`)
+	fmt.Printf("after drain value=%q\n", r2.String())
 }
