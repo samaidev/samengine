@@ -2123,3 +2123,88 @@ INC_LOCAL_POST / DEC_LOCAL_POST / INC_UPVALUE_POST / DEC_UPVALUE_POST
 2. `INC_PROP`（`o.x++`）—— 外部进程写过一版又回滚了，值得重做。
 3. **test262 接入** —— 融合现在有 13 条规则、涉及立即数打包和跳转重映射，
    本地用例已经不够了，需要规范测试集兜底。
+
+---
+
+## 2026-12-11 凌晨 #4：前缀自增 + 全局自增（以及一个必须记住的失败模式）
+
+### 补完的形态
+
+上一轮之后还剩两个缺口，这轮都补上了：
+
+| 写法 | 序列 | 新增 opcode |
+|---|---|---|
+| 局部前缀 `++n` | `LOAD_LOCAL; INC; DUP; STORE_LOCAL` | `INC_LOCAL_PRE` / `DEC_LOCAL_PRE` |
+| upvalue 前缀 | `LOAD_UPVALUE; INC; DUP; STORE_UPVALUE` | `INC_UPVALUE_PRE` / `DEC_UPVALUE_PRE` |
+| 全局后缀 `g++` | `LOAD_GLOBAL; DUP; INC; STORE_GLOBAL` | `INC_GLOBAL_POST` / `DEC_GLOBAL_POST` |
+| 全局前缀 `++g` | `LOAD_GLOBAL; INC; DUP; STORE_GLOBAL` | `INC_GLOBAL_PRE` / `DEC_GLOBAL_PRE` |
+
+**前缀和后缀只差 INC/DEC 在 DUP 的哪一侧**：
+
+```
+后缀:  LOAD; DUP; INC; STORE   → 留下旧值
+前缀:  LOAD; INC; DUP; STORE   → 留下新值
+```
+
+规则写反了不会崩溃，只会**静默返回错的那个值**。所以 `zprecheck` 把
+"前缀 vs 后缀"、"局部 vs upvalue vs 全局"、"取值位置 vs 语句位置"三个维度
+全部交叉测了一遍（29 个用例），另外还测了两者交替作用于同一变量的情况：
+
+```js
+function mk(){ var n=0; return function(){ return (n++) + "," + (++n) + "," + n } }
+// => "0,2,2"   如果规则写反就会变成 "1,1,2" 之类
+```
+
+### ⚠️ 这轮踩到的失败模式（比功能本身更值得记）
+
+**症状**：`var a = g++` 直接 panic `pop on empty stack`。
+
+**原因**：我上一步把 opcode 常量加进了 `bytecode.go`，也把 peephole 规则加进了
+`fuse.go`，**但解释器的 case 分支没有加**。于是编译器正常地产出了
+`OP_INC_GLOBAL_POST` 这条字节码，解释器执行到它时掉进 `default` 分支——
+什么都不做，栈上就少了那条指令本该压的值，后面 `STORE` 一弹就空了。
+
+**为什么难发现**：
+
+- `go build ./...` **通过** —— 没有任何符号未定义；
+- `go vet` **干净**；
+- 单元测试 `pkg/vm` **249 个全过** —— 因为它们没覆盖 `g++` 这种用法。
+
+也就是说**构建绿、vet 绿、主测试绿，功能是坏的**。
+
+**规则**：加一条超指令 = **常量 + 融合规则 + 解释器 case** 三件套，
+少一件就是"编译器产出解释器不会执行的字节码"。以后每加一条，
+先用反汇编确认它真的出现在输出里，再用 `cmd/zcheck` 之类跑一遍实际求值。
+
+顺带一提，`cmd/zopid`（打印每个 opcode 的真实数值）这次又救了场：
+之前 `OP_STORE_LOCAL_KEEP` 撞号 99 也是它发现的。
+
+### 验证
+
+| 检查 | 结果 |
+|---|---|
+| `go vet ./pkg/...` | 干净 |
+| `pkg/vm` | 249/249 |
+| `cmd/zescheck` | 46/46 |
+| `cmd/zcmpcheck` | 28/28 |
+| `cmd/zupvcheck` | 21/21 |
+| `cmd/zpostcheck` | 25/25 |
+| `cmd/zprecheck` | **29/29**（新增） |
+
+### 现状：自增族已全覆盖
+
+| 目标 | 后缀取值 | 后缀语句 | 前缀取值 |
+|---|---|---|---|
+| 局部 | ✅ | ✅ | ✅ |
+| upvalue | ✅ | ✅ | ✅ |
+| 全局 | ✅ | ✅ | ✅ |
+
+剩下没覆盖的是**属性自增** `obj.n++`：它要走 `GET_PROPERTY / SET_PROPERTY`，
+属性名查找使得融合不能只靠 opcode 序列，得带上 IC 槽位。这是下一个话题。
+
+### 下一步
+
+1. 属性自增 `o.n++` / `o.n++` 取值形态（需要和 IC 协同）。
+2. 调用相关融合：`CALL_METHOD` 前的 receiver pickup。
+3. HiddenClass 转换路径的分配削减（`zshape`/`zobjprobe` 已有探测工具）。
+4. AOT 代码生成（注意融合已经砍掉一半分派，需重新评估上限）。
