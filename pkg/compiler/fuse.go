@@ -1,0 +1,236 @@
+package compiler
+
+// Peephole fusion pass.
+//
+// The interpreter is dispatch-bound: measurements in worklog.md put a property
+// read at 6.9ns of slot access against ~890ns/op end to end, i.e. almost all of
+// the time is the switch in execute(). The cheapest way to cut that is to emit
+// fewer instructions for the same work.
+//
+// This pass runs over a finished function's bytecode and replaces common
+// sequences the compiler produces in every loop body:
+//
+//	LOAD_LOCAL a; LOAD_LOCAL b; ADD   -> ADD_LOCAL_LOCAL a|b
+//	LOAD_GLOBAL a; LOAD_LOCAL b; ADD  -> ADD_GLOBAL_LOCAL a|b
+//	PUSH_INT n; MUL                   -> MUL_INT n
+//	PUSH_INT n; ADD                   -> ADD_INT n
+//	PUSH_INT n; SUB                   -> SUB_INT n
+//	DUP; STORE_GLOBAL a; POP          -> STORE_GLOBAL_KEEP a
+//	LOAD_LOCAL a; DUP; INC; STORE_LOCAL a; POP
+//	                                  -> INC_LOCAL a
+//
+// Two safety rules matter more than the win:
+//
+//  1. A removed instruction must not be a jump target. If anything jumps into
+//     the middle of a sequence, the whole sequence is left alone -- otherwise a
+//     branch would land on a stale offset.
+//  2. Removing instructions shifts every later index, so all jump operands are
+//     remapped through old->new positions afterwards.
+//
+// Fused instructions keep the Line of the first instruction they replace, so
+// stack traces still point at the right source line.
+
+import "github.com/samaidev/samengine/pkg/bytecode"
+
+// isJumpTarget records which instruction indices are branch destinations.
+func isJumpTarget(code []bytecode.Instruction) map[int]bool {
+	targets := make(map[int]bool, len(code)/4+1)
+	for _, in := range code {
+		var isJump bool
+		switch in.Op {
+		case bytecode.OP_JUMP, bytecode.OP_JUMP_IF_TRUE, bytecode.OP_JUMP_IF_FALSE,
+			bytecode.OP_JUMP_IF_NULL, bytecode.OP_JUMP_IF_NOT_UNDEF,
+			bytecode.OP_JUMP_IF_NOT_NULLISH, bytecode.OP_PUSH_HANDLER:
+			isJump = true
+		}
+		if isJump && in.Operand >= 0 {
+			targets[int(in.Operand)] = true
+		}
+	}
+	return targets
+}
+
+// tryFuse looks for a fusable sequence starting at i and returns the number of
+// instructions consumed (0 if nothing matches). The replacement instruction is
+// written to *out.
+func tryFuse(code []bytecode.Instruction, i int, targets map[int]bool, out *bytecode.Instruction) int {
+	n := len(code)
+
+	// A sequence may not consume an instruction that is a branch target
+	// (other than the first one, which is where the branch legitimately lands).
+	match := func(seq ...bytecode.Opcode) bool {
+		if i+len(seq) > n {
+			return false
+		}
+		for k, op := range seq {
+			if code[i+k].Op != op {
+				return false
+			}
+			if k > 0 && targets[i+k] {
+				return false
+			}
+		}
+		return true
+	}
+
+	in := code[i]
+
+	// LOAD_LOCAL a; DUP; INC; STORE_LOCAL a; POP  ->  INC_LOCAL a
+	// Checked first: it is the longest pattern.
+	if match(bytecode.OP_LOAD_LOCAL, bytecode.OP_DUP, bytecode.OP_INC, bytecode.OP_STORE_LOCAL, bytecode.OP_POP) {
+		a := code[i].Operand
+		if code[i+3].Operand == a {
+			*out = bytecode.Instruction{Op: bytecode.OP_INC_LOCAL, Operand: a, Line: in.Line, ICSlot: -1}
+			return 5
+		}
+		return 0
+	}
+
+	// DUP; STORE_GLOBAL a; POP  ->  STORE_GLOBAL_KEEP a
+	if match(bytecode.OP_DUP, bytecode.OP_STORE_GLOBAL, bytecode.OP_POP) {
+		*out = bytecode.Instruction{Op: bytecode.OP_STORE_GLOBAL_KEEP, Operand: code[i+1].Operand, Line: in.Line, ICSlot: -1}
+		return 3
+	}
+
+	// DUP; STORE_LOCAL a; POP  ->  STORE_LOCAL_KEEP a
+	// This is the local-variable counterpart of STORE_GLOBAL_KEEP, and it is the
+	// shape `s = s + i` compiles to inside a function.
+	if match(bytecode.OP_DUP, bytecode.OP_STORE_LOCAL, bytecode.OP_POP) {
+		*out = bytecode.Instruction{Op: bytecode.OP_STORE_LOCAL_KEEP, Operand: code[i+1].Operand, Line: in.Line, ICSlot: -1}
+		return 3
+	}
+
+	// LOAD_LOCAL a; LOAD_LOCAL b; ADD  ->  ADD_LOCAL_LOCAL a|b
+	if match(bytecode.OP_LOAD_LOCAL, bytecode.OP_LOAD_LOCAL, bytecode.OP_ADD) {
+		a, b := code[i].Operand, code[i+1].Operand
+		if a >= 0 && a < 0x10000 && b >= 0 && b < 0x10000 {
+			*out = bytecode.Instruction{Op: bytecode.OP_ADD_LOCAL_LOCAL, Operand: a<<16 | b, Line: in.Line, ICSlot: -1}
+			return 3
+		}
+		return 0
+	}
+
+	// LOAD_GLOBAL a; LOAD_LOCAL b; ADD  ->  ADD_GLOBAL_LOCAL a|b
+	if match(bytecode.OP_LOAD_GLOBAL, bytecode.OP_LOAD_LOCAL, bytecode.OP_ADD) {
+		a, b := code[i].Operand, code[i+1].Operand
+		if a >= 0 && a < 0x10000 && b >= 0 && b < 0x10000 {
+			*out = bytecode.Instruction{Op: bytecode.OP_ADD_GLOBAL_LOCAL, Operand: a<<16 | b, Line: in.Line, ICSlot: -1}
+			return 3
+		}
+		return 0
+	}
+
+	// PUSH_INT n; <arith>  ->  <arith>_INT n
+	if in.Op == bytecode.OP_PUSH_INT && i+1 < n && !targets[i+1] {
+		var op bytecode.Opcode
+		switch code[i+1].Op {
+		case bytecode.OP_MUL:
+			op = bytecode.OP_MUL_INT
+		case bytecode.OP_ADD:
+			op = bytecode.OP_ADD_INT
+		case bytecode.OP_SUB:
+			op = bytecode.OP_SUB_INT
+		}
+		if op != 0 {
+			*out = bytecode.Instruction{Op: op, Operand: in.Operand, Line: in.Line, ICSlot: -1}
+			return 2
+		}
+	}
+	return 0
+}
+
+// Fuse replaces fusable sequences in code with superinstructions and remaps
+// every jump operand. It is safe to call on any function; when nothing matches
+// the input slice is returned unchanged.
+func Fuse(code []bytecode.Instruction) []bytecode.Instruction {
+	if len(code) < 2 {
+		return code
+	}
+	targets := isJumpTarget(code)
+
+	// newIndex[i] = index in the output of the instruction at old index i,
+	// or -1 if it was absorbed into a fused instruction.
+	newIndex := make([]int, len(code))
+	out := make([]bytecode.Instruction, 0, len(code))
+
+	for i := 0; i < len(code); {
+		var fused bytecode.Instruction
+		if n := tryFuse(code, i, targets, &fused); n > 0 {
+			newIndex[i] = len(out)
+			for k := 1; k < n; k++ {
+				newIndex[i+k] = -1
+			}
+			out = append(out, fused)
+			i += n
+			continue
+		}
+		newIndex[i] = len(out)
+		out = append(out, code[i])
+		i++
+	}
+
+	if len(out) == len(code) {
+		return code // nothing fused
+	}
+
+	// Remap branch operands to their new positions. A target is never inside a
+	// fused sequence, so the lookup always finds a live instruction.
+	for k := range out {
+		in := &out[k]
+		switch in.Op {
+		case bytecode.OP_JUMP, bytecode.OP_JUMP_IF_TRUE, bytecode.OP_JUMP_IF_FALSE,
+			bytecode.OP_JUMP_IF_NULL, bytecode.OP_JUMP_IF_NOT_UNDEF,
+			bytecode.OP_JUMP_IF_NOT_NULLISH, bytecode.OP_PUSH_HANDLER:
+			old := int(in.Operand)
+			if old >= 0 && old < len(newIndex) {
+				if ni := newIndex[old]; ni >= 0 {
+					in.Operand = int32(ni)
+				} else {
+					// Defensive: back up to the fused instruction that absorbed it.
+					for j := old - 1; j >= 0; j-- {
+						if newIndex[j] >= 0 {
+							in.Operand = int32(newIndex[j])
+							break
+						}
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
+// FuseFunction applies Fuse to f and to every nested function reachable through
+// its constant pool, since each of those has its own instruction stream.
+func FuseFunction(f *bytecode.Function) {
+	if f == nil {
+		return
+	}
+	for _, k := range f.Constants {
+		if sub, ok := k.(*bytecode.Function); ok {
+			FuseFunction(sub)
+		}
+	}
+	FuseCode(f)
+}
+
+// FuseCode fuses one function's own instructions and rebuilds its source map.
+func FuseCode(f *bytecode.Function) {
+	n := len(f.Instructions)
+	fused := Fuse(f.Instructions)
+	if len(fused) == n {
+		return
+	}
+	f.Instructions = fused
+	if f.SourceMap != nil {
+		// Positional source maps are keyed by instruction index; rebuild them
+		// from the Line fields, which fusion preserved.
+		sm := make(map[int]int, len(fused))
+		for idx, in := range fused {
+			if in.Line > 0 {
+				sm[idx] = in.Line
+			}
+		}
+		f.SourceMap = sm
+	}
+}

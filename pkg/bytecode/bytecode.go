@@ -138,11 +138,25 @@ const (
 	OP_JUMP_IF_NOT_NULLISH // if top of stack is NOT null/undefined, pop and jump (for ?.)
 	OP_SPREAD_OBJECT   // spread object properties: pops [src, dst], copies props from src to dst, pushes dst
 	OP_AWAIT           // await: pops promise, pushes resolved value (synchronous)
+
+	OP_STORE_LOCAL_KEEP  // locals[a] = peek()          (fuses DUP; STORE_LOCAL a; POP)
 	OP_DEFINE_GETTER    // define getter: pops [fn, obj], stores getter with string operand as key
 	OP_DEFINE_SETTER    // define setter: pops [fn, obj], stores setter with string operand as key
 	OP_NEW_REGEX
 	OP_ARRAY_SLICE  // destructuring rest: pops [start, arr], pushes arr.slice(start)        // create RegExp from string constant (operand: string index)
 	OP_OBJECT_REST // object destructuring rest: pops [excludedKeysObj, src], pushes copy without those keys
+
+	// Superinstructions. Appended last on purpose: opcode values are baked into
+	// OpcodeNames below and into saved bytecode, so existing instructions must
+	// keep their numbers. These fuse sequences the compiler emits in every hot
+	// loop; each does exactly the work of the sequence it replaces.
+	OP_ADD_LOCAL_LOCAL   // push locals[a] + locals[b]   (fuses LOAD_LOCAL a; LOAD_LOCAL b; ADD)
+	OP_ADD_GLOBAL_LOCAL  // push globals[a] + locals[b]  (fuses LOAD_GLOBAL a; LOAD_LOCAL b; ADD)
+	OP_MUL_INT           // push popped * operand       (fuses PUSH_INT n; MUL)
+	OP_ADD_INT           // push popped + operand       (fuses PUSH_INT n; ADD)
+	OP_SUB_INT           // push operand - popped       (fuses PUSH_INT n; SUB)
+	OP_STORE_GLOBAL_KEEP // globals[a] = peek()         (fuses DUP; STORE_GLOBAL a; POP)
+	OP_INC_LOCAL         // locals[a] += 1              (fuses LOAD_LOCAL a; DUP; INC; STORE_LOCAL a; POP)
 )
 // OpcodeNames maps an opcode to its Go constant name. Disassemblers and
 // debugging output use it; the interpreter does not.
@@ -251,6 +265,13 @@ var OpcodeNames = [256]string{
 	101: "OP_NEW_REGEX",
 	102: "OP_ARRAY_SLICE",
 	103: "OP_OBJECT_REST",
+	104: "OP_ADD_LOCAL_LOCAL",
+	105: "OP_ADD_GLOBAL_LOCAL",
+	106: "OP_MUL_INT",
+	107: "OP_ADD_INT",
+	108: "OP_SUB_INT",
+	109: "OP_STORE_GLOBAL_KEEP",
+	110: "OP_INC_LOCAL",
 }
 
 

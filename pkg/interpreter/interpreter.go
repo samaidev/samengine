@@ -796,6 +796,102 @@ func (i *Interpreter) execute() (value.Value, error) {
 			}
 			i.globals[name] = i.pop()
 
+		// --- Superinstructions ---
+		//
+		// Each of these does exactly what the instruction sequence it replaces
+		// did, including the localBoxes branch for escaped locals and the
+		// number fast path. They exist only to remove dispatches from hot loops.
+
+		case bytecode.OP_ADD_LOCAL_LOCAL:
+			// LOAD_LOCAL a; LOAD_LOCAL b; ADD
+			a, b := int(ins.Operand)>>16, int(ins.Operand)&0xffff
+			lv := frame.localAt(a)
+			rv := frame.localAt(b)
+			if lv.IsNumber() && rv.IsNumber() {
+				i.push(value.Number(lv.Number() + rv.Number()))
+			} else {
+				i.push(i.addValues(lv, rv))
+			}
+
+		case bytecode.OP_ADD_GLOBAL_LOCAL:
+			// LOAD_GLOBAL a; LOAD_LOCAL b; ADD
+			gi, b := int(ins.Operand)>>16, int(ins.Operand)&0xffff
+			name, ok := frame.fn.StrConst(int32(gi))
+			if !ok {
+				name = frame.fn.Constants[gi].(string)
+			}
+			lv := i.GetGlobal(name)
+			rv := frame.localAt(b)
+			if lv.IsNumber() && rv.IsNumber() {
+				i.push(value.Number(lv.Number() + rv.Number()))
+			} else {
+				i.push(i.addValues(lv, rv))
+			}
+
+		case bytecode.OP_MUL_INT:
+			// PUSH_INT n; MUL
+			l := i.pop()
+			if l.IsNumber() {
+				i.push(value.Number(l.Number() * float64(int32(ins.Operand))))
+			} else {
+				i.push(value.Number(l.ToNumber() * float64(int32(ins.Operand))))
+			}
+
+		case bytecode.OP_ADD_INT:
+			// PUSH_INT n; ADD
+			l := i.pop()
+			if l.IsNumber() {
+				i.push(value.Number(l.Number() + float64(int32(ins.Operand))))
+			} else {
+				i.push(i.addValues(l, value.Number(float64(int32(ins.Operand)))))
+			}
+
+		case bytecode.OP_SUB_INT:
+			// PUSH_INT n; SUB  =>  popped - n   (the immediate is the right operand)
+			l := i.pop()
+			if l.IsNumber() {
+				i.push(value.Number(l.Number() - float64(int32(ins.Operand))))
+			} else {
+				i.push(value.Number(l.ToNumber() - float64(int32(ins.Operand))))
+			}
+
+		case bytecode.OP_STORE_GLOBAL_KEEP:
+			// DUP; STORE_GLOBAL a; POP  =>  globals[a] = peek()
+			gi := int(ins.Operand)
+			name, ok := frame.fn.StrConst(int32(gi))
+			if !ok {
+				name = frame.fn.Constants[gi].(string)
+			}
+			i.globals[name] = i.stack[i.sp-1]
+
+		case bytecode.OP_STORE_LOCAL_KEEP:
+			// DUP; STORE_LOCAL a; POP  =>  locals[a] = peek()
+			idx := int(ins.Operand)
+			v := i.stack[i.sp-1]
+			if frame.localBoxes != nil {
+				if box, ok := frame.localBoxes[idx]; ok {
+					box.Value = v
+					break
+				}
+			}
+			if idx < len(frame.locals) {
+				frame.locals[idx] = v
+			}
+
+		case bytecode.OP_INC_LOCAL:
+			// LOAD_LOCAL a; DUP; INC; STORE_LOCAL a; POP  =>  locals[a] += 1
+			idx := int(ins.Operand)
+			v := value.Number(frame.localAt(idx).ToNumber() + 1)
+			if frame.localBoxes != nil {
+				if box, ok := frame.localBoxes[idx]; ok {
+					box.Value = v
+					break
+				}
+			}
+			if idx < len(frame.locals) {
+				frame.locals[idx] = v
+			}
+
 		// --- Arithmetic ---
 		case bytecode.OP_ADD:
 			i.sp--
@@ -809,16 +905,8 @@ func (i *Interpreter) execute() (value.Value, error) {
 				}
 				i.stack[i.sp] = value.Number(l.Number() + r.Number())
 				i.sp++
-			} else if l.IsString() || r.IsString() {
-				// String concatenation must honour user-defined toString()
-				i.push(value.String(i.toPrimitiveString(l) + i.toPrimitiveString(r)))
 			} else {
-				nl, nr := l.ToNumber(), r.ToNumber()
-				if !math.IsNaN(nl) || !math.IsNaN(nr) {
-					i.push(value.Number(nl + nr))
-				} else {
-					i.push(value.String(i.toPrimitiveString(l) + i.toPrimitiveString(r)))
-				}
+				i.push(i.addValues(l, r))
 			}
 		case bytecode.OP_SUB:
 			i.sp--
@@ -2999,6 +3087,34 @@ func (e *RuntimeError) Error() string {
 // toPrimitiveString converts a value to a string for concatenation.
 // Unlike Value.ToString, it executes user-defined (bytecode) toString
 // methods, because only the interpreter is able to run them.
+// addValues implements the non-number half of the ADD operator: string
+// concatenation (which must honour user-defined toString) falling back to
+// numeric addition. Kept in one place so OP_ADD and the ADD_* superinstructions
+// cannot drift apart.
+func (i *Interpreter) addValues(l, r value.Value) value.Value {
+	if l.IsString() || r.IsString() {
+		return value.String(i.toPrimitiveString(l) + i.toPrimitiveString(r))
+	}
+	nl, nr := l.ToNumber(), r.ToNumber()
+	if !math.IsNaN(nl) || !math.IsNaN(nr) {
+		return value.Number(nl + nr)
+	}
+	return value.String(i.toPrimitiveString(l) + i.toPrimitiveString(r))
+}
+
+// localAt reads a local slot, honouring the box an escaped variable lives in.
+func (f *Frame) localAt(idx int) value.Value {
+	if f.localBoxes != nil {
+		if box, ok := f.localBoxes[idx]; ok {
+			return box.Value
+		}
+	}
+	if idx < len(f.locals) {
+		return f.locals[idx]
+	}
+	return value.Undefined()
+}
+
 func (i *Interpreter) toPrimitiveString(v value.Value) string {
 	if !v.IsObject() {
 		return v.ToString()
