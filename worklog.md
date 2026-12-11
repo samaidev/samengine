@@ -1223,3 +1223,98 @@ cmd/zescheck           46/46 PASS
 - `cmd/zconstprobe` —— 接口断言 vs 预解析。
 - `cmd/zpropstage` —— 属性读三阶段拆分。
 （同 `zbench`/`zjitprobe`/`zescheck`，命名刻意避开会被外部进程清掉的常见名。）
+
+---
+
+## 2026-12-11 凌晨：超指令融合落地，整体约 2 倍（最大单次收益）
+
+前面几轮的归因结论是「分派是瓶颈，属性/常量/算术的微观路径都不是」。
+这一轮把它兑现了：**给解释器加 7 条超指令，并写一个窥孔 pass 把编译器
+在循环体里固定生成的序列改写成单条指令**。
+
+### 融合的模式
+
+| 原序列 | 融合为 | 分派数 |
+|---|---|---|
+| `LOAD_LOCAL a; DUP; INC; STORE_LOCAL a; POP` | `INC_LOCAL a` | 5 → 1 |
+| `DUP; STORE_GLOBAL a; POP` | `STORE_GLOBAL_KEEP a` | 3 → 1 |
+| `LOAD_LOCAL a; LOAD_LOCAL b; ADD` | `ADD_LOCAL_LOCAL a\|b` | 3 → 1 |
+| `LOAD_GLOBAL a; LOAD_LOCAL b; ADD` | `ADD_GLOBAL_LOCAL a\|b` | 3 → 1 |
+| `PUSH_INT n; MUL/ADD/SUB` | `MUL_INT/ADD_INT/SUB_INT n` | 2 → 1 |
+
+计数循环体：**16 条指令 → 8 条**。
+
+### 性能（`cmd/zbench`，min-of-7）
+
+| 基准 | 融合前 | 融合后 | 提升 |
+|---|---|---|---|
+| arith loop 100k | 82.01 ms | **49.59 ms** | **-39.5%** |
+| fn call 50k | 44.39 ms | **23.78 ms** | **-46.4%** |
+| fib(20) | 11.52 ms | **6.02 ms** | **-47.7%** |
+| prop rw 50k | 44.56 ms | **20.54 ms** | **-53.9%** |
+| array push 50k | 182.80 ms | **59.66 ms** | **-67.4%** |
+| string concat 5k | 17.35 ms | **8.11 ms** | **-53.3%** |
+| closure 50k | 42.96 ms | **29.12 ms** | **-32.2%** |
+| bitwise 100k | 97.17 ms | **54.37 ms** | **-44.0%** |
+| modulo 100k | 94.80 ms | **63.58 ms** | **-32.9%** |
+
+**整体约 2 倍，array push 3 倍。** 这是目前为止最大的一次收益，
+也彻底证明了前一阶段的归因是对的 —— 之前几轮的微观优化加起来不到 10%，
+这一次单一改动就是 100%。
+
+### 实现上的两条铁律（比收益更重要）
+
+窥孔优化最容易 silently 破坏跳转，规则必须写死：
+
+1. **序列内部不能是跳转目标**。若有分支跳进序列中间，整段放弃融合，
+   否则那个目标地址会消失。实现里 `targets[pc+k]` 逐条检查 `k>=1`。
+2. **删除指令后必须重映射所有跳转操作数**。跳转目标是**绝对指令索引**
+   （`OP_JUMP` 直接 `frame.pc = int(ins.Operand)`），所以建
+   `newIndex[old] -> new` 表，最后统一重写。
+   携带跳转目标的 opcode 共 9 个：`JUMP`、`JUMP_IF_TRUE`、
+   `JUMP_IF_FALSE`、`JUMP_IF_NULL`、`JUMP_IF_NOT_UNDEF`、
+   `JUMP_IF_NOT_NULLISH`、`PUSH_HANDLER`、`ENTER_TRY`、`GENERATOR_RESUME`。
+
+另外 `INC_LOCAL` 必须校验 `code[i].Operand == code[i+3].Operand`，
+否则 `LOAD_LOCAL a; ...; STORE_LOCAL b` 会被错误融合（这是两个不同的变量）。
+
+### 测试发现的两个 bug（都不是靠读代码发现的）
+
+1. **`SUB_INT` 操作数顺序写反了**。`PUSH_INT n; SUB` 里 `n` 是**右操作数**
+   （先压入的左操作数在栈下方），所以是 `popped - n`，我写成了 `n - popped`。
+   表现在 `5-2 => -3`、`fib(15) => -27`。
+   **教训：融合语义必须对照原 handler 逐条核对操作数方向，不能凭直觉。**
+2. **`opcodeNames` 是密集数组字面量，101-103 已被占用**
+   （`OP_NEW_REGEX`/`OP_ARRAY_SLICE`/`OP_OBJECT_REST`），新名字必须从 104 起。
+   教训：加 opcode 前先确认最后一个编号，别假设「在 `OP_AWAIT` 后面就没事」——
+   我当时正是把超指令插在了 `OP_AWAIT` 和 `OP_DEFINE_GETTER` 之间。
+
+### 验证
+
+```
+go build ./...   clean
+pkg/vm           249 PASS / 0 FAIL
+cmd/zescheck     46/46 PASS
+```
+
+### 新增工具
+
+- `cmd/zsuper` —— 把一段源码编译后的字节码全部打印出来，**做窥孔优化前必看**。
+- `cmd/zfusedbg` —— 融合前后对照。
+
+### 下一步
+
+按收益排序，还剩这些有量级的手段：
+
+1. **继续加融合模式**：`LOAD_GLOBAL; LOAD_LOCAL; <arith>`（目前被
+   `PUSH_INT` 模式抢先匹配，需要调整匹配优先级或加更长的模式）；
+   `GET_PROPERTY; PUSH_INT; ADD; SET_PROPERTY` 这类自增属性也很常见
+   （基准 `obj x = obj x + 1` 正是如此）。
+2. **`ADD_GLOBAL_LOCAL` 目前没被用上**：`LOAD_GLOBAL; LOAD_LOCAL; ADD`
+   里最后一个 `ADD` 会被 `PUSH_INT;MUL` 之类打断，实际很少触发。
+   可以考虑放宽成 `LOAD_GLOBAL; LOAD_LOCAL; <any arith>`。
+3. AOT 代码生成（构建期展开热点函数）—— 仍是唯一能再拿一个数量级的路。
+4. test262 正式接入。
+5. 分代 GC。
+
+**已否决**（见前两节）：接口断言缓存、属性微观优化、Baseline JIT 闭包链。
