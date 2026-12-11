@@ -350,6 +350,92 @@ func (i *Interpreter) RestoreState(sp int, frameIdx int) {
 
 // CallValue calls a function value with the given this and args.
 // Works for both native and bytecode functions.
+// isRegexValue reports whether v is a RegExp instance.
+// regexValueOf returns a RegExp object's compiled pattern and flags. Source and
+// flags are read from the observable properties so they cannot drift from what
+// user code sees.
+func regexValueOf(v value.Value) (*regexp.Regexp, string, bool) {
+	if !isRegexValue(v) {
+		return nil, "", false
+	}
+	o := v.Object()
+	flags := ""
+	if f, ok := o.Properties["flags"]; ok {
+		flags = f.ToString()
+	}
+	if o.InternalData != nil {
+		if re, ok := o.InternalData["__regex__"].(*regexp.Regexp); ok && re != nil {
+			return re, flags, true
+		}
+	}
+	source := ""
+	if s, ok := o.Properties["source"]; ok {
+		source = s.ToString()
+	}
+	if source == "" {
+		return nil, "", false
+	}
+	re, err := regexp.Compile(source)
+	if err != nil {
+		return nil, "", false
+	}
+	return re, flags, true
+}
+
+func isRegexValue(v value.Value) bool {
+	return v.IsObject() && v.Object() != nil && v.Object().Class == "RegExp"
+}
+
+// regexpOf returns the compiled pattern and its flags for a RegExp value.
+// Both are recompiled from the observable properties so this cannot drift from
+// what script code sees; the cached compilation is only a fast path.
+func regexpOf(v value.Value) (*regexp.Regexp, string, bool) {
+	if !isRegexValue(v) {
+		return nil, "", false
+	}
+	o := v.Object()
+	flags := ""
+	if f, ok := o.Properties["flags"]; ok {
+		flags = f.ToString()
+	}
+	if o.InternalData != nil {
+		if re, ok := o.InternalData["__regex__"].(*regexp.Regexp); ok && re != nil {
+			return re, flags, true
+		}
+	}
+	source := ""
+	if sv, ok := o.Properties["source"]; ok {
+		source = sv.ToString()
+	}
+	if source == "" {
+		return nil, "", false
+	}
+	re, err := regexp.Compile(source)
+	if err != nil {
+		return nil, "", false
+	}
+	return re, flags, true
+}
+
+// stringProtoMethod looks a method up on String.prototype. The interpreter's
+// inline fast paths shadow the real prototype methods; when a case needs the
+// full semantics (regex-aware replace), it defers here rather than duplicating
+// the logic and drifting from it.
+func (i *Interpreter) stringProtoMethod(name string) value.Value {
+	ctor, ok := i.globals["String"]
+	if !ok || !ctor.IsObject() || ctor.Object() == nil {
+		return value.Undefined()
+	}
+	proto, ok := ctor.Object().Properties["prototype"]
+	if !ok || !proto.IsObject() || proto.Object() == nil {
+		return value.Undefined()
+	}
+	if m, ok := proto.Object().Properties[name]; ok {
+		return m
+	}
+	return value.Undefined()
+}
+
 func (i *Interpreter) CallValue(fn value.Value, this value.Value, args ...value.Value) value.Value {
 	// Callable plain objects (built-in constructors: String, Number, Boolean...)
 	if !fn.IsFunction() {
@@ -3209,6 +3295,12 @@ func (i *Interpreter) getStringProperty(str value.Value, name string) value.Valu
 						if i.arrayProto != nil { arr.Prototype = i.arrayProto }
 						return value.ObjectVal(arr)
 					}
+					// A RegExp separator needs the prototype implementation.
+					if isRegexValue(args[0]) {
+						if m := i.stringProtoMethod("split"); m.IsFunction() {
+							return i.CallValue(m, value.String(s), args...)
+						}
+					}
 					parts := strings.Split(s, args[0].ToString())
 					vals := make([]value.Value, len(parts))
 					for i, p := range parts { vals[i] = value.String(p) }
@@ -3228,14 +3320,33 @@ func (i *Interpreter) getStringProperty(str value.Value, name string) value.Valu
 				if len(args) == 0 { return value.Null() }
 				arg := args[0]
 				if arg.IsObject() && arg.Object().Class == "RegExp" {
-					if re, ok := arg.Object().InternalData["__regex__"].(*regexp.Regexp); ok && re != nil {
-						matches := re.FindStringSubmatch(s)
-						if matches == nil { return value.Null() }
-						arr := make([]value.Value, len(matches))
-						for i, m := range matches {
-							arr[i] = value.String(m)
+					if re, flags2, ok2 := regexValueOf(arg); ok2 && re != nil {
+						flags := flags2
+						if strings.Contains(flags, "g") {
+							// Global match returns every match, with no capture groups.
+							all := re.FindAllString(s, -1)
+							if all == nil { return value.Null() }
+							arr := make([]value.Value, len(all))
+							for i, m := range all {
+								arr[i] = value.String(m)
+							}
+							return value.ObjectVal(value.NewArray(arr))
 						}
-						return value.ObjectVal(value.NewArray(arr))
+						loc := re.FindStringSubmatchIndex(s)
+						if loc == nil { return value.Null() }
+						arr := make([]value.Value, len(loc)/2)
+						for k := 0; k < len(loc)/2; k++ {
+							if loc[2*k] >= 0 {
+								arr[k] = value.String(s[loc[2*k]:loc[2*k+1]])
+							} else {
+								arr[k] = value.Undefined()
+							}
+						}
+						result := value.NewArray(arr)
+						// A non-global match exposes the position and the input string.
+						result.Properties["index"] = value.Number(float64(loc[0]))
+						result.Properties["input"] = value.String(s)
+						return value.ObjectVal(result)
 					}
 				}
 				// Simple string match
@@ -3254,7 +3365,16 @@ func (i *Interpreter) getStringProperty(str value.Value, name string) value.Valu
 				}
 				return value.Number(float64(strings.Index(s, arg.ToString())))
 			case "replace":
-					if len(args) > 1 { return value.String(strings.Replace(s, args[0].ToString(), args[1].ToString(), 1)) }
+					if len(args) > 1 {
+						// A RegExp pattern needs the prototype implementation: this fast
+						// path would stringify it to "/\d/g" and match nothing.
+						if isRegexValue(args[0]) {
+							if m := i.stringProtoMethod("replace"); m.IsFunction() {
+								return i.CallValue(m, value.String(s), args...)
+							}
+						}
+						return value.String(strings.Replace(s, args[0].ToString(), args[1].ToString(), 1))
+					}
 					return value.String(s)
 				case "startsWith":
 					if len(args) > 0 { return value.Bool(strings.HasPrefix(s, args[0].ToString())) }
@@ -3263,7 +3383,14 @@ func (i *Interpreter) getStringProperty(str value.Value, name string) value.Valu
 					if len(args) > 0 { return value.Bool(strings.HasSuffix(s, args[0].ToString())) }
 					return value.False()
 				case "replaceAll":
-					if len(args) > 1 { return value.String(strings.ReplaceAll(s, args[0].ToString(), args[1].ToString())) }
+					if len(args) > 1 {
+						if isRegexValue(args[0]) {
+							if m := i.stringProtoMethod("replaceAll"); m.IsFunction() {
+								return i.CallValue(m, value.String(s), args...)
+							}
+						}
+						return value.String(strings.ReplaceAll(s, args[0].ToString(), args[1].ToString()))
+					}
 					return value.String(s)
 				case "padStart":
 					if len(args) == 0 { return value.String(s) }

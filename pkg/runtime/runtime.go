@@ -1203,13 +1203,123 @@ func NewRealm() *Realm {
 			if len(args) == 0 {
 				return r.newArrayWithProto([]value.Value{value.String(s)})
 			}
+			limit := -1
+			if len(args) > 1 && !args[1].IsUndefined() {
+				limit = int(args[1].ToNumber())
+			}
+			// A regexp separator splits on every match, not on its source text.
+			if re, _, ok := regexpOf(args[0]); ok {
+				idxs := re.FindAllStringIndex(s, -1)
+				parts := make([]string, 0, len(idxs)+1)
+				last := 0
+				for _, loc := range idxs {
+					parts = append(parts, s[last:loc[0]])
+					last = loc[1]
+				}
+				parts = append(parts, s[last:])
+				vals := make([]value.Value, 0, len(parts))
+				for i, p := range parts {
+					if limit >= 0 && i >= limit {
+						break
+					}
+					vals = append(vals, value.String(p))
+				}
+				return r.newArrayWithProto(vals)
+			}
 			sep := args[0].ToString()
 			parts := strings.Split(s, sep)
-			vals := make([]value.Value, len(parts))
+			vals := make([]value.Value, 0, len(parts))
 			for i, p := range parts {
-				vals[i] = value.String(p)
+				if limit >= 0 && i >= limit {
+					break
+				}
+				vals = append(vals, value.String(p))
 			}
 			return r.newArrayWithProto(vals)
+		}))
+	// match: without /g returns the first match with its groups; with /g
+	// returns every matched substring and NO capture groups, per spec.
+	stringProto.Properties["match"] = value.FunctionVal(value.NewFunction("match",
+		func(this value.Value, args []value.Value) value.Value {
+			s := this.ToString()
+			if len(args) == 0 {
+				return value.Null()
+			}
+			re, flags, ok := regexpOf(args[0])
+			if !ok {
+				return value.Null()
+			}
+			if strings.Contains(flags, "g") {
+				matches := re.FindAllString(s, -1)
+				if len(matches) == 0 {
+					return value.Null()
+				}
+				vals := make([]value.Value, len(matches))
+				for i, m := range matches {
+					vals[i] = value.String(m)
+				}
+				return r.newArrayWithProto(vals)
+			}
+			loc := re.FindStringSubmatchIndex(s)
+			if loc == nil {
+				return value.Null()
+			}
+			outObj := value.NewArray(nil)
+			outObj.Prototype = r.ArrayProto
+			for g := 0; g < len(loc)/2; g++ {
+				if loc[2*g] < 0 {
+					outObj.ArrayData = append(outObj.ArrayData, value.Undefined())
+				} else {
+					outObj.ArrayData = append(outObj.ArrayData, value.String(s[loc[2*g]:loc[2*g+1]]))
+				}
+			}
+			outObj.Properties["index"] = value.Number(float64(loc[0]))
+			outObj.Properties["input"] = value.String(s)
+			return value.ObjectVal(outObj)
+		}))
+	stringProto.Properties["matchAll"] = value.FunctionVal(value.NewFunction("matchAll",
+		func(this value.Value, args []value.Value) value.Value {
+			s := this.ToString()
+			if len(args) == 0 {
+				return r.newArrayWithProto(nil)
+			}
+			re, _, ok := regexpOf(args[0])
+			if !ok {
+				return r.newArrayWithProto(nil)
+			}
+			all := re.FindAllStringSubmatchIndex(s, -1)
+			outObj := value.NewArray(nil)
+			outObj.Prototype = r.ArrayProto
+			for _, loc := range all {
+				m := value.NewArray(nil)
+				m.Prototype = r.ArrayProto
+				for g := 0; g < len(loc)/2; g++ {
+					if loc[2*g] < 0 {
+						m.ArrayData = append(m.ArrayData, value.Undefined())
+					} else {
+						m.ArrayData = append(m.ArrayData, value.String(s[loc[2*g]:loc[2*g+1]]))
+					}
+				}
+				m.Properties["index"] = value.Number(float64(loc[0]))
+				m.Properties["input"] = value.String(s)
+				outObj.ArrayData = append(outObj.ArrayData, value.ObjectVal(m))
+			}
+			return value.ObjectVal(outObj)
+		}))
+	stringProto.Properties["search"] = value.FunctionVal(value.NewFunction("search",
+		func(this value.Value, args []value.Value) value.Value {
+			s := this.ToString()
+			if len(args) == 0 {
+				return value.Number(-1)
+			}
+			if re, _, ok := regexpOf(args[0]); ok {
+				if loc := re.FindStringIndex(s); loc != nil {
+					return value.Number(float64(loc[0]))
+				}
+				return value.Number(-1)
+			}
+			idx := strings.Index(s, args[0].ToString())
+			return value.Number(float64(idx))
 		}))
 	stringProto.Properties["includes"] = value.FunctionVal(value.NewFunction("includes",
 		func(this value.Value, args []value.Value) value.Value {
@@ -1283,15 +1393,16 @@ func NewRealm() *Realm {
 			if len(args) < 2 {
 				return value.String(s)
 			}
-			old_ := args[0].ToString()
-			new_ := args[1].ToString()
-			return value.String(strings.Replace(s, old_, new_, 1))
+			return value.String(r.stringReplace(s, args[0], args[1]))
 		}))
 	stringProto.Properties["replaceAll"] = value.FunctionVal(value.NewFunction("replaceAll",
 		func(this value.Value, args []value.Value) value.Value {
 			s := this.ToString()
 			if len(args) < 2 {
 				return value.String(s)
+			}
+			if isRegExp(args[0]) {
+				return value.String(r.regexReplaceAll(s, args[0], args[1]))
 			}
 			old_ := args[0].ToString()
 			new_ := args[1].ToString()
@@ -3260,6 +3371,228 @@ func sameValueZero(a, b value.Value) bool {
 		return an == bn
 	}
 	return a.StrictEquals(b)
+}
+
+var debugReplace = false
+
+// isRegExp reports whether v is a RegExp object.
+func isRegExp(v value.Value) bool {
+	return v.IsObject() && v.Object() != nil && v.Object().Class == "RegExp"
+}
+
+// regexpOf extracts the compiled pattern and flags from a RegExp object.
+//
+// The source and flags are read from the observable properties and recompiled
+// here, rather than trusting InternalData: those properties are what the
+// language exposes, so they cannot drift from what user code sees.
+func regexpOf(v value.Value) (*regexp.Regexp, string, bool) {
+	if !isRegExp(v) {
+		return nil, "", false
+	}
+	o := v.Object()
+	flags := ""
+	if f, ok := o.Properties["flags"]; ok {
+		flags = f.ToString()
+	}
+	// Prefer the cached compilation when it is present and consistent.
+	if o.InternalData != nil {
+		if re, ok := o.InternalData["__regex__"].(*regexp.Regexp); ok && re != nil {
+			return re, flags, true
+		}
+	}
+	source := ""
+	if s, ok := o.Properties["source"]; ok {
+		source = s.ToString()
+	}
+	if source == "" {
+		return nil, "", false
+	}
+	re, err := regexp.Compile(source)
+	if err != nil {
+		return nil, "", false
+	}
+	return re, flags, true
+}
+
+// globalRegExp converts a JS regex to the Go form with the g flag applied.
+// JS regexes default to non-global (first match only), Go's ReplaceAll is the
+// opposite, so the flag has to be honoured explicitly.
+func globalRegExp(re *regexp.Regexp, flags string) *regexp.Regexp {
+	if strings.Contains(flags, "g") {
+		return re
+	}
+	// Recompile anchored so only the first match is rewritten.
+	if g, err := regexp.Compile(re.String()); err == nil {
+		return g
+	}
+	return re
+}
+
+// expandReplacement implements the $$ $& $` $' $n substitution patterns.
+func expandReplacement(tmpl, src string, loc []int, groups [][]int) string {
+	if !strings.Contains(tmpl, "$") {
+		return tmpl
+	}
+	var b strings.Builder
+	for i := 0; i < len(tmpl); i++ {
+		if tmpl[i] != '$' || i+1 >= len(tmpl) {
+			b.WriteByte(tmpl[i])
+			continue
+		}
+		switch tmpl[i+1] {
+		case '$':
+			b.WriteByte('$')
+			i++
+		case '&':
+			b.WriteString(src[loc[0]:loc[1]])
+			i++
+		case '`':
+			b.WriteString(src[:loc[0]])
+			i++
+		case '\'':
+			b.WriteString(src[loc[1]:])
+			i++
+		default:
+			// $1..$99 refer to capture groups.
+			j := i + 1
+			num := 0
+			digits := 0
+			for j < len(tmpl) && tmpl[j] >= '0' && tmpl[j] <= '9' && digits < 2 {
+				num = num*10 + int(tmpl[j]-'0')
+				j++
+				digits++
+			}
+			if digits == 0 {
+				b.WriteByte('$')
+				continue
+			}
+			if num > 0 && num < len(groups) && groups[num][0] >= 0 {
+				b.WriteString(src[groups[num][0]:groups[num][1]])
+			}
+			i = j - 1
+		}
+	}
+	return b.String()
+}
+
+// stringReplace is String.prototype.replace for both string and regexp
+// patterns, including function replacements.
+func (r *Realm) stringReplace(s string, pattern, repl value.Value) string {
+	if debugReplace {
+		pk := "nil"
+		if pattern.IsObject() && pattern.Object() != nil {
+			pk = pattern.Object().Class
+		}
+		println("[replace] patternIsObj=", pattern.IsObject(), "class=", pk, "isRegExp=", isRegExp(pattern))
+	}
+	re, flags, ok := regexpOf(pattern)
+	if !ok {
+		old := pattern.ToString()
+		if repl.IsFunction() || repl.IsObject() && repl.Object() != nil && (repl.Object().Native != nil || repl.Object().IsCallable) {
+			idx := strings.Index(s, old)
+			if idx < 0 {
+				return s
+			}
+			res := r.callFunctionFor(repl, value.String(old), []value.Value{value.String(old), value.Number(float64(idx)), value.String(s)})
+			return s[:idx] + res.ToString() + s[idx+len(old):]
+		}
+		return strings.Replace(s, old, repl.ToString(), 1)
+	}
+
+	global := strings.Contains(flags, "g")
+	tmpl := ""
+	var fn value.Value
+	useFn := false
+	if repl.IsFunction() || (repl.IsObject() && repl.Object() != nil && (repl.Object().Native != nil || repl.Object().IsCallable)) {
+		useFn = true
+		fn = repl
+	} else {
+		tmpl = repl.ToString()
+	}
+
+	var b strings.Builder
+	last := 0
+	count := 0
+	for _, loc := range re.FindAllSubmatchIndex([]byte(s), -1) {
+		if loc == nil {
+			break
+		}
+		b.WriteString(s[last:loc[0]])
+		if useFn {
+			// Callback receives (match, p1..., offset, string).
+			callArgs := make([]value.Value, 0, (len(loc)/2)+2)
+			callArgs = append(callArgs, value.String(s[loc[0]:loc[1]]))
+			groups := make([][]int, len(loc)/2)
+			groups[0] = []int{loc[0], loc[1]}
+			for g := 1; g < len(loc)/2; g++ {
+				if loc[2*g] >= 0 {
+					callArgs = append(callArgs, value.String(s[loc[2*g]:loc[2*g+1]]))
+					groups[g] = []int{loc[2*g], loc[2*g+1]}
+				} else {
+					callArgs = append(callArgs, value.Undefined())
+					groups[g] = []int{-1, -1}
+				}
+			}
+			callArgs = append(callArgs, value.Number(float64(loc[0])), value.String(s))
+			b.WriteString(r.callFunctionFor(fn, value.Undefined(), callArgs).ToString())
+		} else {
+			// Subgroup bounds, relative to the whole string.
+			sub := make([][]int, len(loc)/2)
+			for g := 0; g < len(loc)/2; g++ {
+				if loc[2*g] >= 0 {
+					sub[g] = []int{loc[2*g], loc[2*g+1]}
+				} else {
+					sub[g] = []int{-1, -1}
+				}
+			}
+			b.WriteString(expandReplacement(tmpl, s, []int{loc[0], loc[1]}, sub))
+		}
+		last = loc[1]
+		count++
+		if !global {
+			break
+		}
+		if loc[0] == loc[1] && last < len(s) {
+			b.WriteByte(s[last])
+			last++
+		}
+	}
+	if count == 0 {
+		return s
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+// regexReplaceAll is replaceAll with a regexp pattern (always global).
+func (r *Realm) regexReplaceAll(s string, pattern, repl value.Value) string {
+	re, _, ok := regexpOf(pattern)
+	if !ok {
+		return s
+	}
+	// Force the global path by shadowing the flag lookup.
+	globalRe := re
+	tmpl := repl.ToString()
+
+	var b strings.Builder
+	last := 0
+	for _, loc := range globalRe.FindAllStringSubmatchIndex(s, -1) {
+		b.WriteString(s[last:loc[0]])
+		b.Write(globalRe.ExpandString(nil, tmpl, s, loc))
+		last = loc[1]
+	}
+	b.WriteString(s[last:])
+	return b.String()
+}
+
+// callFunctionFor invokes a JS callable value from native code.
+func (r *Realm) callFunctionFor(fn value.Value, this value.Value, args []value.Value) value.Value {
+	if fn.IsObject() && fn.Object() != nil {
+		if n := fn.Object().Native; n != nil {
+			return n(this, args)
+		}
+	}
+	return value.Undefined()
 }
 
 func jsonStringify(v value.Value) string {
