@@ -1561,3 +1561,58 @@ cmd/zescheck      46/46 PASS
 2. `PUSH_INT; LT` 已做（`LT_LOCAL_INT`），`GT/GTE/LTE` 同理可扩。
 3. 然后是 AOT 代码生成 —— 但注意，融合已经把"每轮循环的分派次数"砍掉一半，
    AOT 的理论上限因此也被拉低了一些，需要重新评估性价比。
+
+---
+
+## 2026-12-11 凌晨 #3：`OP_INC_PROP` 评估——否决
+
+下一个候选融合模式是属性自增，也就是 `prop rw` 基准的形态：
+
+```
+o.x = o.x + 1
+  LOAD_GLOBAL o; LOAD_GLOBAL o; GET_PROPERTY x; ADD_INT 1; SET_PROPERTY x; POP
+```
+
+6 条指令看起来很适合压成 1 条 `INC_PROP`。**评估后否决**，理由如下。
+
+### 否决理由：`SET_PROPERTY` 的语义分支太多
+
+`OP_SET_PROPERTY` 的 handler 有 100 多行，覆盖：
+
+1. `obj.IsFunction()` → 静态 setter `fn.Setters[name]`
+2. `name == "__proto__"` → 直接改 `o.Prototype`
+3. `o.GetProxy() != nil` → Proxy 的 `set` trap / 转发 target
+4. `o.Setters[name]` → 实例 setter
+5. 原型链上的 setter（循环 `proto.Setters`）
+6. IC 快路径命中 → 写 `o.Slots`，`IsSlotsOnly()` 时先 `SyncProps()`
+7. IC miss → `SlotFor` 建槽后写
+8. 慢路径 → `o.Set(name, val)`
+
+**关键陷阱**：`o.Set()` 是慢路径兜底，而它**不处理 setter**（setter 在 1-5 单独做）。
+所以「直接用 `Get`/`Set` 实现 `INC_PROP`」会**静默改变 setter 语义**——
+这种 bug 只在有 setter 的对象上才暴露，普通基准测不出来。
+
+要在一条指令里正确复刻全部 8 个分支，等于把 100 行复制一份。
+一旦两份实现漂移，语义就会分叉，而这正是 `OP_ADD` 当时抽出 `addValues()`
+想避免的问题。**收益（`prop rw` 已 15.31ms / 3.27x）不值得这个风险。**
+
+### 更可行的方向（如果以后要做）
+
+不要复制 `SET_PROPERTY`，而是**把它重构为可复用的方法**：
+
+```go
+func (i *Interpreter) setProperty(obj value.Value, name string, val value.Value, ic *ICEntry) (newFrame bool)
+```
+
+`OP_SET_PROPERTY` 和 `OP_INC_PROP` 都调用它。这样语义只有一份，
+`INC_PROP` 才是安全的。重构本身有回归风险，需要 `zfusecheck` 级别的套件兜底。
+**记为待办，不列入本轮。**
+
+### 本轮验证
+
+```
+go build ./...    clean
+pkg/vm            249 PASS / 0 FAIL
+cmd/zescheck      46/46 PASS
+cmd/zfusecheck    21/21 PASS
+```
