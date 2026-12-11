@@ -90,6 +90,39 @@ func tryFuse(code []bytecode.Instruction, i int, targets map[int]bool, out *byte
 		return 0
 	}
 
+	// LOAD_LOCAL a; DUP; DEC; STORE_LOCAL a; POP  ->  DEC_LOCAL a
+	if match(bytecode.OP_LOAD_LOCAL, bytecode.OP_DUP, bytecode.OP_DEC, bytecode.OP_STORE_LOCAL, bytecode.OP_POP) {
+		a := code[i].Operand
+		if code[i+3].Operand == a {
+			*out = bytecode.Instruction{Op: bytecode.OP_DEC_LOCAL, Operand: a, Line: in.Line, ICSlot: -1}
+			return 5
+		}
+		return 0
+	}
+
+	// LOAD_UPVALUE a; DUP; INC; STORE_UPVALUE a; POP  ->  INC_UPVALUE a
+	// Closure counters live here: this is the `counter++` inside a function the
+	// outer scope returned. Both slot operands must name the same upvalue, or
+	// the sequence is not the in-place increment it looks like.
+	if match(bytecode.OP_LOAD_UPVALUE, bytecode.OP_DUP, bytecode.OP_INC, bytecode.OP_STORE_UPVALUE, bytecode.OP_POP) {
+		a := code[i].Operand
+		if code[i+3].Operand == a {
+			*out = bytecode.Instruction{Op: bytecode.OP_INC_UPVALUE, Operand: a, Line: in.Line, ICSlot: -1}
+			return 5
+		}
+		return 0
+	}
+
+	// LOAD_UPVALUE a; DUP; DEC; STORE_UPVALUE a; POP  ->  DEC_UPVALUE a
+	if match(bytecode.OP_LOAD_UPVALUE, bytecode.OP_DUP, bytecode.OP_DEC, bytecode.OP_STORE_UPVALUE, bytecode.OP_POP) {
+		a := code[i].Operand
+		if code[i+3].Operand == a {
+			*out = bytecode.Instruction{Op: bytecode.OP_DEC_UPVALUE, Operand: a, Line: in.Line, ICSlot: -1}
+			return 5
+		}
+		return 0
+	}
+
 	// DUP; STORE_GLOBAL a; POP  ->  STORE_GLOBAL_KEEP a
 	if match(bytecode.OP_DUP, bytecode.OP_STORE_GLOBAL, bytecode.OP_POP) {
 		*out = bytecode.Instruction{Op: bytecode.OP_STORE_GLOBAL_KEEP, Operand: code[i+1].Operand, Line: in.Line, ICSlot: -1}
@@ -274,6 +307,13 @@ func FuseFunction(f *bytecode.Function) {
 // fuseEnabled lets a benchmark A/B the pass at runtime from a single binary,
 // which matters on a phone where CPU frequency drifts between builds.
 var fuseEnabled = os.Getenv("SAMENGINE_NO_FUSE") == ""
+
+// SetFusionEnabled overrides the env switch at runtime. Used by the instruction
+// count tool to compare fused and unfused bytecode from one process.
+func SetFusionEnabled(on bool) { fuseEnabled = on }
+
+// FusionEnabled reports the current setting.
+func FusionEnabled() bool { return fuseEnabled }
 
 func FuseCode(f *bytecode.Function) {
 	if !fuseEnabled {

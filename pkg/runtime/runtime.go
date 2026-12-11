@@ -1610,10 +1610,21 @@ func NewRealm() *Realm {
 		}))
 	r.Math.Properties["round"] = value.FunctionVal(value.NewFunction("round",
 		func(this value.Value, args []value.Value) value.Value {
-			if len(args) > 0 {
-				return value.Number(math.Round(args[0].ToNumber()))
+			if len(args) == 0 {
+				return value.Number(math.NaN())
 			}
-			return value.Number(math.NaN())
+			x := args[0].ToNumber()
+			// ECMA-262 defines Math.round as floor(x + 0.5), not Go's
+			// half-away-from-zero: round(-0.5) is -0 and round(-2.5) is -2,
+			// where math.Round would give -1 and -3.
+			if math.IsNaN(x) || math.IsInf(x, 0) {
+				return value.Number(x)
+			}
+			r := math.Floor(x + 0.5)
+			if r == 0 && x < 0 {
+				return value.Number(math.Copysign(0, -1)) // keep the sign of zero
+			}
+			return value.Number(r)
 		}))
 	r.Math.Properties["sqrt"] = value.FunctionVal(value.NewFunction("sqrt",
 		func(this value.Value, args []value.Value) value.Value {

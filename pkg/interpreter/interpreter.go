@@ -924,6 +924,59 @@ func (i *Interpreter) execute() (value.Value, error) {
 			lv := frame.localAt(int(ins.Operand & 0xffff))
 			i.push(value.Bool(lv.ToNumber() <= float64(int32(ins.Operand>>16))))
 
+		case bytecode.OP_INC_UPVALUE:
+			// LOAD_UPVALUE a; DUP; INC; STORE_UPVALUE a; POP  =>  upvalue[a] += 1
+			// Closure counters (the `counter++` inside a returned function) run
+			// here, so keep the number fast path inline like INC_LOCAL does.
+			idx := int(ins.Operand)
+			if frame.upvBoxes != nil && idx < len(frame.upvBoxes) && frame.upvBoxes[idx] != nil {
+				box := frame.upvBoxes[idx]
+				cur := box.Value
+				if cur.IsNumber() {
+					box.Value = value.Number(cur.Number() + 1)
+				} else {
+					box.Value = value.Number(cur.ToNumber() + 1)
+				}
+			} else if frame.upvalues != nil && idx < len(frame.upvalues) {
+				cur := frame.upvalues[idx]
+				if cur.IsNumber() {
+					frame.upvalues[idx] = value.Number(cur.Number() + 1)
+				} else {
+					frame.upvalues[idx] = value.Number(cur.ToNumber() + 1)
+				}
+			}
+
+		case bytecode.OP_DEC_LOCAL:
+			// LOAD_LOCAL a; DUP; DEC; STORE_LOCAL a; POP  =>  locals[a] -= 1
+			idx := int(ins.Operand)
+			if frame.localBoxes == nil && idx < len(frame.locals) {
+				cur := frame.locals[idx]
+				if cur.IsNumber() {
+					frame.locals[idx] = value.Number(cur.Number() - 1)
+					continue
+				}
+			}
+			v := value.Number(frame.localAt(idx).ToNumber() - 1)
+			if frame.localBoxes != nil {
+				if box, ok := frame.localBoxes[idx]; ok {
+					box.Value = v
+					break
+				}
+			}
+			if idx < len(frame.locals) {
+				frame.locals[idx] = v
+			}
+
+		case bytecode.OP_DEC_UPVALUE:
+			// LOAD_UPVALUE a; DUP; DEC; STORE_UPVALUE a; POP  =>  upvalue[a] -= 1
+			idx := int(ins.Operand)
+			if frame.upvBoxes != nil && idx < len(frame.upvBoxes) && frame.upvBoxes[idx] != nil {
+				box := frame.upvBoxes[idx]
+				box.Value = value.Number(numOf(box.Value) - 1)
+			} else if frame.upvalues != nil && idx < len(frame.upvalues) {
+				frame.upvalues[idx] = value.Number(numOf(frame.upvalues[idx]) - 1)
+			}
+
 		case bytecode.OP_INC_LOCAL:
 			// LOAD_LOCAL a; DUP; INC; STORE_LOCAL a; POP  =>  locals[a] += 1
 			// Inlined: this runs once per loop iteration, so it must not pay a
@@ -1135,6 +1188,12 @@ func (i *Interpreter) execute() (value.Value, error) {
 					args = []value.Value{}
 				}
 				if !callee.IsFunction() {
+					// Built-in constructors (Boolean at least) are plain objects
+					// carrying a Native callback rather than Function values.
+					if callee.IsObject() && callee.Object() != nil && callee.Object().Native != nil {
+						i.push(callee.Object().Native(value.Undefined(), args))
+						continue
+					}
 					i.push(value.Undefined())
 					continue
 				}
@@ -1181,6 +1240,20 @@ func (i *Interpreter) execute() (value.Value, error) {
 			calleePos := argsStart
 			callee := i.pop()
 			if !callee.IsFunction() {
+				// Same story as the spread path: a callable object with a Native
+				// callback is a built-in constructor, not an error.
+				if callee.IsObject() && callee.Object() != nil && callee.Object().Native != nil {
+					var cargs []value.Value
+					if argCount == 0 {
+						cargs = zeroArgs
+					} else {
+						cargs = i.stack[argsStart : argsStart+argCount]
+					}
+					res := callee.Object().Native(value.Undefined(), cargs)
+					i.sp = argsStart
+					i.push(res)
+					continue
+				}
 				i.sp = argsStart
 				i.push(value.Undefined())
 				continue

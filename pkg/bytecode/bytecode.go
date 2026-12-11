@@ -167,6 +167,12 @@ const (
 	OP_GT_LOCAL_INT  // push locals[a] > n   (fuses LOAD_LOCAL a; PUSH_INT n; GT)
 	OP_GTE_LOCAL_INT // push locals[a] >= n  (fuses LOAD_LOCAL a; PUSH_INT n; GTE)
 	OP_LTE_LOCAL_INT // push locals[a] <= n  (fuses LOAD_LOCAL a; PUSH_INT n; LTE)
+
+	// Fused increment/decrement in place. The DEC halves were missing: `--i`
+	// still expanded to LOAD; DUP; DEC; STORE; POP, five dispatches for one add.
+	OP_INC_UPVALUE // upvalue[a] += 1  (fuses LOAD_UPVALUE a; DUP; INC; STORE_UPVALUE a; POP)
+	OP_DEC_LOCAL   // locals[a] -= 1   (fuses LOAD_LOCAL a; DUP; DEC; STORE_LOCAL a; POP)
+	OP_DEC_UPVALUE // upvalue[a] -= 1  (fuses LOAD_UPVALUE a; DUP; DEC; STORE_UPVALUE a; POP)
 )
 // OpcodeNames maps an opcode to its Go constant name. Disassemblers and
 // debugging output use it; the interpreter does not.
@@ -287,6 +293,9 @@ var OpcodeNames = [256]string{
 	OP_GT_LOCAL_INT: "OP_GT_LOCAL_INT",
 	OP_GTE_LOCAL_INT: "OP_GTE_LOCAL_INT",
 	OP_LTE_LOCAL_INT: "OP_LTE_LOCAL_INT",
+	OP_INC_UPVALUE: "OP_INC_UPVALUE",
+	OP_DEC_LOCAL: "OP_DEC_LOCAL",
+	OP_DEC_UPVALUE: "OP_DEC_UPVALUE",
 	OP_STORE_LOCAL_KEEP: "OP_STORE_LOCAL_KEEP",
 }
 
@@ -408,6 +417,9 @@ var opcodeNames = [...]string{
 	OP_GT_LOCAL_INT:      "GT_LOCAL_INT",
 	OP_GTE_LOCAL_INT:     "GTE_LOCAL_INT",
 	OP_LTE_LOCAL_INT:     "LTE_LOCAL_INT",
+	OP_INC_UPVALUE:       "INC_UPVALUE",
+	OP_DEC_LOCAL:         "DEC_LOCAL",
+	OP_DEC_UPVALUE:       "DEC_UPVALUE",
 	OP_STORE_LOCAL_KEEP:  "STORE_LOCAL_KEEP",
 }
 
