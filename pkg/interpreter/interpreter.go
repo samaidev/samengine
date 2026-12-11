@@ -863,6 +863,15 @@ func (i *Interpreter) execute() (value.Value, error) {
 				},
 				Properties: make(map[string]value.Value),
 			}
+			// A named function exposes its name and arity as own properties;
+			// code reads fn.name to build stack traces and to detect anonymous
+			// callbacks.
+			if bf.Name != "" {
+				fn.Properties["name"] = value.String(bf.Name)
+			} else {
+				fn.Properties["name"] = value.String("")
+			}
+			fn.Properties["length"] = value.Number(float64(bf.ParamCount))
 			// Create prototype object for non-arrow functions
 			if !bf.IsArrow {
 				proto := value.NewObject()

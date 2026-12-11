@@ -2416,7 +2416,6 @@ func (c *Compiler) compileArrowFunction(n *ast.ArrowFunctionExpression) {
 	subFn := bytecode.NewFunction("<arrow>", len(n.Params))
 	subFn.Source = c.funcSourceAt(n.Pos(), true)
 	subFn.IsArrow = true
-	subFn.Source = n.Source
 	if blk, ok := n.Body.(*ast.BlockStatement); ok {
 		subFn.IsStrict = hasUseStrictDirective(blk.Body)
 	}

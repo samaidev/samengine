@@ -86,6 +86,10 @@ func (p *Parser) ParseProgram() (*ast.Program, error) {
 	if len(p.errors) > 0 {
 		return prog, p.errors[0]
 	}
+	// Attach each function's own source text in one pass over the finished AST.
+	// Doing it here instead of at every construction site keeps the nine
+	// function-parsing paths from each having to remember.
+	p.attachFunctionSources(prog)
 	return prog, nil
 }
 
@@ -2195,14 +2199,196 @@ func (p *Parser) srcSlice(start, end int) string {
 	return p.src[start:end]
 }
 
-// findBodyEnd scans forward from the opening brace of a function body and
-// returns the index just past its matching closing brace, skipping over
-// strings, template literals and comments so braces inside them do not
-// miscount nesting.
+
+// --- Function.prototype.toString support -----------------------------------
+//
+// A function value must stringify to its own source text. The AST is walked
+// once after parsing and each function node stores the slice of the program
+// text that produced it.
+
+// attachFunctionSources fills in the Source field of every function node.
+func (p *Parser) attachFunctionSources(prog *ast.Program) {
+	for _, stmt := range prog.Body {
+		p.attachSourcesStmt(stmt)
+	}
+}
+
+func (p *Parser) attachSourcesBlock(b *ast.BlockStatement) {
+	if b == nil {
+		return
+	}
+	for _, s := range b.Body {
+		p.attachSourcesStmt(s)
+	}
+}
+
+func (p *Parser) attachSourcesStmt(s ast.Statement) {
+	switch n := s.(type) {
+	case nil:
+		return
+	case *ast.FunctionDeclaration:
+		p.setFuncSource(n.Pos(), &n.Source)
+		p.attachSourcesBlock(n.Body)
+	case *ast.BlockStatement:
+		p.attachSourcesBlock(n)
+	case *ast.ExpressionStatement:
+		p.attachSourcesExpr(n.Expression)
+	case *ast.VariableDeclaration:
+		for _, d := range n.Declarations {
+			if d.Init != nil {
+				p.attachSourcesExpr(d.Init)
+			}
+		}
+	case *ast.ReturnStatement:
+		if n.Argument != nil {
+			p.attachSourcesExpr(n.Argument)
+		}
+	case *ast.ThrowStatement:
+		if n.Argument != nil {
+			p.attachSourcesExpr(n.Argument)
+		}
+	case *ast.IfStatement:
+		p.attachSourcesExpr(n.Test)
+		p.attachSourcesStmt(n.Consequent)
+		p.attachSourcesStmt(n.Alternate)
+	case *ast.ForStatement:
+		p.attachSourcesStmt(n.Init)
+		if n.Update != nil {
+			p.attachSourcesExpr(n.Update)
+		}
+		p.attachSourcesStmt(n.Body)
+	case *ast.WhileStatement:
+		p.attachSourcesExpr(n.Test)
+		p.attachSourcesStmt(n.Body)
+	case *ast.DoWhileStatement:
+		p.attachSourcesStmt(n.Body)
+		p.attachSourcesExpr(n.Test)
+	case *ast.TryStatement:
+		p.attachSourcesBlock(n.Block)
+		if n.Handler != nil {
+			p.attachSourcesBlock(n.Handler.Body)
+		}
+		p.attachSourcesBlock(n.Finalizer)
+	case *ast.SwitchStatement:
+		p.attachSourcesExpr(n.Discriminant)
+		for _, cs := range n.Cases {
+			for _, st := range cs.Consequent {
+				p.attachSourcesStmt(st)
+			}
+		}
+	case *ast.LabeledStatement:
+		p.attachSourcesStmt(n.Body)
+	case *ast.ClassDeclaration:
+		// Method bodies inside a class are reached through their own
+		// FunctionExpression nodes when the class is compiled; nothing to
+		// attach here.
+	}
+}
+
+func (p *Parser) attachSourcesExpr(e ast.Expression) {
+	switch n := e.(type) {
+	case nil:
+		return
+	case *ast.FunctionExpression:
+		p.setFuncSource(n.Pos(), &n.Source)
+		p.attachSourcesBlock(n.Body)
+	case *ast.ArrowFunctionExpression:
+		if blk, ok := n.Body.(*ast.BlockStatement); ok {
+			p.setFuncSource(n.Pos(), &n.Source)
+			p.attachSourcesBlock(blk)
+		}
+	case *ast.CallExpression:
+		p.attachSourcesExpr(n.Callee)
+		for _, a := range n.Arguments {
+			p.attachSourcesExpr(a)
+		}
+	case *ast.NewExpression:
+		for _, a := range n.Arguments {
+			p.attachSourcesExpr(a)
+		}
+	case *ast.AssignmentExpression:
+		p.attachSourcesExpr(n.Right)
+	case *ast.BinaryExpression:
+		p.attachSourcesExpr(n.Left)
+		p.attachSourcesExpr(n.Right)
+	case *ast.LogicalExpression:
+		p.attachSourcesExpr(n.Left)
+		p.attachSourcesExpr(n.Right)
+	case *ast.UnaryExpression:
+		p.attachSourcesExpr(n.Argument)
+	case *ast.ConditionalExpression:
+		p.attachSourcesExpr(n.Test)
+		p.attachSourcesExpr(n.Consequent)
+		p.attachSourcesExpr(n.Alternate)
+	case *ast.MemberExpression:
+		p.attachSourcesExpr(n.Object)
+	case *ast.ArrayExpression:
+		for _, el := range n.Elements {
+			p.attachSourcesExpr(el)
+		}
+	case *ast.ObjectExpression:
+		for _, pr := range n.Properties {
+			p.attachSourcesExpr(pr.Value)
+		}
+	case *ast.SequenceExpression:
+		for _, x := range n.Expressions {
+			p.attachSourcesExpr(x)
+		}
+	}
+}
+
+// setFuncSource slices a function's text from its keyword through the closing
+// brace of its body. The keyword may follow modifiers (async, export), so the
+// scan starts at the node position and looks for the first '{' that begins the
+// body -- guarded so a '{' inside a parameter default cannot be mistaken for it.
+func (p *Parser) setFuncSource(loc ast.Position, target *string) {
+	if target == nil || *target != "" {
+		return
+	}
+	start := loc.Offset
+	if start < 0 || start >= len(p.src) {
+		return
+	}
+	// Walk forward to the body's opening brace, tracking parens so that
+	// destructuring in parameters does not confuse us.
+	depth := 0
+	open := -1
+	for i := start; i < len(p.src); i++ {
+		switch p.src[i] {
+		case '(':
+			depth++
+		case ')':
+			if depth > 0 {
+				depth--
+			}
+		case '{':
+			if depth == 0 {
+				open = i
+			}
+		case '=':
+			// `=>` for arrows: the body may be an expression, not a block.
+			if i+1 < len(p.src) && p.src[i+1] == '>' {
+				i++
+			}
+		}
+		if open >= 0 {
+			break
+		}
+	}
+	if open < 0 {
+		return
+	}
+	end := p.findBodyEnd(open)
+	if end > open && end <= len(p.src) {
+		*target = p.src[start:end]
+	}
+}
+
+// findBodyEnd returns the index just past the brace matching the one at open,
+// skipping strings, template literals and comments.
 func (p *Parser) findBodyEnd(open int) int {
 	depth := 0
-	i := open
-	for i < len(p.src) {
+	for i := open; i < len(p.src); i++ {
 		switch p.src[i] {
 		case '{':
 			depth++
@@ -2233,7 +2419,6 @@ func (p *Parser) findBodyEnd(open int) int {
 				i++
 			}
 		}
-		i++
 	}
 	return len(p.src)
 }
