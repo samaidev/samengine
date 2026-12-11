@@ -2052,13 +2052,36 @@ func (c *Compiler) compileCall(n *ast.CallExpression) {
 // The tag function receives (strings, ...expressions) where strings is a frozen array
 // of the template string segments.
 func (c *Compiler) compileTaggedTemplate(tag ast.Expression, tmpl *ast.TemplateLiteral) {
-	// Create the strings array: [quasi0, quasi1, ...]
+	// ES2015 12.2.9.3: the tag receives the template object -- an array of the
+	// cooked strings with a frozen-looking `raw` property holding the raw
+	// (un-escaped) source text, same length. String.raw reads exactly that, so
+	// without `raw` it silently produces the empty string.
+	//
+	// Build `raw` first (it must be a separate array), keep it in a temp local,
+	// then build the cooked array and attach raw to it.
+	rawSlot := c.currentScope().declare("__tmpl_raw__")
+	c.emit(bytecode.OP_NEW_ARRAY, 0, 0)
+	for _, quasi := range tmpl.Quasis {
+		c.emit(bytecode.OP_DUP, 0, 0)
+		c.emit(bytecode.OP_PUSH_STRING, c.emitString(quasi.Raw), 0)
+		c.emit(bytecode.OP_ARRAY_PUSH, 0, 0)
+	}
+	c.emit(bytecode.OP_STORE_LOCAL, int32(rawSlot), 0)
+
 	c.emit(bytecode.OP_NEW_ARRAY, 0, 0)
 	for _, quasi := range tmpl.Quasis {
 		c.emit(bytecode.OP_DUP, 0, 0)
 		c.emit(bytecode.OP_PUSH_STRING, c.emitString(quasi.Cooked), 0)
 		c.emit(bytecode.OP_ARRAY_PUSH, 0, 0)
 	}
+	// Attach `raw`. OP_SET_PROPERTY takes the property name from the constant
+	// pool (Operand), not from the stack, and pushes the assigned value back as
+	// its result -- drop that result so the template object is the only thing
+	// left on the stack for the call.
+	c.emit(bytecode.OP_DUP, 0, 0)
+	c.emit(bytecode.OP_LOAD_LOCAL, int32(rawSlot), 0)
+	c.emit(bytecode.OP_SET_PROPERTY, int32(c.emitString("raw")), 0)
+	c.emit(bytecode.OP_POP, 0, 0)
 	// Push expressions as additional arguments
 	argCount := 1 // strings array
 	for _, expr := range tmpl.Expressions {
