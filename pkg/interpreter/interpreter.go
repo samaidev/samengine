@@ -2109,6 +2109,22 @@ func (i *Interpreter) execute() (value.Value, error) {
 						i.push(val)
 						break
 					}
+					// A fresh literal: the property does not exist in the hidden
+					// class yet, so extend the shape and add a slot. Falling through
+					// to Set() here would call syncProps() and build the whole
+					// Properties map on the *first* property of every literal --
+					// which is exactly the allocation the slots-only design exists
+					// to avoid.
+					if o.IsSlotsOnly() {
+						o.HiddenClass = o.HiddenClass.AddProperty(name)
+						slot := o.HiddenClass.SlotFor(name)
+						for len(o.Slots) <= slot {
+							o.Slots = append(o.Slots, value.Undefined())
+						}
+						o.Slots[slot] = val
+						i.push(val)
+						break
+					}
 				}
 				o.Set(name, val)
 				i.push(val)

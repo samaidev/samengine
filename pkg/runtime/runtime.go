@@ -758,7 +758,9 @@ func NewRealm() *Realm {
 			}
 			arr := this.Object()
 			for _, v := range arr.ArrayData {
-				if v.StrictEquals(args[0]) {
+				// includes uses SameValueZero, not strict equality: NaN matches
+				// NaN (indexOf, being strict, deliberately does not).
+				if sameValueZero(v, args[0]) {
 					return value.True()
 				}
 			}
@@ -1465,6 +1467,13 @@ func NewRealm() *Realm {
 	r.Number = preallocProps(value.NewObject(), 24)
 	r.Number.Class = "Function"
 	r.Number.IsCallable = true
+	// Number(x) converts; without this the callable produced undefined.
+	r.Number.Native = func(this value.Value, args []value.Value) value.Value {
+		if len(args) == 0 {
+			return value.Number(0)
+		}
+		return value.Number(args[0].ToNumber())
+	}
 	r.Number.Properties["MAX_SAFE_INTEGER"] = value.Number(9007199254740991)
 	r.Number.Properties["MIN_SAFE_INTEGER"] = value.Number(-9007199254740991)
 	r.Number.Properties["MAX_VALUE"] = value.Number(math.MaxFloat64)
@@ -3238,6 +3247,19 @@ func objectTag(v value.Value) string {
 		return "Object"
 	}
 	return "Object"
+}
+
+// sameValueZero implements the SameValueZero comparison used by includes and
+// Map/Set: like === except that NaN equals NaN.
+func sameValueZero(a, b value.Value) bool {
+	if a.IsNumber() && b.IsNumber() {
+		an, bn := a.Number(), b.Number()
+		if math.IsNaN(an) && math.IsNaN(bn) {
+			return true
+		}
+		return an == bn
+	}
+	return a.StrictEquals(b)
 }
 
 func jsonStringify(v value.Value) string {

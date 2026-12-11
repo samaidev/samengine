@@ -210,6 +210,24 @@ func (v Value) ToNumber() float64 {
 		if s == "-Infinity" {
 			return math.Inf(-1)
 		}
+		// StringNumericLiteral accepts 0x/0o/0b radix prefixes, which
+		// ParseFloat does not: +"0x10" is 16, not NaN.
+		if len(s) > 2 && s[0] == '0' {
+			switch s[1] {
+			case 'x', 'X':
+				if n, err := strconv.ParseInt(s[2:], 16, 64); err == nil {
+					return float64(n)
+				}
+			case 'o', 'O':
+				if n, err := strconv.ParseInt(s[2:], 8, 64); err == nil {
+					return float64(n)
+				}
+			case 'b', 'B':
+				if n, err := strconv.ParseInt(s[2:], 2, 64); err == nil {
+					return float64(n)
+				}
+			}
+		}
 		n, err := strconv.ParseFloat(s, 64)
 		if err != nil {
 			return math.NaN()
