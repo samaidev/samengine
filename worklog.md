@@ -2208,3 +2208,93 @@ function mk(){ var n=0; return function(){ return (n++) + "," + (++n) + "," + n 
 2. 调用相关融合：`CALL_METHOD` 前的 receiver pickup。
 3. HiddenClass 转换路径的分配削减（`zshape`/`zobjprobe` 已有探测工具）。
 4. AOT 代码生成（注意融合已经砍掉一半分派，需重新评估上限）。
+
+---
+
+## 2026-12-11 凌晨 #4：前缀与全局自增融合；自增融合矩阵完成
+
+### 补齐的两类形状
+
+反汇编确认编译器对同一操作生成不同序列，取决于**结果怎么用**和**变量在哪**：
+
+| 写法 | 字节码 |
+|---|---|
+| `n++`（取值） | `LOAD; DUP; INC; STORE` |
+| `n++`（语句） | `LOAD; DUP; INC; STORE; POP` |
+| `++n`（取值） | `LOAD; INC; DUP; STORE` ← **INC/DUP 顺序相反** |
+| `g++` / `g--` | `LOAD_GLOBAL; DUP; INC; STORE_GLOBAL` |
+
+前缀与后缀**只差 INC 在 DUP 的左边还是右边**，而这恰恰决定了栈上留下的是新值还是旧值。所以两条规则必须分开写，不能参数化合并 —— 代码里留了注释说明原因。
+
+全局更新的操作数是**常量索引**而非槽位，因此 `LOAD_GLOBAL` 和 `STORE_GLOBAL` 必须指向同一个常量，才算原地更新。
+
+### 自增/自减融合矩阵（现已完整）
+
+| | 局部 | upvalue | 全局 |
+|---|---|---|---|
+| 后缀取值 | `INC_LOCAL_POST` | `INC_UPVALUE_POST` | `INC_GLOBAL_POST` |
+| 后缀语句 | `INC_LOCAL` | `INC_UPVALUE` | — |
+| 前缀取值 | `INC_LOCAL_PRE` | `INC_UPVALUE_PRE` | `INC_GLOBAL_PRE` |
+| 减法版 | 全部 `DEC_*` 对应 | | |
+
+每条都是 **4~5 → 1** 次分派。
+
+### 又一次被 `go run` 骗
+
+新测试第一次跑直接 panic：
+
+```
+panic: runtime error: index out of range [-1]
+  interpreter.pop → interpreter.execute
+```
+
+看起来像栈失衡这种最严重的 bug。实际把二进制 `go build -o` 出来单独跑，
+**17 个隔离用例全对**，完整套件 29/29 全过 —— 是 `go run` 返回了上一次的
+缓存二进制。这个坑 worklog 里早就记过，这次还是被骗了十几分钟。
+
+**教训加强**：见到栈相关的诡异症状，第一件事是 `go build -o /root/x` 再执行，
+别信 `go run`。
+
+### 验证
+
+| 检查 | 结果 |
+|---|---|
+| `go vet ./pkg/...` | 干净 |
+| `pkg/vm` | 249/249 |
+| `cmd/zescheck` | 46/46 |
+| `cmd/zcmpcheck` | 28/28 |
+| `cmd/zupvcheck` | 21/21 |
+| `cmd/zpostcheck` | 25/25 |
+| `cmd/zprecheck` | 29/29（新增） |
+
+`zprecheck` 的重点是**前缀与后缀绝不能互换**，包括：
+`(g++)+","+(++g)+","+g` 混合表达式、两个变量连续自增、循环更新子句用 `++i`、
+非数字 coerce、减到负数以下。
+
+### 当前指令数全表（`cmd/zcount`）
+
+| 程序 | 指令数 | 融合数 |
+|---|---|---|
+| simple sum | 12 | 4 |
+| global counter | 12 | 3 |
+| globals mix | 12 | 3 |
+| countdown | 12 | 4 |
+| prefix loop | 13 | 4 |
+| arith loop | 16 | 5 |
+| bitwise / modulo | 16 | 3 |
+| array push | 17 | 2 |
+| closure | 19 | 1 |
+| nested loop | 19 | 6 |
+| fn call | 20 | 4 |
+| closure stmt | 20 | 1 |
+| prop rw | 21 | 3 |
+| fib | 21 | 3 |
+
+### 下一步
+
+1. **调用路径融合**：`fn call` 20 条、融合 4 条，`CALL` 前仍有
+   `PUSH_INT; LOAD_GLOBAL; CALL` 三段可以压成一段。
+2. `prop rw` 21 条只融合 3 条 —— `LOAD_GLOBAL; LOAD_GLOBAL; GET_PROPERTY`
+   可以合成一条取属性指令。
+3. test262 正式接入（功能覆盖的长期缺口）。
+4. AOT 仍在最后。

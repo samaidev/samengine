@@ -624,13 +624,14 @@ func (o *Object) Get(name string) (Value, bool) {
 
 // Set sets a property.
 func (o *Object) Set(name string, v Value) {
-	// A literal filled through slots may not have a map yet.
-	o.syncProps()
 	if o == nil {
 		return
 	}
 	// A literal keeps its data in slots only; materialise the map before any
-	// branch below reads or writes it.
+	// branch below reads or writes it. This was called twice, and the first
+	// call happened before the nil check -- so a nil receiver would have been
+	// dereferenced, and every Set on a slots-only literal paid for a second
+	// no-op sync in the hottest object path there is.
 	o.syncProps()
 	if !o.Extensible {
 		// Frozen object: check if property already exists
