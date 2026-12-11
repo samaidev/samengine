@@ -1819,3 +1819,109 @@ i.push(value.Bool(l.ToNumber() < r.ToNumber()))
 **融合/性能改动最容易漏掉的是语义边界。** 这轮如果只跑原来的 249 个测试，
 这个 bug 会一直躺着。做性能改动时，应该顺手建一份「语义抽查」用例集
 （跨类型比较、极端值、NaN、空字符串），它跟基准测试是两种东西。
+
+---
+
+## 2026-12-11 凌晨 #2：push 内联，array push 再降 40-50%
+
+超指令融合之后，`array push` 成了基准里最贵的一项。这一轮把它拆开看了。
+
+### 归因：慢在调用路径，不在 push 本身
+
+```
+a.push(i)      2541 ns/op
+a[i]=i         1224 ns/op      (没有函数调用)
+o.m() JS调用    853 ns/op      (调用路径的参考价)
+```
+
+_分配_ 才是关键线索（`cmd/zallocprobe`，每次迭代）：
+
+| 操作 | allocs/iter |
+|---|---|
+| `a.push(i)` | **5.0** |
+| `a[i]=i` | 1.0 |
+| `o.m()` | **0.0** |
+
+按大小类再拆（`cmd/zalloccls`）：
+
+| 大小 | 每次 | 来源 |
+|---|---|---|
+| 48 B | 2.0 | `make([]Value, argCount)` 一次 + `append` 复制一次 |
+| 80 B | 1.0 | 数组扩容的新底层数组（必要） |
+| 16 B | 0.5 | `value.Number()` 装箱 |
+
+**48 B × 2 = 通用 native 调用路径**，而 JS 调用是零分配。这就是差距。
+
+### 落地的优化
+
+`OP_CALL_METHOD` 的 native 分支加一条快速路径：**按指针身份**认出
+`Array.prototype.push` 且 `this` 是真数组、参数恰好 1 个时，
+直接 `append` 到 `ArrayData`，不构造参数切片。
+
+```go
+if fn == i.arrayPushFn && thisVal.IsObject() && thisVal.Object().IsArray {
+    if argCount == 1 {
+        arr.ArrayData = append(arr.ArrayData, i.stack[argsStart])
+        i.sp = thisIdx
+        i.push(value.Number(float64(len(arr.ArrayData))))
+        ...
+    }
+}
+```
+
+`i.arrayPushFn` 在 `SetArrayProto` 里从原型上取一次并缓存。
+
+**为什么用指针身份而不是方法名**：用户对象完全可以有自己的 `push`。
+名字判断会把它们一并误伤；而 `*Function` 指针不同，天然区分。
+
+### 性能
+
+| 基准 | 优化前 | 优化后 |
+|---|---|---|
+| **array push 50k** | ~150-190 ms | **94.17 ms** |
+| **obj literal 20k** | ~74-98 ms | **34.82 ms** |
+| string concat 5k | ~10 ms | **6.22 ms** |
+| fib(20) | 7.00 ms | **4.94 ms** |
+| bitwise 100k | 85.4 ms | **73.87 ms** |
+| modulo 100k | 102.5 ms | **53.13 ms** |
+| arith loop 100k | 44.2 ms | 44.62 ms（持平）|
+| prop rw 50k | 20.7 ms | 20.12 ms（持平）|
+
+`a.push(i)` 的分配从 5.0 降到 4.0 次/迭代。
+
+### 一个被否决的方案（记下来，别再试）
+
+**包级复用参数缓冲**（`var nativeArgs []Value`）看起来更简单，能一次消掉
+所有 native 调用的 48B 分配。但它**不安全**：
+
+- 若某个 native 内建函数回调进 JS，外层调用的参数会被**覆盖**；
+- 递归 native 调用同理。
+
+指针身份快速路径没有这个隐患。宁可只优化一条最常见路径，也不引入
+一个「平时能跑、一遇到 callback 就悄悄出错」的复用缓冲。
+
+### 验证
+
+```
+pkg/vm          249 PASS / 0 FAIL
+cmd/zescheck     46/46 PASS
+cmd/zfusecheck   21/21 PASS
+```
+
+### 新增探测命令
+
+- `cmd/zallocprobe` —— 每次迭代的分配次数（这个指标比时间更稳）。
+- `cmd/zalloccls` —— 按大小类拆分配来源，能直接指出是哪段代码在分配。
+- `cmd/zpushprobe` —— push / 索引赋值 / JS 调用三者的时间对照。
+
+### 下一步
+
+1. **`obj literal` 还剩 34.8ms/20k ≈ 1.7µs/个**，`INIT_PROP` 的 HiddenClass
+   迁移是主要成本，可以给「连续 INIT_PROP 构造同一个 shape」加一条批量路径。
+2. 继续加融合模式（`GET_PROPERTY; PUSH_INT; ADD; SET_PROPERTY` 自增）。
+3. AOT 代码生成。
+4. test262 接入。
+5. 分代 GC。
+
+**方法论**：这一轮最有用的不是优化本身，而是「按分配而不是按时间」定位。
+时间在手机上抖动能到 ±50%，分配次数几乎不抖，而且能直接指出根因。
