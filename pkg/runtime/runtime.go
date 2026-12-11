@@ -579,7 +579,13 @@ func NewRealm() *Realm {
 						mapFn = args[1]
 					}
 					for idx := 0; idx < n; idx++ {
-						el, _ := o.Get(strconv.Itoa(idx))
+						// A missing index is undefined, not an error: Array.from is
+						// most often used with {length: n} and a mapper that builds
+						// each element from the index alone.
+						el, ok := o.Get(strconv.Itoa(idx))
+						if !ok {
+							el = value.Undefined()
+						}
 						if hasMap {
 							el = r.CallFunc(mapFn, value.Undefined(), el, value.Number(float64(idx)))
 						}
