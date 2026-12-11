@@ -126,7 +126,7 @@ func tryFuse(code []bytecode.Instruction, i int, targets map[int]bool, out *byte
 				Op:      bytecode.OP_INC_PROP,
 				Operand: int32(o1) | int32(c1)<<16,
 				Line:    in.Line,
-				ICSlot:  code[i+1].ICSlot,
+				ICSlot: -1, // fresh slot assigned in Fuse() below
 			}
 			return 10
 		}
@@ -413,6 +413,22 @@ func Fuse(code []bytecode.Instruction) []bytecode.Instruction {
 
 	if len(out) == len(code) {
 		return code // nothing fused
+	}
+
+	// OP_INC_PROP is the only fused opcode that carries an inline cache, and
+	// it can only have been produced above. Give it a slot past every one the
+	// compiler already handed out; reusing -1 would leave the cache cold.
+	var nextIC int32
+	for _, ins := range code {
+		if ins.ICSlot >= nextIC {
+			nextIC = ins.ICSlot + 1
+		}
+	}
+	for k := range out {
+		if out[k].Op == bytecode.OP_INC_PROP && out[k].ICSlot < 0 {
+			out[k].ICSlot = nextIC
+			nextIC++
+		}
 	}
 
 	// Remap branch operands to their new positions. A target is never inside a

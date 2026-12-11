@@ -204,10 +204,15 @@ const (
 	OP_DEC_GLOBAL_POST // push globals[g], then globals[g] -= 1 (fuses LOAD_GLOBAL g; DUP; DEC; STORE_GLOBAL g)
 	OP_DEC_GLOBAL_PRE  // globals[g] -= 1, push new          (fuses LOAD_GLOBAL g; DEC; DUP; STORE_GLOBAL g)
 
-	// Property increments. `o.count++` used to go through GET_PROPERTY /
-	// DUP / INC / SET_PROPERTY / POP. Fusing it removes two stack
-	// round-trips and, on an inline-cache hit, the property lookup too.
-	OP_INC_PROP // obj.prop += 1 (fuses GET_PROPERTY n; DUP; INC; SET_PROPERTY n; POP)
+	// Property post-increment used as a statement.
+	//
+	// `o.p++;` compiles to ten instructions that shuffle the old value
+	// through a scratch local: LOAD_LOCAL o; GET_PROPERTY c; STORE_LOCAL t;
+	// LOAD_LOCAL o; LOAD_LOCAL t; INC; SET_PROPERTY c; POP; LOAD_LOCAL t; POP.
+	// The fused opcode replaces all ten and leaves the stack untouched.
+	// Operand packs the object slot in the low 16 bits and the property
+	// constant index in the high 16 bits.
+	OP_INC_PROP
 )
 // OpcodeNames maps an opcode to its Go constant name. Disassemblers and
 // debugging output use it; the interpreter does not.
@@ -483,6 +488,7 @@ var opcodeNames = [...]string{
 	OP_DEC_GLOBAL_PRE:    "DEC_GLOBAL_PRE",
 	OP_STORE_LOCAL_KEEP:   "STORE_LOCAL_KEEP",
 	OP_FRESH_LOOP_BINDING: "FRESH_LOOP_BINDING",
+	OP_INC_PROP:           "INC_PROP",
 }
 
 func (op Opcode) String() string {

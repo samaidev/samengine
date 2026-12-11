@@ -1470,20 +1470,40 @@ func (i *Interpreter) execute() (value.Value, error) {
 			name := frame.fn.Constants[propIdx].(string)
 			if obj.IsObject() {
 				o := obj.Object()
+				// Hottest path first: a warmed inline cache proves the receiver shape
+				// and slot, so neither the proxy walk nor the setter scan is needed.
+				// Doing hasSetterFor before the cache check cost more than the fusion
+				// saved -- it walks the whole prototype chain on every iteration.
+				if ins.ICSlot >= 0 && o.HiddenClass != nil && !o.IsArray && o.GetProxy() == nil {
+					ic := i.icSlot(ins.ICSlot)
+					if ic.HiddenClassID == o.HiddenClass.ID && ic.Slot >= 0 && ic.Slot < len(o.Slots) {
+						cur := o.Slots[ic.Slot]
+						if cur.IsNumber() {
+							next := value.Number(cur.Number() + 1)
+							o.Slots[ic.Slot] = next
+							if o.IsSlotsOnly() {
+								o.SyncProps()
+							}
+							o.Properties[name] = next
+							continue
+						}
+					}
+				}
+				// Cold path: decide whether the slot fast path is legal at all, then
+				// seed the cache so the next iteration takes the branch above.
 				if o.GetProxy() == nil && !hasSetterFor(o, name) && !o.IsArray {
 					if o.HiddenClass != nil && ins.ICSlot >= 0 {
 						ic := i.icSlot(ins.ICSlot)
-						if ic.HiddenClassID == o.HiddenClass.ID && ic.Slot >= 0 && ic.Slot < len(o.Slots) {
-							cur := o.Slots[ic.Slot]
-							if cur.IsNumber() {
-								next := value.Number(cur.Number() + 1)
-								o.Slots[ic.Slot] = next
-								if o.IsSlotsOnly() {
-									o.SyncProps()
-								}
-								o.Properties[name] = next
-								continue
+						if slot := o.HiddenClass.SlotFor(name); slot >= 0 && slot < len(o.Slots) && o.Slots[slot].IsNumber() {
+							ic.HiddenClassID = o.HiddenClass.ID
+							ic.Slot = slot
+							next := value.Number(o.Slots[slot].Number() + 1)
+							o.Slots[slot] = next
+							if o.IsSlotsOnly() {
+								o.SyncProps()
 							}
+							o.Properties[name] = next
+							continue
 						}
 					}
 				}
