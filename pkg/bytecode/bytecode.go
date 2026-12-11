@@ -159,6 +159,14 @@ const (
 	OP_STORE_LOCAL_KEEP  // locals[a] = peek()          (fuses DUP; STORE_LOCAL a; POP)
 	OP_ADD_GLOBAL_GLOBAL // push globals[a] + globals[b] (fuses LOAD_GLOBAL a; LOAD_GLOBAL b; ADD)
 	OP_LT_LOCAL_INT      // push locals[a] < operand    (fuses LOAD_LOCAL a; PUSH_INT n; LT)
+
+	// Fused local-vs-immediate comparisons. Operand high 16 = immediate n,
+	// low 16 = local slot. Loops written `i < n`, `i > 0`, `i <= n-1` and
+	// `i >= 0` all compile to LOAD_LOCAL + PUSH_INT + compare, so each of the
+	// four operators gets the treatment LT_LOCAL_INT already had.
+	OP_GT_LOCAL_INT  // push locals[a] > n   (fuses LOAD_LOCAL a; PUSH_INT n; GT)
+	OP_GTE_LOCAL_INT // push locals[a] >= n  (fuses LOAD_LOCAL a; PUSH_INT n; GTE)
+	OP_LTE_LOCAL_INT // push locals[a] <= n  (fuses LOAD_LOCAL a; PUSH_INT n; LTE)
 )
 // OpcodeNames maps an opcode to its Go constant name. Disassemblers and
 // debugging output use it; the interpreter does not.
@@ -276,6 +284,9 @@ var OpcodeNames = [256]string{
 	OP_INC_LOCAL: "OP_INC_LOCAL",
 	OP_ADD_GLOBAL_GLOBAL: "OP_ADD_GLOBAL_GLOBAL",
 	OP_LT_LOCAL_INT: "OP_LT_LOCAL_INT",
+	OP_GT_LOCAL_INT: "OP_GT_LOCAL_INT",
+	OP_GTE_LOCAL_INT: "OP_GTE_LOCAL_INT",
+	OP_LTE_LOCAL_INT: "OP_LTE_LOCAL_INT",
 	OP_STORE_LOCAL_KEEP: "OP_STORE_LOCAL_KEEP",
 }
 
@@ -394,6 +405,9 @@ var opcodeNames = [...]string{
 	OP_INC_LOCAL:         "INC_LOCAL",
 	OP_ADD_GLOBAL_GLOBAL: "ADD_GLOBAL_GLOBAL",
 	OP_LT_LOCAL_INT:      "LT_LOCAL_INT",
+	OP_GT_LOCAL_INT:      "GT_LOCAL_INT",
+	OP_GTE_LOCAL_INT:     "GTE_LOCAL_INT",
+	OP_LTE_LOCAL_INT:     "LTE_LOCAL_INT",
 	OP_STORE_LOCAL_KEEP:  "STORE_LOCAL_KEEP",
 }
 

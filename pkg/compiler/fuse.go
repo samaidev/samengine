@@ -144,6 +144,38 @@ func tryFuse(code []bytecode.Instruction, i int, targets map[int]bool, out *byte
 		return 0
 	}
 
+	// LOAD_LOCAL a; PUSH_INT n; <cmp>  ->  <cmp>_LOCAL_INT a with n in the high half.
+	// Same shape as LT above, for the other three operators. Keeping them
+	// separate rather than table-driven keeps the packing arithmetic in one
+	// glance-able place, which matters because a wrong shift shows up as a
+	// silently wrong loop bound rather than a crash.
+	if match(bytecode.OP_LOAD_LOCAL, bytecode.OP_PUSH_INT, bytecode.OP_GT) {
+		a, n := code[i].Operand, code[i+1].Operand
+		if a >= 0 && a < 0x10000 && n >= -32768 && n <= 32767 {
+			*out = bytecode.Instruction{Op: bytecode.OP_GT_LOCAL_INT, Operand: n<<16 | a, Line: in.Line, ICSlot: -1}
+			return 3
+		}
+		return 0
+	}
+
+	if match(bytecode.OP_LOAD_LOCAL, bytecode.OP_PUSH_INT, bytecode.OP_GTE) {
+		a, n := code[i].Operand, code[i+1].Operand
+		if a >= 0 && a < 0x10000 && n >= -32768 && n <= 32767 {
+			*out = bytecode.Instruction{Op: bytecode.OP_GTE_LOCAL_INT, Operand: n<<16 | a, Line: in.Line, ICSlot: -1}
+			return 3
+		}
+		return 0
+	}
+
+	if match(bytecode.OP_LOAD_LOCAL, bytecode.OP_PUSH_INT, bytecode.OP_LTE) {
+		a, n := code[i].Operand, code[i+1].Operand
+		if a >= 0 && a < 0x10000 && n >= -32768 && n <= 32767 {
+			*out = bytecode.Instruction{Op: bytecode.OP_LTE_LOCAL_INT, Operand: n<<16 | a, Line: in.Line, ICSlot: -1}
+			return 3
+		}
+		return 0
+	}
+
 	// PUSH_INT n; <arith>  ->  <arith>_INT n
 	if in.Op == bytecode.OP_PUSH_INT && i+1 < n && !targets[i+1] {
 		var op bytecode.Opcode

@@ -34,27 +34,24 @@ func main() {
 	// 3. full interpreter path
 	dVM := best(5, func() {
 		v := vm.New()
-		v.Run(`var a=[]; for(var i=0;i<50000;i++){ a.push(i) } a.length`)
-		if v.LastError() != nil {
-			fmt.Println("err:", v.LastError())
+		if _, err := v.Run(`var a=[]; for(var i=0;i<50000;i++){ a.push(i) } a.length`); err != nil {
+			fmt.Println("err:", err)
 		}
 	})
 
 	// 2. plain array index assignment (no native call at all)
 	dIdx := best(5, func() {
 		v := vm.New()
-		v.Run(`var a=[]; for(var i=0;i<50000;i++){ a[i]=i } a.length`)
-		if v.LastError() != nil {
-			fmt.Println("err:", v.LastError())
+		if _, err := v.Run(`var a=[]; for(var i=0;i<50000;i++){ a[i]=i } a.length`); err != nil {
+			fmt.Println("err:", err)
 		}
 	})
 
 	// 1b. method call with no work: a.concat() style is too heavy; use a.valueOf-free
 	dNoop := best(5, func() {
 		v := vm.New()
-		v.Run(`var o={m:function(){return 1}}; var s=0; for(var i=0;i<50000;i++){ s=s+o.m() } s`)
-		if v.LastError() != nil {
-			fmt.Println("err:", v.LastError())
+		if _, err := v.Run(`var o={m:function(){return 1}}; var s=0; for(var i=0;i<50000;i++){ s=s+o.m() } s`); err != nil {
+			fmt.Println("err:", err)
 		}
 	})
 

@@ -909,6 +909,21 @@ func (i *Interpreter) execute() (value.Value, error) {
 			lv := frame.localAt(int(ins.Operand & 0xffff))
 			i.push(value.Bool(lv.ToNumber() < float64(int32(ins.Operand >> 16))))
 
+		case bytecode.OP_GT_LOCAL_INT:
+			// LOAD_LOCAL a; PUSH_INT n; GT  =>  locals[a] > n
+			lv := frame.localAt(int(ins.Operand & 0xffff))
+			i.push(value.Bool(lv.ToNumber() > float64(int32(ins.Operand>>16))))
+
+		case bytecode.OP_GTE_LOCAL_INT:
+			// LOAD_LOCAL a; PUSH_INT n; GTE  =>  locals[a] >= n
+			lv := frame.localAt(int(ins.Operand & 0xffff))
+			i.push(value.Bool(lv.ToNumber() >= float64(int32(ins.Operand>>16))))
+
+		case bytecode.OP_LTE_LOCAL_INT:
+			// LOAD_LOCAL a; PUSH_INT n; LTE  =>  locals[a] <= n
+			lv := frame.localAt(int(ins.Operand & 0xffff))
+			i.push(value.Bool(lv.ToNumber() <= float64(int32(ins.Operand>>16))))
+
 		case bytecode.OP_INC_LOCAL:
 			// LOAD_LOCAL a; DUP; INC; STORE_LOCAL a; POP  =>  locals[a] += 1
 			// Inlined: this runs once per loop iteration, so it must not pay a
