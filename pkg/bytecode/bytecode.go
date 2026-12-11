@@ -507,6 +507,10 @@ type Function struct {
 	SelfSlot     int // slot for function name (for recursion), -1 if none
 	SuperSlot    int // slot holding the super class inside a derived constructor, -1 if none
 	IsArrow      bool // true for arrow functions
+	// IsStrict marks a function body that is in strict mode ("use strict",
+	// or nested inside one). It changes how an undefined/null `this` is
+	// bound: strict keeps it, sloppy substitutes the global object.
+	IsStrict     bool
 	RestParamSlot int  // -1 = no rest param
 	RestParamCount int // number of named params before rest
 	UpvalueInfos []UpvalueInfo // closure capture info

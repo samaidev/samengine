@@ -107,35 +107,56 @@ func (s *Scope) resolve(name string) (int, bool) {
 
 // resolveUpvalue finds a variable in an enclosing function scope.
 // Returns (upvalueIndex, true) if found across a function boundary.
+//
+// Intermediate block scopes must be traversed, not jumped over: a closure
+// created inside a loop body sees that body's block scope as its parent, and
+// the captured `var` lives in the enclosing function. Looking only at
+// s.Parent.Names missed it, so closures made inside a block captured nothing
+// and read undefined -- visible as "for(var i...) push(function(){return i})"
+// producing undefined even though the identical closure at function top level
+// worked.
 func (s *Scope) resolveUpvalue(name string) (int, bool) {
 	if s.Parent == nil {
 		return 0, false
 	}
-	// Check if the variable is a local in the immediate parent scope
-	if slot, ok := s.Parent.Names[name]; ok {
-		uv := bytecode.UpvalueInfo{IsLocal: true, Index: slot}
-		for i, existing := range s.Upvalues {
-			if existing == uv {
-				return i, true
-			}
+	// Walk out through enclosing block scopes to the nearest function scope.
+	// `crossed` counts function boundaries passed, which decides whether the
+	// result is a local slot or a chained upvalue.
+	src := s.Parent
+	viaBlock := false
+	for src != nil && !src.IsFunction {
+		if slot, ok := src.Names[name]; ok {
+			// Not a function boundary: it is still a plain local slot of the
+			// enclosing function frame.
+			return s.addUpvalue(bytecode.UpvalueInfo{IsLocal: true, Index: slot})
 		}
-		s.Upvalues = append(s.Upvalues, uv)
-		return len(s.Upvalues) - 1, true
+		src = src.Parent
+		viaBlock = true
 	}
-	// Check parent's upvalues (transitive closure)
-	if s.Parent.IsFunction {
-		if idx, ok := s.Parent.resolveUpvalue(name); ok {
-			uv := bytecode.UpvalueInfo{IsLocal: false, Index: idx}
-			for i, existing := range s.Upvalues {
-				if existing == uv {
-					return i, true
-				}
-			}
-			s.Upvalues = append(s.Upvalues, uv)
-			return len(s.Upvalues) - 1, true
-		}
+	if src == nil {
+		return 0, false
+	}
+	_ = viaBlock
+	// src is the nearest enclosing function scope.
+	if slot, ok := src.Names[name]; ok {
+		return s.addUpvalue(bytecode.UpvalueInfo{IsLocal: true, Index: slot})
+	}
+	// Otherwise it is one level further out: chain an upvalue through src.
+	if idx, ok := src.resolveUpvalue(name); ok {
+		return s.addUpvalue(bytecode.UpvalueInfo{IsLocal: false, Index: idx})
 	}
 	return 0, false
+}
+
+// addUpvalue records uv on this scope (deduplicated) and returns its index.
+func (s *Scope) addUpvalue(uv bytecode.UpvalueInfo) (int, bool) {
+	for i, existing := range s.Upvalues {
+		if existing == uv {
+			return i, true
+		}
+	}
+	s.Upvalues = append(s.Upvalues, uv)
+	return len(s.Upvalues) - 1, true
 }
 
 // New creates a Compiler for a top-level script.
@@ -403,8 +424,29 @@ func (c *Compiler) boundFnHas(fd *ast.FunctionDeclaration) bool {
 	return false
 }
 
+// hasUseStrictDirective reports whether a statement list opens with the
+// "use strict" directive. Only the directive prologue counts: a string
+// expression anywhere later in the body is just a string.
+func hasUseStrictDirective(stmts []ast.Statement) bool {
+	for _, st := range stmts {
+		es, ok := st.(*ast.ExpressionStatement)
+		if !ok {
+			return false
+		}
+		lit, ok := es.Expression.(*ast.Literal)
+		if !ok {
+			return false
+		}
+		if s, ok := lit.Value.(string); ok && s == "use strict" {
+			return true
+		}
+	}
+	return false
+}
+
 func (c *Compiler) compileFunctionDeclaration(n *ast.FunctionDeclaration) {
 	subFn := bytecode.NewFunction(n.Name.Name, len(n.Params))
+	subFn.IsStrict = hasUseStrictDirective(n.Body.Body)
 	subFn.IsGenerator = n.IsGenerator
 	subFn.IsAsync = n.IsAsync
 	c.pushScope(true)
@@ -2167,6 +2209,7 @@ func (c *Compiler) compileFunctionExpression(n *ast.FunctionExpression) {
 		name = n.Name.Name
 	}
 	subFn := bytecode.NewFunction(name, len(n.Params))
+	subFn.IsStrict = hasUseStrictDirective(n.Body.Body)
 	subFn.IsGenerator = n.IsGenerator
 	subFn.IsAsync = n.IsAsync
 	c.pushScope(true)
@@ -2231,6 +2274,9 @@ func (c *Compiler) compileFunctionExpression(n *ast.FunctionExpression) {
 func (c *Compiler) compileArrowFunction(n *ast.ArrowFunctionExpression) {
 	subFn := bytecode.NewFunction("<arrow>", len(n.Params))
 	subFn.IsArrow = true
+	if blk, ok := n.Body.(*ast.BlockStatement); ok {
+		subFn.IsStrict = hasUseStrictDirective(blk.Body)
+	}
 	subFn.IsAsync = n.IsAsync
 	c.pushScope(true)
 	paramSlots := make([]int, len(n.Params))

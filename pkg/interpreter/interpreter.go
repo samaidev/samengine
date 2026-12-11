@@ -705,6 +705,24 @@ func (i *Interpreter) acquireFrame(fn *bytecode.Function) *Frame {
 	}
 }
 
+// bindThis applies OrdinaryCallBindThis for a non-arrow, non-strict function:
+// undefined and null this become the global object, and primitives are boxed so
+// that sloppy-mode code can still reach globalThis.
+//
+// Arrow functions never reach here: they inherit this from the enclosing scope.
+func (i *Interpreter) bindThis(fn *bytecode.Function, this value.Value) value.Value {
+	if fn == nil || fn.IsArrow || fn.IsStrict {
+		return this
+	}
+	if this.IsUndefined() || this.IsNull() {
+		if g, ok := i.globals["globalThis"]; ok {
+			return g
+		}
+		return value.Undefined()
+	}
+	return this
+}
+
 func (i *Interpreter) currentFrame() *Frame {
 	return i.frames[i.frameIdx]
 }
@@ -1558,6 +1576,11 @@ func (i *Interpreter) execute() (value.Value, error) {
 					// slice on every call was the single biggest source of GC
 					// pressure in hot call loops.
 					newFrame := i.acquireFrame(bf)
+					// OP_CALL has no explicit receiver; sloppy-mode functions
+					// must still see the global object as this.
+					if !bf.IsArrow {
+						newFrame.thisVal = i.bindThis(bf, value.Undefined())
+					}
 					newFrame.stackBase = calleePos
 					for j := 0; j < bf.ParamCount && j < argCount; j++ {
 						newFrame.locals[j] = i.stack[argsStart+j]
