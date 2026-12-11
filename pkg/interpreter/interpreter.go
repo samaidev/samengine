@@ -1110,19 +1110,23 @@ func (i *Interpreter) execute() (value.Value, error) {
 		case bytecode.OP_LT:
 			r := i.pop()
 			l := i.pop()
-			i.push(value.Bool(l.ToNumber() < r.ToNumber()))
+			c, ok := compareRelational(l, r)
+			i.push(value.Bool(ok && c < 0))
 		case bytecode.OP_GT:
 			r := i.pop()
 			l := i.pop()
-			i.push(value.Bool(l.ToNumber() > r.ToNumber()))
+			c, ok := compareRelational(l, r)
+			i.push(value.Bool(ok && c > 0))
 		case bytecode.OP_LTE:
 			r := i.pop()
 			l := i.pop()
-			i.push(value.Bool(l.ToNumber() <= r.ToNumber()))
+			c, ok := compareRelational(l, r)
+			i.push(value.Bool(ok && c <= 0))
 		case bytecode.OP_GTE:
 			r := i.pop()
 			l := i.pop()
-			i.push(value.Bool(l.ToNumber() >= r.ToNumber()))
+			c, ok := compareRelational(l, r)
+			i.push(value.Bool(ok && c >= 0))
 
 		// --- Logical ---
 		case bytecode.OP_NOT:
@@ -3228,6 +3232,37 @@ func (i *Interpreter) addValues(l, r value.Value) value.Value {
 		return value.Number(nl + nr)
 	}
 	return value.String(i.toPrimitiveString(l) + i.toPrimitiveString(r))
+}
+
+// compareRelational implements the abstract relational comparison used by <, >,
+// <= and >=. When both operands are strings JS compares them lexicographically by
+// code unit -- it must NOT coerce to number, or "10" < "9" would answer false.
+// ok is false when the comparison is undefined (either side NaN), which every
+// caller must treat as false.
+func compareRelational(l, r value.Value) (int, bool) {
+	if l.IsString() && r.IsString() {
+		ls, rs := l.String(), r.String()
+		switch {
+		case ls < rs:
+			return -1, true
+		case ls > rs:
+			return 1, true
+		default:
+			return 0, true
+		}
+	}
+	nl, nr := l.ToNumber(), r.ToNumber()
+	if math.IsNaN(nl) || math.IsNaN(nr) {
+		return 0, false
+	}
+	switch {
+	case nl < nr:
+		return -1, true
+	case nl > nr:
+		return 1, true
+	default:
+		return 0, true
+	}
 }
 
 // localAt reads a local slot, honouring the box an escaped variable lives in.
