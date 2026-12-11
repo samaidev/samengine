@@ -633,12 +633,12 @@ func NewRealm() *Realm {
 				return value.Undefined()
 			}
 			arr := this.Object()
-			result := make([]value.Value, len(arr.ArrayData))
-			// thisArg (args[1]) is what the callback sees as `this`.
 			thisArg := value.Undefined()
 			if len(args) > 1 {
 				thisArg = args[1]
 			}
+			result := make([]value.Value, len(arr.ArrayData))
+			// thisArg (args[1]) is what the callback sees as `this`.
 			for i, v := range arr.ArrayData {
 				result[i] = r.CallFunc(callback, thisArg, v, value.Number(float64(i)), this)
 			}
@@ -654,8 +654,11 @@ func NewRealm() *Realm {
 				return value.Undefined()
 			}
 			arr := this.Object()
-			var result []value.Value
 			thisArg := value.Undefined()
+			if len(args) > 1 {
+				thisArg = args[1]
+			}
+			var result []value.Value
 			if len(args) > 1 {
 				thisArg = args[1]
 			}
@@ -716,6 +719,7 @@ func NewRealm() *Realm {
 			if len(args) > 1 {
 				thisArg = args[1]
 			}
+			// thisArg (args[1]) is what the callback sees as `this`.
 			for i, v := range arr.ArrayData {
 				r.CallFunc(callback, thisArg, v, value.Number(float64(i)), this)
 			}
@@ -731,6 +735,10 @@ func NewRealm() *Realm {
 				return value.Undefined()
 			}
 			arr := this.Object()
+			thisArg := value.Undefined()
+			if len(args) > 1 {
+				thisArg = args[1]
+			}
 			var acc value.Value
 			startIdx := 0
 			if len(args) >= 2 {
@@ -743,7 +751,7 @@ func NewRealm() *Realm {
 				startIdx = 1
 			}
 			for i := startIdx; i < len(arr.ArrayData); i++ {
-				acc = r.CallFunc(callback, value.Undefined(), acc, arr.ArrayData[i], value.Number(float64(i)))
+				acc = r.CallFunc(callback, thisArg, acc, arr.ArrayData[i], value.Number(float64(i)))
 			}
 			return acc
 		}))
@@ -757,8 +765,12 @@ func NewRealm() *Realm {
 				return value.Undefined()
 			}
 			arr := this.Object()
+			thisArg := value.Undefined()
+			if len(args) > 1 {
+				thisArg = args[1]
+			}
 			for i, v := range arr.ArrayData {
-				if r.CallFunc(callback, value.Undefined(), v, value.Number(float64(i))).ToBoolean() {
+				if r.CallFunc(callback, thisArg, v, value.Number(float64(i))).ToBoolean() {
 					return v
 				}
 			}
@@ -802,8 +814,12 @@ func NewRealm() *Realm {
 				return value.False()
 			}
 			arr := this.Object()
+			thisArg := value.Undefined()
+			if len(args) > 1 {
+				thisArg = args[1]
+			}
 			for i, v := range arr.ArrayData {
-				if r.CallFunc(callback, value.Undefined(), v, value.Number(float64(i))).ToBoolean() {
+				if r.CallFunc(callback, thisArg, v, value.Number(float64(i))).ToBoolean() {
 					return value.True()
 				}
 			}
@@ -819,8 +835,12 @@ func NewRealm() *Realm {
 				return value.True()
 			}
 			arr := this.Object()
+			thisArg := value.Undefined()
+			if len(args) > 1 {
+				thisArg = args[1]
+			}
 			for i, v := range arr.ArrayData {
-				if !r.CallFunc(callback, value.Undefined(), v, value.Number(float64(i))).ToBoolean() {
+				if !r.CallFunc(callback, thisArg, v, value.Number(float64(i))).ToBoolean() {
 					return value.False()
 				}
 			}
@@ -992,9 +1012,13 @@ func NewRealm() *Realm {
 				return r.newArrayWithProto(nil)
 			}
 			arr := this.Object()
+			thisArg := value.Undefined()
+			if len(args) > 1 {
+				thisArg = args[1]
+			}
 			var result []value.Value
 			for i, v := range arr.ArrayData {
-				mapped := r.CallFunc(callback, value.Undefined(), v, value.Number(float64(i)))
+				mapped := r.CallFunc(callback, thisArg, v, value.Number(float64(i)))
 				if mapped.IsObject() && mapped.Object().IsArray {
 					result = append(result, mapped.Object().ArrayData...)
 				} else {
@@ -1013,8 +1037,12 @@ func NewRealm() *Realm {
 				return value.Number(-1)
 			}
 			arr := this.Object()
+			thisArg := value.Undefined()
+			if len(args) > 1 {
+				thisArg = args[1]
+			}
 			for i, v := range arr.ArrayData {
-				if r.CallFunc(callback, value.Undefined(), v, value.Number(float64(i))).ToBoolean() {
+				if r.CallFunc(callback, thisArg, v, value.Number(float64(i))).ToBoolean() {
 					return value.Number(float64(i))
 				}
 			}
@@ -2777,6 +2805,7 @@ func NewRealm() *Realm {
 				return value.Undefined()
 			}
 			fn := args[0].Function()
+			// Reflect.apply(fn, thisArg, argsArray): args[1] is the receiver.
 			thisArg := value.Undefined()
 			if len(args) > 1 {
 				thisArg = args[1]
@@ -3606,13 +3635,15 @@ func (r *Realm) regexReplaceAll(s string, pattern, repl value.Value) string {
 }
 
 // callFunctionFor invokes a JS callable value from native code.
+//
+// It must go through CallFunc: a replacement or callback function is ordinary
+// bytecode, not a native closure, so only dispatching on Native silently
+// returned undefined for every user-written function.
 func (r *Realm) callFunctionFor(fn value.Value, this value.Value, args []value.Value) value.Value {
-	if fn.IsObject() && fn.Object() != nil {
-		if n := fn.Object().Native; n != nil {
-			return n(this, args)
-		}
+	if r.CallFunc == nil {
+		return value.Undefined()
 	}
-	return value.Undefined()
+	return r.CallFunc(fn, this, args...)
 }
 
 func jsonStringify(v value.Value) string {
