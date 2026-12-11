@@ -2511,3 +2511,36 @@ go build ./...     EXIT=0
 **对策**：每次 `git add` 前必须重新 `grep` 关键标识确认仍在；编译通过后
 必须**行为验证**（`zverify`），因为 stub 也能编译。已把探针合并成单一
 `cmd/zverify`，避免文件被逐个替换后误判。
+
+## 2026-12-11 差分套件全绿（304/304）
+
+差分对拍 Node/V8 从 290/304 提升到 **304/304，零差异**。
+
+### 异常机制（catch 参数恒为 undefined）
+- `throwValue` 展开内层帧后未回卷 `sp` → `OP_STORE_LOCAL` 读到陈旧槽位。改为 push 前 `i.sp = frame.stackBase`。
+- `OP_GET_PROPERTY` 对 null/undefined 静默返回 undefined，不抛 TypeError，catch 永不触发。
+- `makeError` 手工兜底对象无原型 → `e instanceof TypeError` 为 false。
+- native 无抛错通道：`JSON.parse` 以 `value.Throw` panic，解释器在调用边界 recover 并转正常 catch；畸形 JSON 抛真题 SyntaxError。
+
+### 微任务
+- `Promise.then` 同步执行回调。改为入队；runtime 经 `Realm.MicrotaskSink` 转发到解释器 FIFO，`Run` 后统一排空。
+- `TestPromiseNew` 改为断言规范语义（同步阶段 undefined，排空后 99）。
+
+### 语言语义
+- 顶层 `let`/`const` 被写入 global 对象，块内遮蔽会覆盖外层绑定。只有 `var` 走 global。
+- tagged template 未传模板对象 → `String.raw` 恒为空。现在构造 cooked 数组并挂 `raw` 数组。
+- `CallValue` 未应用 `bindThis` → 非严格函数 `f.call(undefined)` 看到 undefined 而非 globalThis。
+
+### 验证
+```
+go build ./...       EXIT=0
+go test ./pkg/...    4 packages ok
+cmd/zdiff            304 match / 0 differ
+cmd/zescheck         46 passed / 0 failed
+cmd/zfusecheck       21 passed / 0 failed
+cmd/zextra           28 match / 1 differ
+```
+
+### 环境提醒（本轮又踩到）
+- 外部进程反复插入坏 `cmd/`（`zdis` 引用不存在的 `bytecode.OpName`/`Function.Functions`），编译失败先怀疑外来残留，直接删。
+- `command` 工具偶发 `empty command`，重试同一命令即可。
