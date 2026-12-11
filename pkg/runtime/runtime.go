@@ -96,6 +96,9 @@ func NewRealm() *Realm {
 			return value.Bool(ok)
 		}))
 	r.Object.Set("prototype", value.ObjectVal(objectProto))
+	// Hand the defaults to the value package so literals created anywhere in the
+	// interpreter inherit the right prototype chain.
+	value.SetDefaultObjectPrototype(objectProto)
 
 	r.Object.Properties["fromEntries"] = value.FunctionVal(value.NewFunction("fromEntries",
 		func(this value.Value, args []value.Value) value.Value {
@@ -486,6 +489,7 @@ func NewRealm() *Realm {
 	r.Array.IsCallable = true
 	arrayProto := preallocProps(value.NewObject(), 40)
 	arrayProto.Class = "Array"
+	value.SetDefaultArrayPrototype(arrayProto)
 	arrayProto.Properties["constructor"] = value.ObjectVal(r.Array)
 	arrayProto.IsArray = true
 	r.ArrayProto = arrayProto

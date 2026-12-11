@@ -494,13 +494,26 @@ func (o *Object) IsDeleted(name string) bool {
 	return gone
 }
 
+// DefaultObjectPrototype is the prototype given to objects created without an
+// explicit one (object literals, new Object()). The runtime installs
+// Object.prototype here during setup; it stays nil until then, which keeps
+// bootstrapping simple.
+//
+// Without this, a literal's prototype chain is empty, so everything inherited
+// -- .constructor, .toString, .hasOwnProperty -- silently reads as undefined.
+var DefaultObjectPrototype *Object
+
+// SetDefaultObjectPrototype installs the runtime's Object.prototype.
+func SetDefaultObjectPrototype(p *Object) { DefaultObjectPrototype = p }
+
 // NewObject creates a new empty object.
 func NewObject() *Object {
 	return &Object{
-		Class:      "Object",
-		Properties: make(map[string]Value),
-		Extensible: true,
+		Class:       "Object",
+		Properties:  make(map[string]Value),
+		Extensible:  true,
 		HiddenClass: RootHiddenClass,
+		Prototype:   DefaultObjectPrototype,
 	}
 }
 
@@ -536,6 +549,7 @@ func NewObjectLiteral(n int) *Object {
 		Class:       "Object",
 		Extensible:  true,
 		HiddenClass: RootHiddenClass,
+		Prototype:   DefaultObjectPrototype,
 	}
 	if n > 0 {
 		o.Slots = make([]Value, 0, n)
@@ -544,12 +558,22 @@ func NewObjectLiteral(n int) *Object {
 	return o
 }
 
+// DefaultArrayPrototype is installed by the runtime so array literals inherit
+// Array.prototype (giving them .map, .constructor and the rest).
+var DefaultArrayPrototype *Object
+
+// SetDefaultArrayPrototype installs the runtime's Array.prototype.
+func SetDefaultArrayPrototype(p *Object) { DefaultArrayPrototype = p }
+
 // NewArray creates a new array object.
 func NewArray(elements []Value) *Object {
 	o := NewObject()
 	o.Class = "Array"
 	o.IsArray = true
 	o.ArrayData = elements
+	if DefaultArrayPrototype != nil {
+		o.Prototype = DefaultArrayPrototype
+	}
 	return o
 }
 

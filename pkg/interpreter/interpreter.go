@@ -983,6 +983,100 @@ func (i *Interpreter) execute() (value.Value, error) {
 			storeUpvalue(frame, idx, value.Number(numOf(old)-1))
 			i.push(old)
 
+		case bytecode.OP_INC_LOCAL_PRE:
+			// LOAD_LOCAL a; INC; DUP; STORE_LOCAL a  =>  local += 1, push new value
+			idx := int(ins.Operand)
+			old := frame.localAt(idx)
+			nv := value.Number(numOf(old) + 1)
+			if frame.localBoxes != nil {
+				if box, ok := frame.localBoxes[idx]; ok {
+					box.Value = nv
+					i.push(nv)
+					continue
+				}
+			}
+			if idx < len(frame.locals) {
+				frame.locals[idx] = nv
+			}
+			i.push(nv)
+
+		case bytecode.OP_DEC_LOCAL_PRE:
+			// LOAD_LOCAL a; DEC; DUP; STORE_LOCAL a  =>  local -= 1, push new value
+			idx := int(ins.Operand)
+			old := frame.localAt(idx)
+			nv := value.Number(numOf(old) - 1)
+			if frame.localBoxes != nil {
+				if box, ok := frame.localBoxes[idx]; ok {
+					box.Value = nv
+					i.push(nv)
+					continue
+				}
+			}
+			if idx < len(frame.locals) {
+				frame.locals[idx] = nv
+			}
+			i.push(nv)
+
+		case bytecode.OP_INC_UPVALUE_PRE:
+			// LOAD_UPVALUE a; INC; DUP; STORE_UPVALUE a  =>  upvalue += 1, push new
+			idx := int(ins.Operand)
+			var nv value.Value
+			if frame.upvBoxes != nil && idx < len(frame.upvBoxes) && frame.upvBoxes[idx] != nil {
+				box := frame.upvBoxes[idx]
+				nv = value.Number(numOf(box.Value) + 1)
+				box.Value = nv
+			} else if frame.upvalues != nil && idx < len(frame.upvalues) {
+				nv = value.Number(numOf(frame.upvalues[idx]) + 1)
+				frame.upvalues[idx] = nv
+			} else {
+				nv = value.Number(1)
+			}
+			i.push(nv)
+
+		case bytecode.OP_DEC_UPVALUE_PRE:
+			// LOAD_UPVALUE a; DEC; DUP; STORE_UPVALUE a  =>  upvalue -= 1, push new
+			idx := int(ins.Operand)
+			var nv value.Value
+			if frame.upvBoxes != nil && idx < len(frame.upvBoxes) && frame.upvBoxes[idx] != nil {
+				box := frame.upvBoxes[idx]
+				nv = value.Number(numOf(box.Value) - 1)
+				box.Value = nv
+			} else if frame.upvalues != nil && idx < len(frame.upvalues) {
+				nv = value.Number(numOf(frame.upvalues[idx]) - 1)
+				frame.upvalues[idx] = nv
+			} else {
+				nv = value.Number(-1)
+			}
+			i.push(nv)
+
+		case bytecode.OP_INC_GLOBAL_POST:
+			// LOAD_GLOBAL g; DUP; INC; STORE_GLOBAL g  =>  push old, global += 1
+			name := globalResolve(frame.fn, ins.Operand)
+			old := i.GetGlobal(name)
+			i.globals[name] = value.Number(numOf(old) + 1)
+			i.push(old)
+
+		case bytecode.OP_INC_GLOBAL_PRE:
+			// LOAD_GLOBAL g; INC; DUP; STORE_GLOBAL g  =>  global += 1, push new
+			name := globalResolve(frame.fn, ins.Operand)
+			nv := value.Number(numOf(i.GetGlobal(name)) + 1)
+			i.globals[name] = nv
+			i.push(nv)
+
+		case bytecode.OP_DEC_GLOBAL_POST:
+			// LOAD_GLOBAL g; DUP; DEC; STORE_GLOBAL g  =>  push old, global -= 1
+			name := globalResolve(frame.fn, ins.Operand)
+			old := i.GetGlobal(name)
+			i.globals[name] = value.Number(numOf(old) - 1)
+			i.push(old)
+
+		case bytecode.OP_DEC_GLOBAL_PRE:
+			// LOAD_GLOBAL g; DEC; DUP; STORE_GLOBAL g  =>  global -= 1, push new
+			name := globalResolve(frame.fn, ins.Operand)
+			nv := value.Number(numOf(i.GetGlobal(name)) - 1)
+			i.globals[name] = nv
+			i.push(nv)
+
 		case bytecode.OP_INC_UPVALUE:
 			// LOAD_UPVALUE a; DUP; INC; STORE_UPVALUE a; POP  =>  upvalue[a] += 1
 			// Closure counters (the `counter++` inside a returned function) run
@@ -3401,4 +3495,13 @@ func (i *Interpreter) toPrimitiveString(v value.Value) string {
 		}
 	}
 	return v.ToString()
+}
+
+// globalResolve turns a constant index into the global's name. Kept local to this
+// file so the fused increment handlers never depend on compiler-side helpers.
+func globalResolve(f *bytecode.Function, idx int32) string {
+	if s, ok := f.StrConst(idx); ok {
+		return s
+	}
+	return f.Constants[idx].(string)
 }

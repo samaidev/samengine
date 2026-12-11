@@ -182,6 +182,22 @@ const (
 	OP_DEC_LOCAL_POST   // push locals[a], then locals[a] -= 1   (fuses LOAD_LOCAL a; DUP; DEC; STORE_LOCAL a)
 	OP_INC_UPVALUE_POST // push upvalue[a], then upvalue[a] += 1 (fuses LOAD_UPVALUE a; DUP; INC; STORE_UPVALUE a)
 	OP_DEC_UPVALUE_POST // push upvalue[a], then upvalue[a] -= 1 (fuses LOAD_UPVALUE a; DUP; DEC; STORE_UPVALUE a)
+
+	// Prefix forms. `++n` used as a value compiles to LOAD; INC; DUP; STORE --
+	// note INC comes *before* DUP, because prefix returns the new value and the
+	// DUP preserves it for the store. All four are 4 instructions -> 1.
+	OP_INC_LOCAL_PRE   // locals[a] += 1, push new   (fuses LOAD_LOCAL a; INC; DUP; STORE_LOCAL a)
+	OP_DEC_LOCAL_PRE   // locals[a] -= 1, push new   (fuses LOAD_LOCAL a; DEC; DUP; STORE_LOCAL a)
+	OP_INC_UPVALUE_PRE // upvalue[a] += 1, push new  (fuses LOAD_UPVALUE a; INC; DUP; STORE_UPVALUE a)
+	OP_DEC_UPVALUE_PRE // upvalue[a] -= 1, push new  (fuses LOAD_UPVALUE a; DEC; DUP; STORE_UPVALUE a)
+
+	// Global increments. Every `g++` at top level or on a module-level binding
+	// went through the generic LOAD_GLOBAL/DUP/INC/STORE_GLOBAL path because
+	// only the local and upvalue forms had fusions.
+	OP_INC_GLOBAL_POST // push globals[g], then globals[g] += 1 (fuses LOAD_GLOBAL g; DUP; INC; STORE_GLOBAL g)
+	OP_INC_GLOBAL_PRE  // globals[g] += 1, push new          (fuses LOAD_GLOBAL g; INC; DUP; STORE_GLOBAL g)
+	OP_DEC_GLOBAL_POST // push globals[g], then globals[g] -= 1 (fuses LOAD_GLOBAL g; DUP; DEC; STORE_GLOBAL g)
+	OP_DEC_GLOBAL_PRE  // globals[g] -= 1, push new          (fuses LOAD_GLOBAL g; DEC; DUP; STORE_GLOBAL g)
 )
 // OpcodeNames maps an opcode to its Go constant name. Disassemblers and
 // debugging output use it; the interpreter does not.
@@ -309,6 +325,14 @@ var OpcodeNames = [256]string{
 	OP_DEC_LOCAL_POST: "OP_DEC_LOCAL_POST",
 	OP_INC_UPVALUE_POST: "OP_INC_UPVALUE_POST",
 	OP_DEC_UPVALUE_POST: "OP_DEC_UPVALUE_POST",
+	OP_INC_LOCAL_PRE: "OP_INC_LOCAL_PRE",
+	OP_DEC_LOCAL_PRE: "OP_DEC_LOCAL_PRE",
+	OP_INC_UPVALUE_PRE: "OP_INC_UPVALUE_PRE",
+	OP_DEC_UPVALUE_PRE: "OP_DEC_UPVALUE_PRE",
+	OP_INC_GLOBAL_POST: "OP_INC_GLOBAL_POST",
+	OP_INC_GLOBAL_PRE: "OP_INC_GLOBAL_PRE",
+	OP_DEC_GLOBAL_POST: "OP_DEC_GLOBAL_POST",
+	OP_DEC_GLOBAL_PRE: "OP_DEC_GLOBAL_PRE",
 	OP_STORE_LOCAL_KEEP: "OP_STORE_LOCAL_KEEP",
 }
 
@@ -437,6 +461,14 @@ var opcodeNames = [...]string{
 	OP_DEC_LOCAL_POST:    "DEC_LOCAL_POST",
 	OP_INC_UPVALUE_POST:  "INC_UPVALUE_POST",
 	OP_DEC_UPVALUE_POST:  "DEC_UPVALUE_POST",
+	OP_INC_LOCAL_PRE:     "INC_LOCAL_PRE",
+	OP_DEC_LOCAL_PRE:     "DEC_LOCAL_PRE",
+	OP_INC_UPVALUE_PRE:   "INC_UPVALUE_PRE",
+	OP_DEC_UPVALUE_PRE:   "DEC_UPVALUE_PRE",
+	OP_INC_GLOBAL_POST:   "INC_GLOBAL_POST",
+	OP_INC_GLOBAL_PRE:    "INC_GLOBAL_PRE",
+	OP_DEC_GLOBAL_POST:   "DEC_GLOBAL_POST",
+	OP_DEC_GLOBAL_PRE:    "DEC_GLOBAL_PRE",
 	OP_STORE_LOCAL_KEEP:  "STORE_LOCAL_KEEP",
 }
 

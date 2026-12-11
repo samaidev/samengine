@@ -163,6 +163,85 @@ func tryFuse(code []bytecode.Instruction, i int, targets map[int]bool, out *byte
 		return 0
 	}
 
+	// Prefix forms: INC/DEC comes before DUP, because the value that survives is
+	// the *new* one. Distinguishing this from the postfix rule above hinges only
+	// on which side of the DUP the arithmetic sits, so the two must never be
+	// collapsed into one pattern.
+	if match(bytecode.OP_LOAD_LOCAL, bytecode.OP_INC, bytecode.OP_DUP, bytecode.OP_STORE_LOCAL) {
+		a := code[i].Operand
+		if code[i+3].Operand == a {
+			*out = bytecode.Instruction{Op: bytecode.OP_INC_LOCAL_PRE, Operand: a, Line: in.Line, ICSlot: -1}
+			return 4
+		}
+		return 0
+	}
+
+	if match(bytecode.OP_LOAD_LOCAL, bytecode.OP_DEC, bytecode.OP_DUP, bytecode.OP_STORE_LOCAL) {
+		a := code[i].Operand
+		if code[i+3].Operand == a {
+			*out = bytecode.Instruction{Op: bytecode.OP_DEC_LOCAL_PRE, Operand: a, Line: in.Line, ICSlot: -1}
+			return 4
+		}
+		return 0
+	}
+
+	if match(bytecode.OP_LOAD_UPVALUE, bytecode.OP_INC, bytecode.OP_DUP, bytecode.OP_STORE_UPVALUE) {
+		a := code[i].Operand
+		if code[i+3].Operand == a {
+			*out = bytecode.Instruction{Op: bytecode.OP_INC_UPVALUE_PRE, Operand: a, Line: in.Line, ICSlot: -1}
+			return 4
+		}
+		return 0
+	}
+
+	if match(bytecode.OP_LOAD_UPVALUE, bytecode.OP_DEC, bytecode.OP_DUP, bytecode.OP_STORE_UPVALUE) {
+		a := code[i].Operand
+		if code[i+3].Operand == a {
+			*out = bytecode.Instruction{Op: bytecode.OP_DEC_UPVALUE_PRE, Operand: a, Line: in.Line, ICSlot: -1}
+			return 4
+		}
+		return 0
+	}
+
+	// Global forms. The operand is a constant index, not a slot, so both the
+	// LOAD and the STORE must name the same constant before this counts as an
+	// in-place update.
+	if match(bytecode.OP_LOAD_GLOBAL, bytecode.OP_DUP, bytecode.OP_INC, bytecode.OP_STORE_GLOBAL) {
+		a := code[i].Operand
+		if code[i+3].Operand == a {
+			*out = bytecode.Instruction{Op: bytecode.OP_INC_GLOBAL_POST, Operand: a, Line: in.Line, ICSlot: -1}
+			return 4
+		}
+		return 0
+	}
+
+	if match(bytecode.OP_LOAD_GLOBAL, bytecode.OP_INC, bytecode.OP_DUP, bytecode.OP_STORE_GLOBAL) {
+		a := code[i].Operand
+		if code[i+3].Operand == a {
+			*out = bytecode.Instruction{Op: bytecode.OP_INC_GLOBAL_PRE, Operand: a, Line: in.Line, ICSlot: -1}
+			return 4
+		}
+		return 0
+	}
+
+	if match(bytecode.OP_LOAD_GLOBAL, bytecode.OP_DUP, bytecode.OP_DEC, bytecode.OP_STORE_GLOBAL) {
+		a := code[i].Operand
+		if code[i+3].Operand == a {
+			*out = bytecode.Instruction{Op: bytecode.OP_DEC_GLOBAL_POST, Operand: a, Line: in.Line, ICSlot: -1}
+			return 4
+		}
+		return 0
+	}
+
+	if match(bytecode.OP_LOAD_GLOBAL, bytecode.OP_DEC, bytecode.OP_DUP, bytecode.OP_STORE_GLOBAL) {
+		a := code[i].Operand
+		if code[i+3].Operand == a {
+			*out = bytecode.Instruction{Op: bytecode.OP_DEC_GLOBAL_PRE, Operand: a, Line: in.Line, ICSlot: -1}
+			return 4
+		}
+		return 0
+	}
+
 	// DUP; STORE_GLOBAL a; POP  ->  STORE_GLOBAL_KEEP a
 	if match(bytecode.OP_DUP, bytecode.OP_STORE_GLOBAL, bytecode.OP_POP) {
 		*out = bytecode.Instruction{Op: bytecode.OP_STORE_GLOBAL_KEEP, Operand: code[i+1].Operand, Line: in.Line, ICSlot: -1}
