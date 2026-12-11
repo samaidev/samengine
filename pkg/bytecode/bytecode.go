@@ -203,6 +203,11 @@ const (
 	OP_INC_GLOBAL_PRE  // globals[g] += 1, push new          (fuses LOAD_GLOBAL g; INC; DUP; STORE_GLOBAL g)
 	OP_DEC_GLOBAL_POST // push globals[g], then globals[g] -= 1 (fuses LOAD_GLOBAL g; DUP; DEC; STORE_GLOBAL g)
 	OP_DEC_GLOBAL_PRE  // globals[g] -= 1, push new          (fuses LOAD_GLOBAL g; DEC; DUP; STORE_GLOBAL g)
+
+	// Property increments. `o.count++` used to go through GET_PROPERTY /
+	// DUP / INC / SET_PROPERTY / POP. Fusing it removes two stack
+	// round-trips and, on an inline-cache hit, the property lookup too.
+	OP_INC_PROP // obj.prop += 1 (fuses GET_PROPERTY n; DUP; INC; SET_PROPERTY n; POP)
 )
 // OpcodeNames maps an opcode to its Go constant name. Disassemblers and
 // debugging output use it; the interpreter does not.
@@ -338,6 +343,7 @@ var OpcodeNames = [256]string{
 	OP_INC_GLOBAL_PRE: "OP_INC_GLOBAL_PRE",
 	OP_DEC_GLOBAL_POST: "OP_DEC_GLOBAL_POST",
 	OP_DEC_GLOBAL_PRE: "OP_DEC_GLOBAL_PRE",
+	OP_INC_PROP: "OP_INC_PROP",
 	OP_STORE_LOCAL_KEEP:   "OP_STORE_LOCAL_KEEP",
 	OP_FRESH_LOOP_BINDING: "OP_FRESH_LOOP_BINDING",
 }

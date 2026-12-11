@@ -100,6 +100,25 @@ func tryFuse(code []bytecode.Instruction, i int, targets map[int]bool, out *byte
 		return 0
 	}
 
+	// GET_PROPERTY n; DUP; INC; SET_PROPERTY n; POP  ->  INC_PROP n
+	// `o.count++` as a statement. Both operands must name the same
+	// constant, otherwise the pop discards a different value than the
+	// one that was read and the fusion would be wrong.
+	if match(bytecode.OP_GET_PROPERTY, bytecode.OP_DUP, bytecode.OP_INC, bytecode.OP_SET_PROPERTY, bytecode.OP_POP) {
+		n1 := code[i].Operand
+		n2 := code[i+3].Operand
+		if n1 == n2 {
+			*out = bytecode.Instruction{
+				Op:      bytecode.OP_INC_PROP,
+				Operand: n1,
+				Line:    in.Line,
+				ICSlot:  code[i].ICSlot,
+			}
+			return 5
+		}
+		return 0
+	}
+
 	// LOAD_UPVALUE a; DUP; INC; STORE_UPVALUE a; POP  ->  INC_UPVALUE a
 	// Closure counters live here: this is the `counter++` inside a function the
 	// outer scope returned. Both slot operands must name the same upvalue, or

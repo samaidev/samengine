@@ -1455,6 +1455,40 @@ func (i *Interpreter) execute() (value.Value, error) {
 				frame.locals[idx] = v
 			}
 
+		case bytecode.OP_INC_PROP:
+			// GET_PROPERTY n; DUP; INC; SET_PROPERTY n; POP  =>  o[p] += 1
+			// Fast path: plain data property on a non-array object with no
+			// setter anywhere on the chain, resolved through the inline cache.
+			// Everything unusual falls through to the generic Get/Set pair so
+			// that proxies, accessors and primitive receivers keep working.
+			obj := i.pop()
+			name := frame.fn.Constants[ins.Operand].(string)
+			if obj.IsObject() {
+				o := obj.Object()
+				if o.GetProxy() == nil && !hasSetterFor(o, name) {
+					if o.HiddenClass != nil && !o.IsArray && ins.ICSlot >= 0 {
+						ic := i.icSlot(ins.ICSlot)
+						if ic.HiddenClassID == o.HiddenClass.ID && ic.Slot >= 0 && ic.Slot < len(o.Slots) {
+							cur := o.Slots[ic.Slot]
+							if cur.IsNumber() {
+								next := value.Number(cur.Number() + 1)
+								o.Slots[ic.Slot] = next
+								if o.IsSlotsOnly() {
+									o.SyncProps()
+								}
+								o.Properties[name] = next
+								continue
+							}
+						}
+					}
+				}
+				old, _ := o.Get(name)
+				o.Set(name, value.Number(old.ToNumber()+1))
+				continue
+			}
+			i.push(value.Undefined())
+			continue
+
 		// --- Arithmetic ---
 		case bytecode.OP_ADD:
 			i.sp--
@@ -3995,4 +4029,18 @@ func (i *Interpreter) makeArgumentsObject(frame *Frame) value.Value {
 	arr := value.NewArray(args)
 	arr.Class = "Arguments"
 	return value.ObjectVal(arr)
+}
+
+// hasSetterFor reports whether a setter named name exists anywhere on the
+// prototype chain of o. OP_INC_PROP may only take its slot-writing fast path
+// when no setter would have run instead.
+func hasSetterFor(o *value.Object, name string) bool {
+	for cur := o; cur != nil; cur = cur.Prototype {
+		if cur.Setters != nil {
+			if _, ok := cur.Setters[name]; ok {
+				return true
+			}
+		}
+	}
+	return false
 }
