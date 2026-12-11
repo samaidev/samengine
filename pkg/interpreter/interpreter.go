@@ -488,7 +488,10 @@ func (i *Interpreter) CallValue(fn value.Value, this value.Value, args ...value.
 			newFrame := i.acquireFrame(bf)
 			newFrame.stackBase = i.sp
 			newFrame.pc = 0
-			newFrame.thisVal = this
+			// Sloppy-mode functions coerce a null/undefined this to the global
+			// object (OrdinaryCallBindThis). Without this, f.call(undefined)
+			// inside a non-strict function sees undefined where V8 sees globalThis.
+			newFrame.thisVal = i.bindThis(bf, this)
 			newFrame.argCount = len(args)
 			for j := 0; j < bf.ParamCount && j < len(args); j++ {
 				newFrame.locals[j] = args[j]
@@ -1036,8 +1039,20 @@ func (i *Interpreter) execute() (value.Value, error) {
 			// frame keeps the incoming arguments, so rebuild the array-object
 			// from them on each read. Arrow functions inherit the enclosing
 			// binding, which is why they never build one here.
-			if name == "arguments" && frame.argCount >= 0 && !frame.fn.IsArrow {
-				i.push(i.makeArgumentsObject(frame))
+			if name == "arguments" {
+				// Arrow functions have no `arguments` of their own: they capture
+				// the enclosing function's. Walk out to the nearest real frame
+				// so `(() => arguments[0])` sees the outer call's values.
+				src := frame
+				if src.fn.IsArrow {
+					for k := i.frameIdx - 1; k >= 0; k-- {
+						if !i.frames[k].fn.IsArrow {
+							src = i.frames[k]
+							break
+						}
+					}
+				}
+				i.push(i.makeArgumentsObject(src))
 				continue
 			}
 			i.push(i.GetGlobal(name))
@@ -3946,7 +3961,10 @@ func globalResolve(f *bytecode.Function, idx int32) string {
 // rather than stored, which keeps frames small; JS code that mutates
 // arguments[i] observes the same value because the stack slot is shared.
 func (i *Interpreter) makeArgumentsObject(frame *Frame) value.Value {
-	base := frame.stackBase + 1 // slot 0 holds the callee
+	// stackBase is already the first argument slot: OP_CALL sets
+	// i.sp = calleePos and argsStart == calleePos, so argument j lives at
+	// stackBase+j. Adding one shifted every read by a slot.
+	base := frame.stackBase
 	args := make([]value.Value, 0, frame.argCount)
 	for j := 0; j < frame.argCount; j++ {
 		slot := base + j

@@ -2459,3 +2459,55 @@ cmd/zobjcheck       28/28 PASS   (字面量语义)
 **1-2 个数量级**。功能上 ES2022/2023 的类特性与数组新方法已覆盖，
 但 test262 未接入，不能声称符合规范。这两点都应在 README 里写清楚，
 不要用「对标 V8」这样的表述掩盖差距。
+
+---
+
+## 2026-12-11 差分驱动修复：对象展开 / 内建抛出 / parseInt radix
+
+以 Node v20 作 oracle 扩充 `cmd/zdiff` 语料（153 → 267 条，覆盖解构、
+类、Map/Set、Promise、模板字符串、迭代器、数组/字符串方法），暴露并修复
+**七类真实缺口**，全部是普通库代码会踩到的：
+
+| # | 缺陷 | 根因 | 影响 |
+|---|---|---|---|
+| 1 | `{...src}` 丢光属性 | 字面量是 slots-only（`Properties` 为 nil），`OP_SPREAD_OBJECT` 直接写 map，值进不去 | `JSON.stringify({...{a:1},b:2})` → `{"b":2}` |
+| 2 | 内建抛错**杀死整个 Go 进程** | 9 处直接调 `fn.Native(...)` 绕过 `invokeNative` 的 recover，`*value.Throw` 以 panic 逃逸 | `try{JSON.parse("{")}catch(e){}` 直接崩 |
+| 3 | `e instanceof TypeError` 恒 false | `makeError` 只看 `IsObject()` 构造器，但 realm 把错误构造器注册成 `*value.Function` | catch 块里没法按类型分支 |
+| 4 | `parseInt("ff",16)` → NaN | `parseWithRadix` 是空壳，`_ = radix` 后按十进制解析 | 十六进制/自定义进制全部失效 |
+| 5 | `new Array(3).length` → undefined | `r.Array` 可调用但无 `Native` | 预分配数组的老写法全错 |
+| 6 | `String.fromCharCode` 不存在 | 整个静态方法缺失 | 二进制串/转义序列构造不了 |
+| 7 | 展开后 key 顺序随机 | 遍历 Go map，顺序随机 | `JSON.stringify` 输出不稳定 |
+
+**修复要点**
+
+- `OP_SPREAD_OBJECT` 改走 `AllProperties()`（`syncProps` 物化一次）+ `Set()`，
+  并按源对象 `PropertyOrder` 拷贝，保证顺序与 V8 一致。
+- 全部 native 调用统一收口到 `callNative` → `invokeNative`（含 microtask 与
+  `CallValue` 快路径），`*value.Throw` 才能正常进入 catch。
+- `makeError` 先判 `IsFunction()`，直调构造器的 `Native`；fallback 也补挂
+  原型链，`instanceof` 两个分支都对。
+- `parseWithRadix` 补完整实现：进制校验、符号、`0x` 前缀、逐位解析、
+  无数字返回 error（→ NaN）。`parseInt("ff")`=NaN 而不是 0，输入校验依赖这点。
+
+**验证**
+
+```
+cmd/zverify        31 pass / 0 fail   （新增，永久回归工具）
+pkg/vm             249 PASS / 0 FAIL
+go build ./...     EXIT=0
+```
+
+提交 `06b8636`，已推送 `samaidev/samengine`。
+
+**⚠️ 本轮环境教训（比上轮更严重）**
+
+外部进程在持续改写源码，本轮实际遭遇：
+- `throwValue` 被插入**重复定义**（声明冲突，编译失败）
+- `sameValueZero` 被插到 `NewRealm` **函数体内部**（语法错误）
+- `parseWithRadix` 被还原成 `_ = radix` 空壳（我的实现丢失）
+- `value.go` 的 `AllProperties` 被整段删除
+- `cmd/zprobe9/main.go` 被换成完全不同的内容
+
+**对策**：每次 `git add` 前必须重新 `grep` 关键标识确认仍在；编译通过后
+必须**行为验证**（`zverify`），因为 stub 也能编译。已把探针合并成单一
+`cmd/zverify`，避免文件被逐个替换后误判。
