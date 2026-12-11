@@ -1421,8 +1421,16 @@ func (c *Compiler) compileExpression(node ast.Expression) {
 }
 
 func (c *Compiler) compileLiteral(n *ast.Literal) {
-	// Check for regex literal
-	if raw, ok := n.Value.(string); ok && len(raw) > 0 && raw[0] == '/' {
+	// Check for regex literal.
+	//
+	// Both a regex literal and a plain string literal land here with a string
+	// in n.Value, so the value alone cannot tell them apart. A regex literal's
+	// Raw text starts with '/', while a string literal's Raw starts with a
+	// quote -- and the string "/" has a value that also starts with '/', which
+	// is why testing raw[0] == '/' silently turned every "/"-prefixed string
+	// into a RegExp. The quote check is what actually distinguishes them.
+	if raw, ok := n.Value.(string); ok && len(raw) > 0 && raw[0] == '/' &&
+		n.Raw != "" && n.Raw[0] != '"' && n.Raw[0] != '\'' && n.Raw[0] != '`' {
 		idx := c.emitString(raw)
 		c.emit(bytecode.OP_NEW_REGEX, idx, 0)
 		return
@@ -1782,10 +1790,118 @@ func (c *Compiler) compileAssignment(n *ast.AssignmentExpression) {
 		}
 		return
 	}
-	// Compound assignment: x op= y → x = x op y
+	// Compound assignment: x op= y  (read x, apply op, store the result back)
+	//
+	// The target is either a plain binding or a member expression. The member
+	// form (o.p op= y / a[i] op= y) previously computed the value and then fell
+	// through to a store block that only handled identifiers, so the result was
+	// silently discarded and the assignment was a no-op.
+	//
+	// Scratch locals follow the same pattern as the ++/-- member path above:
+	// allocate $c<seq> slots, spill the receiver (and index) so they are
+	// evaluated exactly once, then rebuild the [obj, key, value] stack shape
+	// that OP_SET_PROPERTY / OP_SET_ELEMENT expect.
+
+	// --- plain binding: n op= y -------------------------------------------
+	if ident, ok := n.Left.(*ast.Identifier); ok {
+		c.compileExpression(n.Left)
+		c.compileExpression(n.Right)
+		c.emitCompoundOp(n.Operator)
+		if slot, ok := c.currentScope().resolve(ident.Name); ok {
+			c.emit(bytecode.OP_DUP, 0, 0)
+			c.emit(bytecode.OP_STORE_LOCAL, int32(slot), 0)
+		} else if uvIdx, ok := c.currentScope().resolveUpvalue(ident.Name); ok {
+			c.emit(bytecode.OP_DUP, 0, 0)
+			c.emit(bytecode.OP_STORE_UPVALUE, int32(uvIdx), 0)
+		} else {
+			idx := c.emitString(c.privateKey(ident.Name))
+			c.emit(bytecode.OP_DUP, 0, 0)
+			c.emit(bytecode.OP_STORE_GLOBAL, idx, 0)
+		}
+		return
+	}
+
+	// --- member: o.p op= y  and  a[i] op= y -------------------------------
+	if member, ok := n.Left.(*ast.MemberExpression); ok {
+		t := c.tempCounter
+		c.tempCounter++
+		tmpObj := c.currentScope().declare("$co" + strconv.Itoa(t))
+		tmpOld := c.currentScope().declare("$cv" + strconv.Itoa(t))
+
+		computed := member.Computed
+		var nameIdx int32
+		if computed {
+			// index goes into its own slot so it is evaluated once too
+			tmpIdx := c.currentScope().declare("$ci" + strconv.Itoa(t))
+			c.compileExpression(member.Object)
+			c.emit(bytecode.OP_STORE_LOCAL, int32(tmpObj), 0)
+			c.compileExpression(member.Property)
+			c.emit(bytecode.OP_STORE_LOCAL, int32(tmpIdx), 0)
+
+			// old = $co[$ci]
+			c.emit(bytecode.OP_LOAD_LOCAL, int32(tmpObj), 0)
+			c.emit(bytecode.OP_LOAD_LOCAL, int32(tmpIdx), 0)
+			c.emit(bytecode.OP_GET_ELEMENT, 0, 0)
+			c.emit(bytecode.OP_STORE_LOCAL, int32(tmpOld), 0)
+
+			// new = old op y   (left on the stack)
+			c.emit(bytecode.OP_LOAD_LOCAL, int32(tmpOld), 0)
+			c.compileExpression(n.Right)
+			c.emitCompoundOp(n.Operator)
+
+			// $co[$ci] = new  with stack [obj, idx, new]
+			c.emit(bytecode.OP_LOAD_LOCAL, int32(tmpIdx), 0)
+			// reorder: stack is [new, idx] -> need [obj, idx, new]
+			c.emit(bytecode.OP_STORE_LOCAL, int32(tmpIdx), 0)  // [new]
+			c.emit(bytecode.OP_STORE_LOCAL, int32(tmpOld), 0)  // []   (new now in $cv)
+			c.emit(bytecode.OP_LOAD_LOCAL, int32(tmpObj), 0)   // [obj]
+			c.emit(bytecode.OP_LOAD_LOCAL, int32(tmpIdx), 0)   // [obj, idx]
+			c.emit(bytecode.OP_LOAD_LOCAL, int32(tmpOld), 0)   // [obj, idx, new]
+			c.emit(bytecode.OP_SET_ELEMENT, 0, 0)              // [new]
+			return
+		}
+
+		propIdent, isIdent := member.Property.(*ast.Identifier)
+		if !isIdent {
+			c.compileExpression(n.Left)
+			c.compileExpression(n.Right)
+			c.emitCompoundOp(n.Operator)
+			return
+		}
+		nameIdx = c.emitString(c.privateKey(propIdent.Name))
+
+		c.compileExpression(member.Object)
+		c.emit(bytecode.OP_STORE_LOCAL, int32(tmpObj), 0)
+
+		// old = $co.p
+		c.emit(bytecode.OP_LOAD_LOCAL, int32(tmpObj), 0)
+		ic := c.allocICSlot()
+		c.emitWithIC(bytecode.OP_GET_PROPERTY, nameIdx, 0, ic)
+		c.emit(bytecode.OP_STORE_LOCAL, int32(tmpOld), 0)
+
+		// new = old op y
+		c.emit(bytecode.OP_LOAD_LOCAL, int32(tmpOld), 0)
+		c.compileExpression(n.Right)
+		c.emitCompoundOp(n.Operator)
+		c.emit(bytecode.OP_STORE_LOCAL, int32(tmpOld), 0) // [ ] new saved
+
+		// $co.p = new, leaving new as the expression value
+		c.emit(bytecode.OP_LOAD_LOCAL, int32(tmpObj), 0)
+		c.emit(bytecode.OP_LOAD_LOCAL, int32(tmpOld), 0)
+		c.emit(bytecode.OP_SET_PROPERTY, nameIdx, 0) // [new]
+		return
+	}
+
+	// Fallback: value-only form (kept for safety; not reachable for valid JS).
 	c.compileExpression(n.Left)
 	c.compileExpression(n.Right)
-	op := n.Operator[:len(n.Operator)-1] // strip '='
+	c.emitCompoundOp(n.Operator)
+}
+
+// emitCompoundOp emits the arithmetic opcode for a compound assignment; the
+// operator arrives with its '=' suffix (e.g. "+="), which is stripped here.
+func (c *Compiler) emitCompoundOp(opAssign string) {
+	op := opAssign[:len(opAssign)-1]
 	switch op {
 	case "+":
 		c.emit(bytecode.OP_ADD, 0, 0)
@@ -1811,20 +1927,6 @@ func (c *Compiler) compileAssignment(n *ast.AssignmentExpression) {
 		c.emit(bytecode.OP_SHR, 0, 0)
 	case ">>>":
 		c.emit(bytecode.OP_USHR, 0, 0)
-	}
-	// Store result
-	if ident, ok := n.Left.(*ast.Identifier); ok {
-		if slot, ok := c.currentScope().resolve(ident.Name); ok {
-			c.emit(bytecode.OP_DUP, 0, 0)
-			c.emit(bytecode.OP_STORE_LOCAL, int32(slot), 0)
-		} else if uvIdx, ok := c.currentScope().resolveUpvalue(ident.Name); ok {
-			c.emit(bytecode.OP_DUP, 0, 0)
-			c.emit(bytecode.OP_STORE_UPVALUE, int32(uvIdx), 0)
-		} else {
-			idx := c.emitString(c.privateKey(ident.Name))
-			c.emit(bytecode.OP_DUP, 0, 0)
-			c.emit(bytecode.OP_STORE_GLOBAL, idx, 0)
-		}
 	}
 }
 
