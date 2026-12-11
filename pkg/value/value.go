@@ -820,6 +820,10 @@ func (o *Object) Set(name string, v Value) {
 	if o == nil {
 		return
 	}
+	// Inherited setters are NOT dispatched here: value has no way to run user
+	// bytecode. SET_PROPERTY and OP_INC_PROP walk the prototype chain and call
+	// the setter from the interpreter before falling back to this data write.
+
 	// A literal keeps its data in slots only; materialise the map before any
 	// branch below reads or writes it. This was called twice, and the first
 	// call happened before the nil check -- so a nil receiver would have been

@@ -1456,17 +1456,22 @@ func (i *Interpreter) execute() (value.Value, error) {
 			}
 
 		case bytecode.OP_INC_PROP:
-			// GET_PROPERTY n; DUP; INC; SET_PROPERTY n; POP  =>  o[p] += 1
-			// Fast path: plain data property on a non-array object with no
-			// setter anywhere on the chain, resolved through the inline cache.
-			// Everything unusual falls through to the generic Get/Set pair so
-			// that proxies, accessors and primitive receivers keep working.
-			obj := i.pop()
-			name := frame.fn.Constants[ins.Operand].(string)
+			// o.p++ as a statement. Operand = objSlot | propConst<<16.
+			//
+			// The fused sequence leaves the stack untouched, so this opcode must
+			// not touch it either: the object comes straight from its local slot.
+			// Fast path: numeric data property on a plain, non-array object with no
+			// setter on the chain, resolved through the inline cache. Everything
+			// else falls back to Get/Set, keeping proxies, accessors, string
+			// coercion, arrays and missing properties correct.
+			objSlot := int(ins.Operand & 0xffff)
+			propIdx := int((ins.Operand >> 16) & 0xffff)
+			obj := frame.localAt(objSlot)
+			name := frame.fn.Constants[propIdx].(string)
 			if obj.IsObject() {
 				o := obj.Object()
-				if o.GetProxy() == nil && !hasSetterFor(o, name) {
-					if o.HiddenClass != nil && !o.IsArray && ins.ICSlot >= 0 {
+				if o.GetProxy() == nil && !hasSetterFor(o, name) && !o.IsArray {
+					if o.HiddenClass != nil && ins.ICSlot >= 0 {
 						ic := i.icSlot(ins.ICSlot)
 						if ic.HiddenClassID == o.HiddenClass.ID && ic.Slot >= 0 && ic.Slot < len(o.Slots) {
 							cur := o.Slots[ic.Slot]
@@ -1483,10 +1488,22 @@ func (i *Interpreter) execute() (value.Value, error) {
 					}
 				}
 				old, _ := o.Get(name)
-				o.Set(name, value.Number(old.ToNumber()+1))
+				next := value.Number(old.ToNumber() + 1)
+				// The original sequence ended in SET_PROPERTY, which dispatches to
+				// an own or inherited setter before writing a data property.
+				// Object.Set does not: it only writes data slots. Calling it
+				// directly here made `o.n++` silently skip a prototype setter.
+				if callSetter(name, obj, next, i) {
+					continue
+				}
+				o.Set(name, next)
 				continue
 			}
-			i.push(value.Undefined())
+			// Primitive receiver: the original sequence threw a TypeError on the
+			// property write, so reproduce that instead of silently ignoring it.
+			if v, ok := i.throwJS("TypeError", "Cannot read properties of "+obj.Type().String()+" (reading '"+name+"')"); ok {
+				_ = v
+			}
 			continue
 
 		// --- Arithmetic ---
@@ -4034,6 +4051,32 @@ func (i *Interpreter) makeArgumentsObject(frame *Frame) value.Value {
 // hasSetterFor reports whether a setter named name exists anywhere on the
 // prototype chain of o. OP_INC_PROP may only take its slot-writing fast path
 // when no setter would have run instead.
+// callSetter performs the setter half of SET_PROPERTY: an own setter first,
+// then the prototype chain. It reports whether a setter ran, in which case the
+// caller must not write a data property. Kept next to hasSetterFor so the two
+// walks cannot drift apart.
+func callSetter(name string, receiver value.Value, v value.Value, i *Interpreter) bool {
+	o := receiver.Object()
+	if o == nil {
+		return false
+	}
+	if o.Setters != nil {
+		if setter, ok := o.Setters[name]; ok && setter != nil {
+			i.CallValue(value.FunctionVal(setter), receiver, v)
+			return true
+		}
+	}
+	for proto := o.Prototype; proto != nil; proto = proto.Prototype {
+		if proto.Setters != nil {
+			if setter, ok := proto.Setters[name]; ok && setter != nil {
+				i.CallValue(value.FunctionVal(setter), receiver, v)
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func hasSetterFor(o *value.Object, name string) bool {
 	for cur := o; cur != nil; cur = cur.Prototype {
 		if cur.Setters != nil {

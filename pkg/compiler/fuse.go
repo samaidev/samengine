@@ -100,24 +100,39 @@ func tryFuse(code []bytecode.Instruction, i int, targets map[int]bool, out *byte
 		return 0
 	}
 
-	// GET_PROPERTY n; DUP; INC; SET_PROPERTY n; POP  ->  INC_PROP n
-	// `o.count++` as a statement. Both operands must name the same
-	// constant, otherwise the pop discards a different value than the
-	// one that was read and the fusion would be wrong.
-	if match(bytecode.OP_GET_PROPERTY, bytecode.OP_DUP, bytecode.OP_INC, bytecode.OP_SET_PROPERTY, bytecode.OP_POP) {
-		n1 := code[i].Operand
-		n2 := code[i+3].Operand
-		if n1 == n2 {
+	// LOAD_LOCAL o; GET_PROPERTY c; STORE_LOCAL t; LOAD_LOCAL o; LOAD_LOCAL t;
+	// INC; SET_PROPERTY c; POP; LOAD_LOCAL t; POP   ->   INC_PROP
+	//
+	// This is `o.p++;` as a statement. The compiler keeps the old value in a
+	// scratch local t rather than using DUP, so the fusion matches that shape.
+	// The sequence leaves the stack exactly as it found it, which is why the
+	// fused opcode neither pushes nor pops.
+	//
+	// Operand carries the object slot in the low 16 bits and the property
+	// constant index in the high 16 bits.
+	if match(bytecode.OP_LOAD_LOCAL, bytecode.OP_GET_PROPERTY, bytecode.OP_STORE_LOCAL,
+		bytecode.OP_LOAD_LOCAL, bytecode.OP_LOAD_LOCAL, bytecode.OP_INC,
+		bytecode.OP_SET_PROPERTY, bytecode.OP_POP, bytecode.OP_LOAD_LOCAL, bytecode.OP_POP) {
+		o1 := code[i].Operand
+		c1 := code[i+1].Operand
+		t1 := code[i+2].Operand
+		o2 := code[i+3].Operand
+		t2 := code[i+4].Operand
+		c2 := code[i+6].Operand
+		t3 := code[i+8].Operand
+		if o1 == o2 && t1 == t2 && t1 == t3 && c1 == c2 && o1 != t1 &&
+			o1 >= 0 && o1 < 65536 && c1 >= 0 && c1 < 65536 {
 			*out = bytecode.Instruction{
 				Op:      bytecode.OP_INC_PROP,
-				Operand: n1,
+				Operand: int32(o1) | int32(c1)<<16,
 				Line:    in.Line,
-				ICSlot:  code[i].ICSlot,
+				ICSlot:  code[i+1].ICSlot,
 			}
-			return 5
+			return 10
 		}
 		return 0
 	}
+
 
 	// LOAD_UPVALUE a; DUP; INC; STORE_UPVALUE a; POP  ->  INC_UPVALUE a
 	// Closure counters live here: this is the `counter++` inside a function the
