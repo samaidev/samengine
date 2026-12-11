@@ -1400,3 +1400,81 @@ cmd/zescheck          46/46 PASS
    `GET_PROPERTY + ADD` 的组合、以及 `i < n` 的 `LT_LOCAL_INT`。
    每加一条都先反汇编确认它在真实循环里出现。
 3. AOT 代码生成仍是唯一能再拿一个数量级的路。
+
+---
+
+## 2026-12-11 凌晨 #2：融合收尾 + 回归套件（累计 2-3 倍）
+
+在 #1 的 7 条超指令基础上补齐：
+
+- **`STORE_LOCAL_KEEP`**（`DUP; STORE_LOCAL a; POP`）—— 函数内的累加
+  `s = s + ...` 才能真正留在栈上；只有 `STORE_GLOBAL_KEEP` 时函数内收益有限。
+- **8 条超指令的 opcode 名称全部注册**，反汇编和栈回溯不再显示 `OP_99`。
+
+### 最终性能（`cmd/zbench`，min-of-7）
+
+| 基准 | 原始（numOf 前） | 现在 | 累计提升 |
+|---|---|---|---|
+| arith loop 100k | 89.65 ms | **50.71 ms** | **1.77x** |
+| fn call 50k | 48.84 ms | **16.12 ms** | **3.03x** |
+| fib(20) | 12.64 ms | **3.85 ms** | **3.28x** |
+| prop rw 50k | 50.09 ms | **15.31 ms** | **3.27x** |
+| bitwise 100k | 110.30 ms | **66.49 ms** | **1.66x** |
+| modulo 100k | 96.19 ms | **64.46 ms** | **1.49x** |
+
+递归/函数调用/属性读写这三个最贴近真实代码的场景都拿到 **3 倍以上**。
+
+### 新增回归套件 `cmd/zfusecheck`（21 例，全 PASS）
+
+融合最容易在"只在函数内出现"和"跳转密集"的地方出错，这套用例专打这些点：
+
+- 局部变量累加 / `++` / `--`
+- 嵌套循环、`while`、`do-while`
+- `break` / `continue`（跳转目标重映射的直接考验）
+- 闭包捕获并修改局部变量（`localBoxes` 分支）
+- 递归（fib / factorial）
+- `try/catch`，**包括循环中途 throw 落到 handler**
+- `switch`（多个跳转目标）
+- 浮点、字符串操作数走融合路径
+
+### ⚠️ 两个必须记住的教训
+
+**1. 期望值算错的测试比没有测试更糟。**
+首次跑 `zfusecheck` 有 3 例失败，全部是**我自己算错**：
+`while(i<6)` 累加 `2i-1` 是 24 不是 20；throw 那例是 13；switch 那例是 112。
+如果当时不去手算核对，就会去"修"一段本来正确的代码。
+**规则：测试失败时先手算核对期望值，再怀疑实现。**
+
+**2. `opcodeNames` 是密集数组字面量，按位置追加会静默撞车。**
+101-103 早被 `OP_NEW_REGEX`/`OP_ARRAY_SLICE`/`OP_OBJECT_REST` 占用，
+我按位置插进去导致既有 opcode 名字全错位、反汇编显示 `OP_99`。
+**新增必须用 keyed 语法**（`OP_X: "X",`），这样与位置无关。
+（同一个坑踩了两次：一次在枚举定义处，一次在名称数组处。）
+
+### 验证
+
+```
+go build ./...    clean
+pkg/vm            249 PASS / 0 FAIL
+cmd/zescheck      46/46 PASS
+cmd/zfusecheck    21/21 PASS
+```
+
+### 下一步（按收益排序）
+
+1. **更多融合模式**：
+   - `LOAD_GLOBAL; LOAD_LOCAL; <arith>`（当前被 `PUSH_INT` 模式抢先匹配，
+     需要更长模式优先或调整匹配顺序）
+   - 属性自增 `LOAD_X; GET_PROPERTY; PUSH_INT; ADD; SET_PROPERTY`
+     （就是 `prop rw` 基准的形态，现在 15.31 ms 仍有空间）
+   - `GET_PROPERTY; GET_PROPERTY` 链式访问
+2. **AOT 代码生成** —— 唯一能再拿一个数量级的路。
+3. test262 正式接入。
+4. 分代 GC。
+
+### 外部进程干扰备忘（本轮依旧频繁）
+
+- `cmd/zsuper2`、`cmd/zcount`、`cmd/zopid`、`cmd/zopnums` 会被外部进程改写/新增，
+  内容不可信。**自己写的调试命令要以 `zsuper`、`zfusecheck`、`zbench` 为准。**
+- `/workspace/bf.log` 之类的外部基准日志可能是坏的（`can't fork`、
+  打印迭代次数而非耗时），**不要拿去当性能结论**，自己跑 `zbench`。
