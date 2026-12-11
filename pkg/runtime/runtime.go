@@ -70,6 +70,31 @@ func NewRealm() *Realm {
 	r.Object.IsCallable = true
 	objectProto := value.NewObject()
 	objectProto.Class = "Object"
+	// Every prototype carries a back-reference to its constructor; libraries
+	// and frameworks detect builtin types with x.constructor === Object.
+	objectProto.Properties["constructor"] = value.ObjectVal(r.Object)
+	// Every prototype carries a back-reference to its constructor; libraries
+	// detect builtin types with x.constructor === Object.
+	objectProto.Properties["constructor"] = value.ObjectVal(r.Object)
+	// Object.prototype.toString is how the ecosystem asks "what is this?".
+	// It must report [object X] from the internal class, with the null and
+	// undefined special cases handled before any boxing.
+	objectProto.Properties["toString"] = value.FunctionVal(value.NewFunction("toString",
+		func(this value.Value, args []value.Value) value.Value {
+			return value.String("[object " + objectTag(this) + "]")
+		}))
+	objectProto.Properties["valueOf"] = value.FunctionVal(value.NewFunction("valueOf",
+		func(this value.Value, args []value.Value) value.Value {
+			return this
+		}))
+	objectProto.Properties["hasOwnProperty"] = value.FunctionVal(value.NewFunction("hasOwnProperty",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) == 0 || !this.IsObject() || this.Object() == nil {
+				return value.Bool(false)
+			}
+			_, ok := this.Object().Properties[args[0].ToString()]
+			return value.Bool(ok)
+		}))
 	r.Object.Set("prototype", value.ObjectVal(objectProto))
 
 	r.Object.Properties["fromEntries"] = value.FunctionVal(value.NewFunction("fromEntries",
@@ -461,6 +486,7 @@ func NewRealm() *Realm {
 	r.Array.IsCallable = true
 	arrayProto := preallocProps(value.NewObject(), 40)
 	arrayProto.Class = "Array"
+	arrayProto.Properties["constructor"] = value.ObjectVal(r.Array)
 	arrayProto.IsArray = true
 	r.ArrayProto = arrayProto
 	r.Array.Set("prototype", value.ObjectVal(arrayProto))
@@ -3176,6 +3202,38 @@ func makeErrorConstructor(name string) *value.Function {
 	fn.Properties["prototype"] = value.ObjectVal(proto)
 	proto.Properties["constructor"] = value.FunctionVal(fn)
 	return fn
+}
+
+// objectTag returns the ECMA-262 internal class name used by
+// Object.prototype.toString.
+func objectTag(v value.Value) string {
+	switch {
+	case v.IsUndefined():
+		return "Undefined"
+	case v.IsNull():
+		return "Null"
+	case v.IsBoolean():
+		return "Boolean"
+	case v.IsNumber():
+		return "Number"
+	case v.IsString():
+		return "String"
+	case v.IsSymbol():
+		return "Symbol"
+	case v.IsFunction():
+		return "Function"
+	case v.IsObject():
+		if o := v.Object(); o != nil {
+			if o.Class != "" {
+				return o.Class
+			}
+			if o.IsArray {
+				return "Array"
+			}
+		}
+		return "Object"
+	}
+	return "Object"
 }
 
 func jsonStringify(v value.Value) string {
