@@ -380,6 +380,14 @@ var opcodeNames = [...]string{
 	OP_DEFINE_SETTER:         "DEFINE_SETTER",
 	OP_NEW_REGEX:             "NEW_REGEX",
 	OP_ARRAY_SLICE:           "ARRAY_SLICE",
+	// Superinstructions (keyed so the entries do not depend on position).
+	OP_ADD_LOCAL_LOCAL:   "ADD_LOCAL_LOCAL",
+	OP_ADD_GLOBAL_LOCAL:  "ADD_GLOBAL_LOCAL",
+	OP_MUL_INT:           "MUL_INT",
+	OP_ADD_INT:           "ADD_INT",
+	OP_SUB_INT:           "SUB_INT",
+	OP_STORE_GLOBAL_KEEP: "STORE_GLOBAL_KEEP",
+	OP_INC_LOCAL:         "INC_LOCAL",
 }
 
 func (op Opcode) String() string {
