@@ -423,6 +423,47 @@ func (v Value) ToPrimitive() Value {
 
 // --- Helpers ---
 
+// UTF16Length reports the length JS reports for a string: a count of UTF-16
+// code units. Go strings are UTF-8, so a non-BMP code point (an emoji) counts
+// as 2 here even though it is 4 bytes and 1 code point.
+func UTF16Length(s string) int {
+	n := 0
+	for _, r := range s {
+		if r > 0xFFFF {
+			n += 2
+		} else {
+			n++
+		}
+	}
+	return n
+}
+
+// UTF16At returns the code unit at UTF-16 index i, matching the character
+// indexing JS exposes on strings (surrogate halves included).
+func UTF16At(s string, i int) (uint16, bool) {
+	idx := 0
+	for _, r := range s {
+		if r > 0xFFFF {
+			x := r - 0x10000
+			hi := uint16(0xD800 + (x >> 10))
+			lo := uint16(0xDC00 + (x & 0x3FF))
+			if idx == i {
+				return hi, true
+			}
+			if idx+1 == i {
+				return lo, true
+			}
+			idx += 2
+			continue
+		}
+		if idx == i {
+			return uint16(r), true
+		}
+		idx++
+	}
+	return 0, false
+}
+
 func numberToString(n float64) string {
 	if math.IsNaN(n) {
 		return "NaN"
@@ -507,6 +548,30 @@ type Object struct {
 	// is set, Properties/PropertyOrder lag behind Slots and are rebuilt by
 	// syncProps on first read.
 	slotsOnly bool
+
+	// nonEnumerable records keys installed with enumerable:false through
+	// Object.defineProperty. Properties has no attribute bits of its own and
+	// hidden classes are shared between objects, so the flag must be per-object.
+	nonEnumerable map[string]struct{}
+}
+
+// SetNonEnumerable marks name as skipped by Object.keys and for-in.
+func (o *Object) SetNonEnumerable(name string) {
+	if o.nonEnumerable == nil {
+		o.nonEnumerable = make(map[string]struct{}, 4)
+	}
+	o.nonEnumerable[name] = struct{}{}
+}
+
+// IsEnumerable reports whether name should be surfaced by enumeration.
+// Unknown keys are enumerable: ordinary assignment always creates enumerable
+// properties, so only defineProperty ever populates this set.
+func (o *Object) IsEnumerable(name string) bool {
+	if o == nil || o.nonEnumerable == nil {
+		return true
+	}
+	_, hidden := o.nonEnumerable[name]
+	return !hidden
 }
 
 // ProxyData holds the handler and target for a Proxy object.
@@ -566,6 +631,69 @@ func (o *Object) IsDeleted(name string) bool {
 //
 // Without this, a literal's prototype chain is empty, so everything inherited
 // -- .constructor, .toString, .hasOwnProperty -- silently reads as undefined.
+// Throw carries a JS exception value from native code (the runtime package)
+// back to the interpreter. Native functions only get a (this, args) -> Value
+// signature, so a builtin that must raise -- JSON.parse on malformed input,
+// for instance -- panics with a *Throw and the interpreter's call boundary
+// recovers it and routes it through the normal catch machinery.
+// It lives in this package so both sides can reference it without an
+// import cycle (interpreter -> runtime -> value).
+type Throw struct {
+	Value Value
+}
+
+// ThrowError builds a *Throw carrying an error object with the given name and
+// message. Kept here so every package raises the same shape.
+func ThrowError(name, message string) *Throw {
+	o := NewObject()
+	o.Class = name
+	o.Properties["name"] = String(name)
+	o.Properties["message"] = String(message)
+	// Attach the matching <Name>Error.prototype so both instanceof Error and
+	// instanceof SyntaxError hold for errors raised from native code. Falling
+	// back to Error.prototype keeps the generic case working before the realm
+	// has finished installing its error constructors.
+	if p := ErrorPrototypeFor(name); p != nil {
+		o.Prototype = p
+	} else if DefaultErrorPrototype != nil {
+		o.Prototype = DefaultErrorPrototype
+	}
+	return &Throw{Value: ObjectVal(o)}
+}
+
+// errorPrototypes maps an error constructor name to the prototype the runtime
+// built for it. ThrowError consults this so a native-raised error answers
+// instanceof correctly for its own constructor, not just for Error.
+var errorPrototypes = map[string]*Object{}
+
+// RegisterErrorPrototype records name's prototype (TypeError, RangeError, ...).
+func RegisterErrorPrototype(name string, p *Object) {
+	if errorPrototypes == nil {
+		errorPrototypes = make(map[string]*Object, 8)
+	}
+	if p != nil {
+		errorPrototypes[name] = p
+	}
+}
+
+// ErrorPrototypeFor returns the prototype registered for an error name,
+// falling back to Error.prototype when the specific one is unknown.
+func ErrorPrototypeFor(name string) *Object {
+	if errorPrototypes != nil {
+		if p, ok := errorPrototypes[name]; ok {
+			return p
+		}
+	}
+	return DefaultErrorPrototype
+}
+
+// DefaultErrorPrototype is installed by the runtime once Error.prototype
+// exists, so errors raised from native code share the realm's prototype chain.
+var DefaultErrorPrototype *Object
+
+// SetDefaultErrorPrototype installs the realm's Error.prototype.
+func SetDefaultErrorPrototype(p *Object) { DefaultErrorPrototype = p }
+
 var DefaultObjectPrototype *Object
 
 // SetDefaultObjectPrototype installs the runtime's Object.prototype.
@@ -884,10 +1012,14 @@ func (o *Object) Keys() []string {
 		for i := range o.ArrayData {
 			keys = append(keys, strconv.Itoa(i))
 		}
-		keys = append(keys, enumerable(o.PropertyOrder, nil)...)
+		keys = append(keys, enumerable(o.PropertyOrder, o)...)
 		return keys
 	}
-	if o.deletedProps == nil && !o.hasPrivateProps() {
+	// The filtered path allocates, so take it only when something can actually
+	// be hidden. nonEnumerable has to be part of that test: an object built
+	// purely through defineProperty has no tombstones and no private members,
+	// yet its keys are exactly the ones we must drop.
+	if o.deletedProps == nil && o.nonEnumerable == nil && !o.hasPrivateProps() {
 		return o.PropertyOrder
 	}
 	return enumerable(o.PropertyOrder, o)
@@ -920,9 +1052,18 @@ func enumerable(order []string, o *Object) []string {
 		if IsPrivateKey(k) {
 			continue
 		}
-		if o != nil && o.deletedProps != nil {
-			if _, gone := o.deletedProps[k]; gone {
-				continue
+		if o != nil {
+			if o.deletedProps != nil {
+				if _, gone := o.deletedProps[k]; gone {
+					continue
+				}
+			}
+			// Object.defineProperty(..., {enumerable:false}) keeps the value
+			// reachable but out of Object.keys, for-in and JSON.
+			if o.nonEnumerable != nil {
+				if _, hidden := o.nonEnumerable[k]; hidden {
+					continue
+				}
 			}
 		}
 		out = append(out, k)
@@ -1084,6 +1225,32 @@ func NewFunction(name string, native func(this Value, args []Value) Value) *Func
 
 // IsSlotsOnly reports whether the Properties map still lags behind Slots.
 func (o *Object) IsSlotsOnly() bool { return o.slotsOnly }
+
+// AllProperties returns every own property of the object.
+//
+// Literals built slots-only keep their values in Slots and their names in the
+// hidden class, with Properties nil. Callers that need to enumerate own
+// properties (spread, Object.keys, JSON) must not read Properties directly:
+// for a fresh literal it is empty, which makes {...obj} silently drop
+// everything. syncProps materialises the map exactly once.
+// AsFunction reinterprets a callable object as a *Function.
+//
+// defineProperty needs to keep accessor descriptors, which arrive as callable
+// objects rather than *Function values, so the getter map needs a function
+// view. Returns nil when o is not callable.
+func (o *Object) AsFunction() *Function {
+	if o == nil || !o.IsCallable || o.Native == nil {
+		return nil
+	}
+	return &Function{Native: o.Native}
+}
+
+func (o *Object) AllProperties() map[string]Value {
+	if o.Properties == nil || o.slotsOnly {
+		o.syncProps()
+	}
+	return o.Properties
+}
 
 // MarkSlotsOnly tells the object that its slots are authoritative and that
 // Properties/PropertyOrder have not been filled in yet.

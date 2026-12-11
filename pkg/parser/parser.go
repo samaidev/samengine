@@ -2167,7 +2167,23 @@ func parseStringValue(s string) string {
 			case 'v':
 				result.WriteByte('\v')
 			case 'u':
-				if i+4 < len(inner) {
+				if i+1 < len(inner) && inner[i+1] == '{' {
+					// ES6 code point escape: \u{1F600}. Rune encodes it as UTF-8,
+					// so the string keeps one code point (JS length 2, not 4).
+					if end := strings.IndexByte(inner[i+1:], '}'); end > 0 {
+						hex := inner[i+2 : i+1+end]
+						if n, err := strconv.ParseInt(hex, 16, 32); err == nil && n <= 0x10FFFF {
+							result.WriteRune(rune(n))
+							// Skip past "{" + hex + "}" so the loop's i++ lands on the
+							// character after the closing brace.
+							i += 1 + end + 1
+						} else {
+							result.WriteByte(inner[i])
+						}
+					} else {
+						result.WriteByte(inner[i])
+					}
+				} else if i+4 < len(inner) {
 					n, _ := strconv.ParseInt(inner[i+1:i+5], 16, 32)
 					result.WriteRune(rune(n))
 					i += 4

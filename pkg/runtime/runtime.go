@@ -214,8 +214,30 @@ func NewRealm() *Realm {
 				o := args[0].Object()
 				desc := args[2].Object()
 				name := args[1].ToString()
-				if v, ok := desc.Get("value"); ok {
+				// An accessor descriptor installs get/set instead of a data slot;
+				// the two descriptor shapes are mutually exclusive.
+				getter, hasGet := desc.Get("get")
+				setter, hasSet := desc.Get("set")
+				if (hasGet && getter.IsObject()) || (hasSet && setter.IsObject()) {
+					if hasGet && getter.IsObject() {
+						if o.Getters == nil {
+							o.Getters = make(map[string]*value.Function, 4)
+						}
+						o.Getters[name] = getter.Function()
+					}
+					if hasSet && setter.IsObject() {
+						if o.Setters == nil {
+							o.Setters = make(map[string]*value.Function, 4)
+						}
+						o.Setters[name] = setter.Function()
+					}
+				} else if v, ok := desc.Get("value"); ok {
 					o.Set(name, v)
+				}
+				// Object.keys and for-in must skip a non-enumerable key, otherwise
+				// code that hides internals leaks them into JSON and iteration.
+				if e, ok := desc.Get("enumerable"); ok && !e.ToBoolean() {
+					o.SetNonEnumerable(name)
 				}
 				return args[0]
 			}
@@ -240,7 +262,12 @@ func NewRealm() *Realm {
 	r.Object.Properties["create"] = value.FunctionVal(value.NewFunction("create",
 		func(this value.Value, args []value.Value) value.Value {
 			if len(args) == 0 || args[0].IsNull() {
-				return value.ObjectVal(value.NewObject())
+				o := value.NewObject()
+				// Object.create(null) must have NO prototype. NewObject installs
+				// the default Object.prototype, which made such an object
+				// report `instanceof Object` as true.
+				o.Prototype = nil
+				return value.ObjectVal(o)
 			}
 			if args[0].IsObject() {
 				o := value.NewObject()
@@ -407,42 +434,16 @@ func NewRealm() *Realm {
 			}
 			return value.Undefined()
 		}))
-	r.Object.Properties["defineProperty"] = value.FunctionVal(value.NewFunction("defineProperty",
-		func(this value.Value, args []value.Value) value.Value {
-			if len(args) >= 3 && args[0].IsObject() && args[2].IsObject() {
-				o := args[0].Object()
-				desc := args[2].Object()
-				name := args[1].ToString()
-				if v, ok := desc.Get("value"); ok {
-					o.Set(name, v)
-				}
-				return args[0]
-			}
-			return value.Undefined()
-		}))
-	r.Object.Properties["defineProperties"] = value.FunctionVal(value.NewFunction("defineProperties",
-		func(this value.Value, args []value.Value) value.Value {
-			if len(args) >= 2 && args[0].IsObject() && args[1].IsObject() {
-				o := args[0].Object()
-				descs := args[1].Object()
-				for k, v := range descs.Properties {
-					if v.IsObject() {
-						if val, ok := v.Object().Get("value"); ok {
-							o.Set(k, val)
-						}
-					}
-				}
-				return args[0]
-			}
-			return value.Undefined()
-		}))
 	r.Object.Properties["create"] = value.FunctionVal(value.NewFunction("create",
 		func(this value.Value, args []value.Value) value.Value {
 			o := value.NewObject()
 			if len(args) > 0 && args[0].IsObject() {
 				o.Prototype = args[0].Object()
 			} else if len(args) > 0 && args[0].IsNull() {
-				// null prototype
+				// NewObject installs the default Object.prototype, so an
+				// explicit nil is what makes Object.create(null) prototype-free
+				// (and therefore `instanceof Object` === false).
+				o.Prototype = nil
 			}
 			if len(args) > 1 && args[1].IsObject() {
 				for _, key := range args[1].Object().Keys() {
@@ -487,6 +488,26 @@ func NewRealm() *Realm {
 	r.Array = value.NewObject()
 	r.Array.Class = "Function"
 	r.Array.IsCallable = true
+	// Array(n) with a single numeric argument creates a sparse array of that
+	// length; any other argument list becomes the elements. Without the numeric
+	// case, new Array(3) produced an array holding the number 3.
+	r.Array.Native = func(this value.Value, args []value.Value) value.Value {
+		if len(args) == 0 {
+			return r.newArrayWithProto(nil)
+		}
+		if len(args) == 1 && args[0].IsNumber() {
+			n := args[0].Number()
+			if n < 0 || n != math.Trunc(n) || n > 4294967295 {
+				return value.Undefined()
+			}
+			arr := value.NewArray(make([]value.Value, int(n)))
+			if r.ArrayProto != nil {
+				arr.Prototype = r.ArrayProto
+			}
+			return value.ObjectVal(arr)
+		}
+		return r.newArrayWithProto(args)
+	}
 	arrayProto := preallocProps(value.NewObject(), 40)
 	arrayProto.Class = "Array"
 	value.SetDefaultArrayPrototype(arrayProto)
@@ -1242,6 +1263,47 @@ func NewRealm() *Realm {
 	stringProto := preallocProps(value.NewObject(), 32)
 	stringProto.Class = "String"
 	r.String.Set("prototype", value.ObjectVal(stringProto))
+	// fromCharCode builds a string from UTF-16 code units; it is how libraries
+	// assemble binary strings and escape sequences.
+	r.String.Properties["fromCharCode"] = value.FunctionVal(value.NewFunction("fromCharCode",
+		func(this value.Value, args []value.Value) value.Value {
+			var b strings.Builder
+			for _, a := range args {
+				n := uint16(int64(a.ToNumber()))
+				b.WriteRune(rune(n))
+			}
+			return value.String(b.String())
+		}))
+	// fromCodePoint takes full code points, so it can emit astral characters.
+	r.String.Properties["fromCodePoint"] = value.FunctionVal(value.NewFunction("fromCodePoint",
+		func(this value.Value, args []value.Value) value.Value {
+			var b strings.Builder
+			for _, a := range args {
+				b.WriteRune(rune(int64(a.ToNumber())))
+			}
+			return value.String(b.String())
+		}))
+	// String.raw is a tagged-template function: the first argument is the
+	// template object, the rest are substitutions.
+	r.String.Properties["raw"] = value.FunctionVal(value.NewFunction("raw",
+		func(this value.Value, args []value.Value) value.Value {
+			if len(args) == 0 || !args[0].IsObject() {
+				return value.String("")
+			}
+			rawV, ok := args[0].Object().Get("raw")
+			if !ok || !rawV.IsObject() || !rawV.Object().IsArray {
+				return value.String("")
+			}
+			parts := rawV.Object().ArrayData
+			var b strings.Builder
+			for i, part := range parts {
+				b.WriteString(part.ToString())
+				if i+1 < len(parts) && i+1 < len(args) {
+					b.WriteString(args[i+1].ToString())
+				}
+			}
+			return value.String(b.String())
+		}))
 	stringProto.Properties["charAt"] = value.FunctionVal(value.NewFunction("charAt",
 		func(this value.Value, args []value.Value) value.Value {
 			s := this.ToString()
@@ -1649,13 +1711,6 @@ func NewRealm() *Realm {
 		}
 		return value.Number(args[0].ToNumber())
 	}
-	// Number(x) converts; without this the callable produced undefined.
-	r.Number.Native = func(this value.Value, args []value.Value) value.Value {
-		if len(args) == 0 {
-			return value.Number(0)
-		}
-		return value.Number(args[0].ToNumber())
-	}
 	r.Number.Properties["MAX_SAFE_INTEGER"] = value.Number(9007199254740991)
 	r.Number.Properties["MIN_SAFE_INTEGER"] = value.Number(-9007199254740991)
 	r.Number.Properties["MAX_VALUE"] = value.Number(math.MaxFloat64)
@@ -1706,12 +1761,24 @@ func NewRealm() *Realm {
 			if len(args) > 1 && args[1].ToNumber() > 0 {
 				radix = int(args[1].ToNumber())
 			}
+			if debugParseInt {
+			}
 			if radix == 0 { radix = 10 }
 			// Handle 0x prefix
 			if radix == 16 && (strings.HasPrefix(s, "0x") || strings.HasPrefix(s, "0X")) {
 				s = s[2:]
 			}
+			// A sign is allowed only before the digits.
+			neg := false
+			if len(s) > 0 && (s[0] == '+' || s[0] == '-') {
+				neg = s[0] == '-'
+				s = s[1:]
+			}
 			n := int64(0)
+			// seen distinguishes "parsed nothing" (NaN) from "parsed zero".
+			// Returning 0 for unparseable input is a silent wrong answer: code
+			// that validates user input with parseInt relies on NaN.
+			seen := false
 			for _, ch := range s {
 				digit := int64(-1)
 				if ch >= '0' && ch <= '9' {
@@ -1723,8 +1790,17 @@ func NewRealm() *Realm {
 				} else {
 					break
 				}
-				if digit >= int64(radix) { break }
+				if digit >= int64(radix) {
+					break
+				}
 				n = n*int64(radix) + digit
+				seen = true
+			}
+			if !seen {
+				return value.Number(math.NaN())
+			}
+			if neg {
+				n = -n
 			}
 			return value.Number(float64(n))
 		}))
@@ -2108,6 +2184,31 @@ func NewRealm() *Realm {
 	r.Global.Properties["Number"] = value.ObjectVal(r.Number)
 	r.Global.Properties["Boolean"] = value.ObjectVal(r.Boolean)
 	r.Global.Properties["Error"] = value.FunctionVal(r.Error)
+	// Native code raises errors through value.ThrowError; hand it the realm's
+	// Error.prototype so those errors satisfy instanceof.
+	if proto, ok := r.Error.Properties["prototype"]; ok {
+		if p := proto.Object(); p != nil {
+			value.SetDefaultErrorPrototype(p)
+		}
+	}
+	// Register each subclass prototype so a native-raised SyntaxError answers
+	// `e instanceof SyntaxError`, not only `e instanceof Error`.
+	for _, ec := range []struct {
+		name string
+		ctor *value.Function
+	}{
+		{"Error", r.Error},
+		{"TypeError", r.TypeError},
+		{"RangeError", r.RangeError},
+		{"SyntaxError", r.SyntaxError},
+	} {
+		if ec.ctor == nil {
+			continue
+		}
+		if proto, ok := ec.ctor.Properties["prototype"]; ok && proto.IsObject() {
+			value.RegisterErrorPrototype(ec.name, proto.Object())
+		}
+	}
 	r.Global.Properties["TypeError"] = value.FunctionVal(r.TypeError)
 	r.Global.Properties["RangeError"] = value.FunctionVal(r.RangeError)
 	r.ReferenceError = makeErrorConstructor("ReferenceError")
@@ -2119,37 +2220,22 @@ func NewRealm() *Realm {
 			if len(args) == 0 {
 				return value.Undefined()
 			}
-			return jsonParse(args[0].ToString())
+			v, msg := jsonParseChecked(args[0].ToString())
+			if msg != "" {
+				panic(value.ThrowError("SyntaxError", msg))
+			}
+			return v
 		}))
 	r.Global.Properties["JSON"] = value.ObjectVal(r.JSON)
 	r.Global.Properties["RegExp"] = value.ObjectVal(r.RegExp)
 
 	// Global functions
-	r.Global.Properties["parseInt"] = value.FunctionVal(value.NewFunction("parseInt",
-		func(this value.Value, args []value.Value) value.Value {
-			if len(args) == 0 {
-				return value.Number(math.NaN())
-			}
-			s := strings.TrimSpace(args[0].ToString())
-			radix := 10
-			if len(args) > 1 && args[1].IsNumber() {
-				radix = int(args[1].ToNumber())
-			}
-			if radix == 0 {
-				radix = 10
-			}
-			var n int64
-			var err error
-			if radix == 10 {
-				n, err = parseInt64(s)
-			} else {
-				n, err = parseWithRadix(s, radix)
-			}
-			if err != nil {
-				return value.Number(math.NaN())
-			}
-			return value.Number(float64(n))
-		}))
+	// The global parseInt shares Number.parseInt's implementation so the two
+	// can never drift apart again. The radix must be coerced with ToNumber, not
+	// tested with IsNumber: parseInt("ff", "16") is legal and yields 255.
+	if numParseInt, ok := r.Number.Properties["parseInt"]; ok {
+		r.Global.Properties["parseInt"] = numParseInt
+	}
 	r.Global.Properties["parseFloat"] = value.FunctionVal(value.NewFunction("parseFloat",
 		func(this value.Value, args []value.Value) value.Value {
 			if len(args) == 0 {
@@ -2421,7 +2507,7 @@ func NewRealm() *Realm {
 			if o.InternalData == nil { o.InternalData = map[string]interface{}{"values": []value.Value{}} }
 			values, _ := o.InternalData["values"].([]value.Value)
 			for _, v := range values {
-				if v.LooseEquals(args[0]) { return this }
+				if sameValueZero(v, args[0]) { return this }
 			}
 			values = append(values, args[0])
 			o.InternalData["values"] = values
@@ -2434,7 +2520,7 @@ func NewRealm() *Realm {
 			if o.InternalData == nil { return value.False() }
 			values, _ := o.InternalData["values"].([]value.Value)
 			for _, v := range values {
-				if v.LooseEquals(args[0]) { return value.True() }
+				if sameValueZero(v, args[0]) { return value.True() }
 			}
 			return value.False()
 		}))
@@ -2445,7 +2531,7 @@ func NewRealm() *Realm {
 			if o.InternalData == nil { return value.False() }
 			values, _ := o.InternalData["values"].([]value.Value)
 			for i, v := range values {
-				if v.LooseEquals(args[0]) {
+				if sameValueZero(v, args[0]) {
 					values = append(values[:i], values[i+1:]...)
 					o.InternalData["values"] = values
 					return value.True()
@@ -3669,6 +3755,8 @@ func (r *Realm) callFunctionFor(fn value.Value, this value.Value, args []value.V
 	return r.CallFunc(fn, this, args...)
 }
 
+var debugParseInt = true
+
 func jsonStringify(v value.Value) string {
 	switch {
 	case v.IsUndefined() || v.IsFunction():
@@ -3716,11 +3804,55 @@ func parseInt64(s string) (int64, error) {
 	return n, err
 }
 
+// parseWithRadix converts a leading run of digits in the given radix, stopping
+// at the first invalid character (parseInt semantics). Any leading whitespace
+// has already been trimmed, but a sign may still be present.
+//
+// Note: parseInt("ff", 16) must be 255. A stub that ignores radix silently
+// returns NaN for every non-decimal input, which breaks colour codes, hex
+// literals and anything else parsed with an explicit base.
 func parseWithRadix(s string, radix int) (int64, error) {
+	if radix < 2 || radix > 36 {
+		return 0, fmt.Errorf("invalid radix %d", radix)
+	}
+	neg := false
+	if len(s) > 0 && (s[0] == '+' || s[0] == '-') {
+		neg = s[0] == '-'
+		s = s[1:]
+	}
+	// Allow a 0x prefix only where it is meaningful.
+	if radix == 16 && len(s) > 1 && (s[0] == '0') && (s[1] == 'x' || s[1] == 'X') {
+		s = s[2:]
+	}
 	var n int64
-	_, err := fmt.Sscanf(s, "%v", &n)
-	_ = radix
-	return n, err
+	seen := false
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		var digit int64
+		switch {
+		case ch >= '0' && ch <= '9':
+			digit = int64(ch - '0')
+		case ch >= 'a' && ch <= 'z':
+			digit = int64(ch-'a') + 10
+		case ch >= 'A' && ch <= 'Z':
+			digit = int64(ch-'A') + 10
+		default:
+			goto doneLoop
+		}
+		if digit >= int64(radix) {
+			break
+		}
+		n = n*int64(radix) + digit
+		seen = true
+	}
+doneLoop:
+	if !seen {
+		return 0, fmt.Errorf("no digits in %q base %d", s, radix)
+	}
+	if neg {
+		n = -n
+	}
+	return n, nil
 }
 
 func parseFloat64(s string) (float64, error) {
@@ -3736,15 +3868,30 @@ type mapEntry struct {
 }
 
 func jsonParse(s string) value.Value {
-	s = strings.TrimSpace(s)
-	if len(s) == 0 {
-		return value.Undefined()
+	v, _ := jsonParseChecked(s)
+	return v
+}
+
+// jsonParseChecked parses and also reports the syntax error, if any, so
+// JSON.parse can throw a real SyntaxError instead of quietly returning
+// undefined for malformed input.
+func jsonParseChecked(s string) (value.Value, string) {
+	if len(strings.TrimSpace(s)) == 0 {
+		return value.Undefined(), "Unexpected end of JSON input"
 	}
-	p := &jsonParser{data: s, pos: 0}
-	return p.parseValue()
+	p := &jsonParser{data: strings.TrimSpace(s), pos: 0}
+	v := p.parseValue()
+	if p.err != "" {
+		return value.Undefined(), p.err
+	}
+	if p.pos < len(p.data) {
+		return value.Undefined(), "Unexpected token in JSON"
+	}
+	return v, ""
 }
 
 type jsonParser struct {
+	err string
 	data string
 	pos  int
 }
@@ -3848,6 +3995,9 @@ func (p *jsonParser) parseObject() value.Value {
 	for p.pos < len(p.data) {
 		p.skipWhitespace()
 		if p.pos >= len(p.data) || p.data[p.pos] != '"' {
+			if p.err == "" {
+				p.err = "Unexpected token in JSON"
+			}
 			break
 		}
 		key := p.parseString()
@@ -3866,6 +4016,8 @@ func (p *jsonParser) parseObject() value.Value {
 	}
 	if p.pos < len(p.data) && p.data[p.pos] == '}' {
 		p.pos++
+	} else if p.err == "" {
+		p.err = "Unexpected end of JSON input"
 	}
 	return value.ObjectVal(o)
 }
@@ -3889,6 +4041,10 @@ func (p *jsonParser) parseArray() value.Value {
 	}
 	if p.pos < len(p.data) && p.data[p.pos] == ']' {
 		p.pos++
+	} else if p.err == "" {
+		p.err = "Unexpected end of JSON input"
 	}
 	return value.ObjectVal(value.NewArray(elems))
 }
+
+

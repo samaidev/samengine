@@ -114,6 +114,56 @@ var snippets = []string{
 	`Object.prototype.toString.call(undefined)`,
 	`[].constructor === Array`, `({}).constructor === Object`,
 
+	// --- optional chaining / nullish ---
+	`({a:{b:1}})?.a?.b`, `null?.x`, `undefined?.x?.()`,
+	`({f(){return 7}})?.f?.()`, `null ?? "d"`, `0 ?? "d"`, `"" ?? "d"`,
+	`(function(){let a;return a?.b ?? "none"})()`,
+
+	// --- template literals ---
+	"`a${1+1}b`", "`${[1,2]}`", "`x${null}y`",
+
+	// --- generators / iterators ---
+	`(function*(){yield 1;yield 2})().next().value`,
+	`[...(function*(){yield 1;yield 2})()].join()`,
+	`(function(){const g=(function*(){yield 1;return 9})();g.next();return g.next().value})()`,
+	`[...new Map([[1,"a"]]).keys()].join()`,
+
+	// --- Map / Set ---
+	`(function(){const s=new Set([1,2,2]);return s.size})()`,
+	`(function(){const m=new Map();m.set("k",1);return m.get("k")})()`,
+	`(function(){const m=new Map();m.set("k",1);return m.has("k")})()`,
+	`(function(){const s=new Set([1,2]);s.add(3);return s.size})()`,
+	`(function(){const s=new Set([1,2]);s.add(2);return s.size})()`,
+
+	// --- property accessors on literals ---
+	`(function(){const o={get x(){return 5}};return o.x})()`,
+	`(function(){const o={_v:1,get v(){return this._v},set v(n){this._v=n*2}};o.v=3;return o.v})()`,
+	`(function(){const o={};Object.defineProperty(o,"x",{value:1,enumerable:false});return Object.keys(o).length})()`,
+	`(function(){const o={};Object.defineProperty(o,"x",{value:1});return o.x})()`,
+
+	// --- Proxy / Reflect ---
+	`(function(){const p=new Proxy({},{get:()=>42});return p.anything})()`,
+	`Reflect.has({a:1},"a")`,
+	`Reflect.ownKeys({a:1,b:2}).length`,
+
+	// --- promise ordering ---
+	`(function(){let r=[];Promise.resolve().then(()=>r.push("m"));r.push("s");return r.join()})()`,
+
+	// --- closures and scoping ---
+	`(function(){var f=[];for(let i=0;i<2;i++){f.push(()=>i)}return f[1]()})()`,
+	`(function(){const o={a:1};return (()=>o.a)()})()`,
+
+	// --- error handling shapes ---
+	`(function(){try{throw new RangeError("r")}catch(e){return e instanceof RangeError}})()`,
+	`(function(){try{throw "s"}catch(e){return typeof e}})()`,
+	`(function(){try{return "t"}finally{}})()`,
+	`(function(){try{1}finally{return "f"}})()`,
+	`(function(){var r=[];try{throw 1}catch(e){r.push("c")}finally{r.push("f")}return r.join()})()`,
+
+	// --- getters through prototype chain ---
+	`(function(){class A{get v(){return 3}}return Object.create(A.prototype).v})()`,
+	`(function(){const base={get v(){return 1}};const o=Object.create(base);return o.v})()`,
+
 	// --- destructuring and spread: the syntax real code is built from ---
 	`(function(){const [a,b]=[1,2];return a+b})()`,
 	`(function(){const {x,y=5}={x:1};return x+y})()`,
@@ -181,8 +231,8 @@ var snippets = []string{
 	`"abc".toUpperCase()`,
 	`"\u{1F600}".length`,
 	`[...""].length`,
-	``a${1+1}b``,
-	`String.raw`a\nb`,
+	"`a${1+1}b`",
+	"String.raw`a\\nb`",
 
 	// --- Map / Set ---
 	`(function(){const m=new Map();m.set("a",1);return m.get("a")})()`,

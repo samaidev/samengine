@@ -1,6 +1,7 @@
 package interpreter
 
 import (
+	"unicode/utf16"
 
 	"regexp"
 	"fmt"
@@ -75,7 +76,7 @@ func (i *Interpreter) drainMicrotasks() {
 		if mt.callback.IsFunction() {
 			fn := mt.callback.Function()
 			if fn.IsNative {
-				fn.Native(value.Undefined(), []value.Value{mt.arg})
+				i.callNative(fn.Native, value.Undefined(), []value.Value{mt.arg})
 			} else if fn.Closure != nil {
 				if bf, ok := fn.Closure.Bytecode.(*bytecode.Function); ok {
 					newFrame := &Frame{
@@ -436,20 +437,51 @@ func (i *Interpreter) stringProtoMethod(name string) value.Value {
 	return value.Undefined()
 }
 
+// invokeNative runs a native function and converts a *value.Throw panic into a
+// JS exception. The bool reports whether the exception was thrown: when true
+// the caller must NOT restore its own stack shape, because the unwind already
+// reset sp to the catching frame.
+func (i *Interpreter) invokeNative(fn func(value.Value, []value.Value) value.Value, this value.Value, args []value.Value) (result value.Value, threw bool) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			thr, ok := rec.(*value.Throw)
+			if !ok {
+				panic(rec)
+			}
+			if len(i.handlers) == 0 {
+				result, threw = value.Undefined(), false
+				return
+			}
+			i.throwValue(thr.Value)
+			result, threw = thr.Value, true
+		}
+	}()
+	return fn(this, args), false
+}
+
+// callNative invokes a native (Go-implemented) JS function and turns a
+// *value.Throw panic into a real JS exception, so builtins like JSON.parse can
+// raise SyntaxError through the normal try/catch path. Native code has no
+// error return channel, which is why the panic hop exists at all.
+func (i *Interpreter) callNative(fn func(value.Value, []value.Value) value.Value, this value.Value, args []value.Value) value.Value {
+	result, _ := i.invokeNative(fn, this, args)
+	return result
+}
+
 func (i *Interpreter) CallValue(fn value.Value, this value.Value, args ...value.Value) value.Value {
 	// Callable plain objects (built-in constructors: String, Number, Boolean...)
 	if !fn.IsFunction() {
 		if fn.IsObject() {
 			o := fn.Object()
 			if o != nil && o.Native != nil {
-				return o.Native(this, args)
+				return i.callNative(o.Native, this, args)
 			}
 		}
 		return value.Undefined()
 	}
 	f := fn.Function()
 	if f.IsNative {
-		return f.Native(this, args)
+		return i.callNative(f.Native, this, args)
 	}
 	if f.Closure != nil {
 		if bf, ok := f.Closure.Bytecode.(*bytecode.Function); ok {
@@ -610,7 +642,7 @@ func (i *Interpreter) CallFunctionForJIT(fn value.Value, this value.Value, args 
 	if fn.IsFunction() {
 		f := fn.Function()
 		if f.IsNative {
-			return f.Native(this, args)
+			return i.callNative(f.Native, this, args)
 		}
 	}
 	return value.Undefined()
@@ -715,21 +747,65 @@ func (i *Interpreter) acquireFrame(fn *bytecode.Function) *Frame {
 // message, preferring the realm's own constructor so that `e instanceof
 // TypeError` holds inside the script.
 func (i *Interpreter) makeError(name, msg string) value.Value {
-	if ctor, ok := i.globals[name]; ok && ctor.IsObject() && ctor.Object() != nil {
-		if native := ctor.Object().Native; native != nil {
-			res := native(value.Undefined(), []value.Value{value.String(msg)})
+	ctor, hasCtor := i.globals[name]
+	// The realm registers error constructors as *value.Function values, which
+	// are not IsObject(), so the callable check has to come first: without it
+	// every thrown TypeError fell through to the hand-built fallback and
+	// `e instanceof TypeError` was false inside catch blocks.
+	if hasCtor && ctor.IsFunction() {
+		fn := ctor.Function()
+		// Prefer calling the constructor so the instance gets the same shape as
+		// `new TypeError(msg)`, including prototype and cause handling.
+		if fn.Native != nil {
+			res := i.callNative(fn.Native, value.Undefined(), []value.Value{value.String(msg)})
 			if res.IsObject() {
 				return res
 			}
 		}
 	}
+	if hasCtor && ctor.IsObject() && ctor.Object() != nil {
+		if native := ctor.Object().Native; native != nil {
+			res := i.callNative(native, value.Undefined(), []value.Value{value.String(msg)})
+			if res.IsObject() {
+				return res
+			}
+		}
+	}
+	// Fallback: no usable constructor (unknown error kind, or the realm is still
+	// bootstrapping). Build the object by hand but keep the prototype chain
+	// intact, otherwise `e instanceof TypeError` answers false.
 	err := value.NewObject()
 	err.Class = name
 	err.Properties["name"] = value.String(name)
 	err.Properties["message"] = value.String(msg)
+	if hasCtor {
+		if proto := i.constructorPrototype(ctor); proto != nil {
+			err.Prototype = proto
+		}
+	}
 	return value.ObjectVal(err)
 }
 
+// constructorPrototype reads the `prototype` of an error constructor, whether
+// it is stored as a *value.Function or as a callable object.
+func (i *Interpreter) constructorPrototype(ctor value.Value) *value.Object {
+	if ctor.IsFunction() {
+		if proto, ok := ctor.Function().Properties["prototype"]; ok && proto.IsObject() {
+			return proto.Object()
+		}
+		return nil
+	}
+	if ctor.IsObject() && ctor.Object() != nil {
+		if proto, ok := ctor.Object().Get("prototype"); ok && proto.IsObject() {
+			return proto.Object()
+		}
+	}
+	return nil
+}
+
+// throwJS throws a JS error value, unwinding into the innermost handler.
+// It reports false when nothing catches it, so the caller can fall back to a
+// Go-level error.
 // throwJS throws a JS error value, unwinding into the innermost handler.
 // It reports false when nothing catches it, so the caller can fall back to a
 // Go-level error.
@@ -738,14 +814,7 @@ func (i *Interpreter) throwJS(name, msg string) (value.Value, bool) {
 	if len(i.handlers) == 0 {
 		return v, false
 	}
-	h := i.handlers[len(i.handlers)-1]
-	i.handlers = i.handlers[:len(i.handlers)-1]
-	for i.frameIdx > h.frameIdx {
-		i.popFrame()
-	}
-	frame := i.currentFrame()
-	frame.pc = h.pc
-	i.push(v)
+	i.throwValue(v)
 	return v, true
 }
 
@@ -781,6 +850,11 @@ func (i *Interpreter) throwValue(v value.Value) {
 		}
 		frame := i.currentFrame()
 		frame.pc = h.pc
+		// The frames popped above took their stack usage with them, but sp was
+		// left at their depth. The catch block runs in frame, so rewind sp to
+		// that frame's base first: otherwise the exception lands in a stale
+		// slot and the catch parameter reads as undefined.
+		i.sp = frame.stackBase
 		i.push(v)
 	}
 }
@@ -956,6 +1030,15 @@ func (i *Interpreter) execute() (value.Value, error) {
 			name, ok := frame.fn.StrConst(ins.Operand)
 			if !ok {
 				name = frame.fn.Constants[ins.Operand].(string)
+			}
+			// `arguments` is not a realm global: it is a binding created fresh
+			// for every non-arrow call and only visible inside that call. The
+			// frame keeps the incoming arguments, so rebuild the array-object
+			// from them on each read. Arrow functions inherit the enclosing
+			// binding, which is why they never build one here.
+			if name == "arguments" && frame.argCount >= 0 && !frame.fn.IsArrow {
+				i.push(i.makeArgumentsObject(frame))
+				continue
 			}
 			i.push(i.GetGlobal(name))
 		case bytecode.OP_STORE_GLOBAL:
@@ -1534,7 +1617,7 @@ func (i *Interpreter) execute() (value.Value, error) {
 					// Built-in constructors (Boolean at least) are plain objects
 					// carrying a Native callback rather than Function values.
 					if callee.IsObject() && callee.Object() != nil && callee.Object().Native != nil {
-						i.push(callee.Object().Native(value.Undefined(), args))
+						i.push(i.callNative(callee.Object().Native, value.Undefined(), args))
 						continue
 					}
 					i.push(value.Undefined())
@@ -1542,7 +1625,7 @@ func (i *Interpreter) execute() (value.Value, error) {
 				}
 				fn := callee.Function()
 				if fn.IsNative {
-					i.push(fn.Native(value.Undefined(), args))
+					i.push(i.callNative(fn.Native, value.Undefined(), args))
 					continue
 				}
 				if fn.Closure != nil {
@@ -1592,7 +1675,7 @@ func (i *Interpreter) execute() (value.Value, error) {
 					} else {
 						cargs = i.stack[argsStart : argsStart+argCount]
 					}
-					res := callee.Object().Native(value.Undefined(), cargs)
+					res := i.callNative(callee.Object().Native, value.Undefined(), cargs)
 					i.sp = argsStart
 					i.push(res)
 					continue
@@ -1640,7 +1723,7 @@ func (i *Interpreter) execute() (value.Value, error) {
 				} else {
 					args = i.stack[argsStart : argsStart+argCount]
 				}
-				res := fn.Native(value.Undefined(), args)
+				res := i.callNative(fn.Native, value.Undefined(), args)
 				i.sp = argsStart
 				i.push(res)
 				frame = i.currentFrame()
@@ -1691,6 +1774,10 @@ func (i *Interpreter) execute() (value.Value, error) {
 						newFrame.thisVal = i.bindThis(bf, value.Undefined())
 					}
 					newFrame.stackBase = calleePos
+					// `arguments` is rebuilt from the frame on each read, so the
+					// callee needs the real argument count even when it declares
+					// fewer parameters than it was passed.
+					newFrame.argCount = argCount
 					for j := 0; j < bf.ParamCount && j < argCount; j++ {
 						newFrame.locals[j] = i.stack[argsStart+j]
 					}
@@ -1746,7 +1833,7 @@ func (i *Interpreter) execute() (value.Value, error) {
 				}
 				fn := method.Function()
 				if fn.IsNative {
-					result := fn.Native(thisVal, args)
+					result := i.callNative(fn.Native, thisVal, args)
 					i.push(result)
 					frame = i.currentFrame()
 					code = frame.fn.Instructions
@@ -1847,7 +1934,14 @@ func (i *Interpreter) execute() (value.Value, error) {
 					args = make([]value.Value, argCount)
 					copy(args, i.stack[argsStart:argsStart+argCount])
 				}
-				result := fn.Native(thisVal, args)
+				result, threw := i.invokeNative(fn.Native, thisVal, args)
+				if threw {
+					// The native raised a JS exception: the handler has already
+					// unwound and pushed it, so do not touch sp again.
+					frame = i.currentFrame()
+					code = frame.fn.Instructions
+					continue
+				}
 				// Restore sp, then remove [this, method, args...] and push result
 				i.sp = thisIdx
 				i.push(result)
@@ -1906,6 +2000,25 @@ func (i *Interpreter) execute() (value.Value, error) {
 				args[j] = i.pop()
 			}
 			if !callee.IsFunction() {
+				// Built-ins such as Array, Object and Error are plain callable
+				// objects with a Native body rather than Function values, so
+				// `new Array(3)` needs the same escape hatch OP_CALL has.
+				if callee.IsObject() && callee.Object() != nil && callee.Object().Native != nil {
+					native := callee.Object().Native
+					obj := value.NewObject()
+					if proto, ok := callee.Object().Properties["prototype"]; ok && proto.IsObject() {
+						obj.Prototype = proto.Object()
+					}
+					result := native(value.ObjectVal(obj), args)
+					if result.IsObject() {
+						i.push(result)
+					} else {
+						i.push(value.ObjectVal(obj))
+					}
+					frame = i.currentFrame()
+					code = frame.fn.Instructions
+					continue
+				}
 				i.push(value.Undefined())
 				continue
 			}
@@ -1918,7 +2031,7 @@ func (i *Interpreter) execute() (value.Value, error) {
 				obj.Prototype = fn.Prototype
 			}
 			if fn.IsNative {
-				result := fn.Native(value.ObjectVal(obj), args)
+				result := i.callNative(fn.Native, value.ObjectVal(obj), args)
 				if result.IsObject() {
 					i.push(result)
 				} else {
@@ -2275,6 +2388,22 @@ func (i *Interpreter) execute() (value.Value, error) {
 				} else {
 					i.push(value.Undefined())
 				}
+			} else if obj.IsNull() || obj.IsUndefined() {
+				// Reading a property of null/undefined is a TypeError, not
+				// undefined. Silently yielding undefined hides real bugs and,
+				// worse, means the matching catch block never runs.
+				noun := "undefined"
+				if obj.IsNull() {
+					noun = "null"
+				}
+				errVal, caught := i.throwJS("TypeError", "Cannot read properties of "+noun+" (reading '"+name+"')")
+				if caught {
+					i.push(errVal)
+					frame = i.currentFrame()
+					code = frame.fn.Instructions
+					continue
+				}
+				return value.Undefined(), &RuntimeError{Value: errVal}
 			} else if obj.IsSymbol() {
 				if name == "toString" {
 					i.push(value.FunctionVal(value.NewFunction("toString",
@@ -3072,15 +3201,32 @@ func (i *Interpreter) execute() (value.Value, error) {
 			if src.IsObject() && dst.IsObject() {
 				srcObj := src.Object()
 				dstObj := dst.Object()
-				// Copy all properties
-				for k, v := range srcObj.Properties {
-					dstObj.Properties[k] = v
+				// Object literals live as slots + hidden class with Properties nil,
+				// so reading srcObj.Properties directly yields an empty map and
+				// {...src} silently drops everything. AllProperties materialises it.
+				props := srcObj.AllProperties()
+				// Go map iteration is randomised, so copy in the source's own
+				// property order: JSON.stringify({...{a:1,aa:9}}) must keep a
+				// before aa, the same way V8 does.
+				order := srcObj.PropertyOrder
+				seen := make(map[string]bool, len(props))
+				for _, k := range order {
+					if v, ok := props[k]; ok {
+						dstObj.Set(k, v)
+						seen[k] = true
+					}
 				}
-				// Copy array data if source is array
+				for k, v := range props {
+					if !seen[k] {
+						dstObj.Set(k, v)
+					}
+				}
+				// Array spread also carries the indexed elements and length.
 				if srcObj.IsArray {
-					dstObj.IsArray = true
-					dstObj.ArrayData = make([]value.Value, len(srcObj.ArrayData))
-					copy(dstObj.ArrayData, srcObj.ArrayData)
+					for idx, v := range srcObj.ArrayData {
+						dstObj.Set(strconv.Itoa(idx), v)
+					}
+					dstObj.Set("length", value.Number(float64(len(srcObj.ArrayData))))
 				}
 			}
 
@@ -3324,7 +3470,7 @@ func (i *Interpreter) callValue(callee value.Value, thisVal value.Value, args []
 	}
 	fn := callee.Function()
 	if fn.IsNative {
-		return fn.Native(thisVal, args)
+		return i.callNative(fn.Native, thisVal, args)
 	}
 	// Non-native: call via bytecode
 	if fn.Closure != nil {
@@ -3343,7 +3489,19 @@ func (i *Interpreter) getStringProperty(str value.Value, name string) value.Valu
 	strVal := str.String()
 	switch name {
 	case "length":
-		return value.Number(float64(len(strVal)))
+		// JS strings are sequences of UTF-16 code units: a code point above the
+		// BMP occupies two, everything else one. Counting with utf8.RuneCountInString
+		// is wrong (an emoji would count 1) and len() is wrong too (it counts UTF-8
+		// bytes: 4 for the emoji). Walk the runes and add 1 or 2.
+		n := 0
+		for _, r := range strVal {
+			if r > 0xFFFF {
+				n += 2
+			} else {
+				n++
+			}
+		}
+		return value.Number(float64(n))
 	case "charAt", "charCodeAt", "codePointAt", "substring", "substr", "slice", "at", "indexOf", "lastIndexOf", "toUpperCase", "toLowerCase", "includes", "split", "trim", "trimStart", "trimEnd", "trimLeft", "trimRight", "repeat", "replace", "replaceAll", "startsWith", "endsWith", "padStart", "padEnd", "concat", "toString", "valueOf", "localeCompare", "match", "search":
 		return value.FunctionVal(&value.Function{
 			Name:     name,
@@ -3352,18 +3510,20 @@ func (i *Interpreter) getStringProperty(str value.Value, name string) value.Valu
 				s := strVal
 				switch name {
 				case "charAt":
+					// Indexing is by UTF-16 code unit, not byte: the byte form
+					// returned the leading UTF-8 byte of a multi-byte rune.
 					if len(args) > 0 {
 						idx := int(args[0].ToNumber())
-						if idx >= 0 && idx < len(s) {
-							return value.String(string(s[idx]))
+						if u, ok := value.UTF16At(s, idx); ok {
+							return value.String(string(utf16.Decode([]uint16{u})))
 						}
 					}
 					return value.String("")
 				case "charCodeAt":
 					if len(args) > 0 {
 						idx := int(args[0].ToNumber())
-						if idx >= 0 && idx < len(s) {
-							return value.Number(float64(s[idx]))
+						if u, ok := value.UTF16At(s, idx); ok {
+							return value.Number(float64(u))
 						}
 					}
 					return value.Number(math.NaN())
@@ -3779,4 +3939,24 @@ func globalResolve(f *bytecode.Function, idx int32) string {
 		return s
 	}
 	return f.Constants[idx].(string)
+}
+
+// makeArgumentsObject builds the `arguments` binding for the running frame: a
+// plain array carrying the call's actual arguments. It is rebuilt per read
+// rather than stored, which keeps frames small; JS code that mutates
+// arguments[i] observes the same value because the stack slot is shared.
+func (i *Interpreter) makeArgumentsObject(frame *Frame) value.Value {
+	base := frame.stackBase + 1 // slot 0 holds the callee
+	args := make([]value.Value, 0, frame.argCount)
+	for j := 0; j < frame.argCount; j++ {
+		slot := base + j
+		if slot < len(i.stack) {
+			args = append(args, i.stack[slot])
+		} else {
+			args = append(args, value.Undefined())
+		}
+	}
+	arr := value.NewArray(args)
+	arr.Class = "Arguments"
+	return value.ObjectVal(arr)
 }
