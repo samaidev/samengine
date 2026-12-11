@@ -228,6 +228,24 @@ func (v Value) ToNumber() float64 {
 				}
 			}
 		}
+		// StringNumericLiteral accepts 0x/0o/0b radix prefixes, which
+		// ParseFloat does not: +"0x10" is 16, not NaN.
+		if len(s) > 2 && s[0] == '0' {
+			switch s[1] {
+			case 'x', 'X':
+				if n, err := strconv.ParseInt(s[2:], 16, 64); err == nil {
+					return float64(n)
+				}
+			case 'o', 'O':
+				if n, err := strconv.ParseInt(s[2:], 8, 64); err == nil {
+					return float64(n)
+				}
+			case 'b', 'B':
+				if n, err := strconv.ParseInt(s[2:], 2, 64); err == nil {
+					return float64(n)
+				}
+			}
+		}
 		n, err := strconv.ParseFloat(s, 64)
 		if err != nil {
 			return math.NaN()
@@ -276,6 +294,9 @@ func (v Value) ToString() string {
 			return "[object Object]"
 		}
 		if v.fn != nil {
+			if v.fn.Source != "" {
+				return v.fn.Source
+			}
 			return fmt.Sprintf("function %s() { [native code] }", v.fn.Name)
 		}
 		return "[object Object]"
@@ -415,10 +436,37 @@ func numberToString(n float64) string {
 	if n == 0 {
 		return "0"
 	}
-	if n == math.Trunc(n) && math.Abs(n) < 1e21 {
-		return strconv.FormatInt(int64(n), 10)
+	abs := math.Abs(n)
+	// ECMA-262 Number::toString: decimal notation for 1e-6 <= |n| < 1e21,
+	// exponential outside that range -- and the exponent carries no leading
+	// zero ("1e-7", not Go's "1e-07").
+	if abs >= 1e-6 && abs < 1e21 {
+		if n == math.Trunc(n) {
+			return strconv.FormatInt(int64(n), 10)
+		}
+		// 'f' with the shortest representation that round-trips.
+		s := strconv.FormatFloat(n, 'f', -1, 64)
+		return s
 	}
-	return strconv.FormatFloat(n, 'g', -1, 64)
+	s := strconv.FormatFloat(n, 'e', -1, 64)
+	// Go writes e-07 / e+21; JS writes e-7 / e+21.
+	if i := strings.IndexByte(s, 'e'); i >= 0 {
+		mant, exp := s[:i], s[i+1:]
+		sign := ""
+		if len(exp) > 0 && (exp[0] == '+' || exp[0] == '-') {
+			sign = string(exp[0])
+			exp = exp[1:]
+		}
+		exp = strings.TrimLeft(exp, "0")
+		if exp == "" {
+			exp = "0"
+		}
+		if sign == "+" {
+			sign = "+"
+		}
+		return mant + "e" + sign + exp
+	}
+	return s
 }
 
 // --- Object ---
@@ -987,6 +1035,10 @@ type Function struct {
 	Properties map[string]Value
 	Getters    map[string]*Function // accessors defined on the function itself (static get x)
 	Setters    map[string]*Function // accessors defined on the function itself (static set x)
+	// Source is the function's original source text. Function.prototype.toString
+	// must return it verbatim (ECMA-262 20.2.3.5); native functions leave it
+	// empty and report [native code].
+	Source string
 }
 
 // Closure holds the captured environment for a compiled function.

@@ -625,11 +625,17 @@ func (i *Interpreter) GetGlobal(name string) value.Value {
 
 // Run executes a compiled bytecode function and returns the result.
 func (i *Interpreter) Run(fn *bytecode.Function) (value.Value, error) {
+	// Script-level this is the global object in sloppy mode, and arrows
+	// declared at top level inherit it from here.
+	scriptThis := value.Undefined()
+	if g, ok := i.globals["globalThis"]; ok {
+		scriptThis = g
+	}
 	frame := &Frame{
 		fn:      fn,
 		pc:      0,
 		locals:  make([]value.Value, fn.LocalCount),
-		thisVal: value.Undefined(),
+		thisVal: scriptThis,
 	}
 	i.pushFrame(frame)
 	return i.execute()
@@ -811,6 +817,9 @@ func (i *Interpreter) execute() (value.Value, error) {
 				Name:       bf.Name,
 				IsNative:   false,
 				IsGenerator: bf.IsGenerator,
+				// Carry the source text so Function.prototype.toString can
+				// return it verbatim rather than reporting [native code].
+				Source: bf.Source,
 				Closure: &value.Closure{
 					Bytecode: bf,
 				},
@@ -1520,6 +1529,14 @@ func (i *Interpreter) execute() (value.Value, error) {
 				continue
 			}
 			fn := callee.Function()
+			// A class constructor reached through OP_CALL was invoked without
+			// new; ECMA-262 makes that a TypeError, not a call.
+			if fn.Closure != nil {
+				if bf, ok := fn.Closure.Bytecode.(*bytecode.Function); ok && bf.IsClassConstructor {
+				i.sp = argsStart
+					return value.Undefined(), fmt.Errorf("TypeError: Class constructor cannot be invoked without 'new'")
+				}
+			}
 			if fn.IsNative {
 				// The arguments already sit contiguously on the stack, so hand
 				// the callee a view instead of copying them into a fresh slice.

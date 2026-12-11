@@ -1059,6 +1059,11 @@ func (c *Compiler) compileClass(n *ast.ClassDeclaration) {
 	}
 	subFn := bytecode.NewFunction(className, 0)
 	subFn.SelfSlot = -1
+	// Class bodies are always strict, and a class constructor can only be
+	// invoked with new: these two facts are what make `class{}()` a TypeError
+	// and keep `this` undefined instead of leaking the global object.
+	subFn.IsStrict = true
+	subFn.IsClassConstructor = true
 	c.pushScope(true)
 	prevFn := c.fn
 	prevStringPool := c.stringPool

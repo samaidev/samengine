@@ -634,8 +634,13 @@ func NewRealm() *Realm {
 			}
 			arr := this.Object()
 			result := make([]value.Value, len(arr.ArrayData))
+			// thisArg (args[1]) is what the callback sees as `this`.
+			thisArg := value.Undefined()
+			if len(args) > 1 {
+				thisArg = args[1]
+			}
 			for i, v := range arr.ArrayData {
-				result[i] = r.CallFunc(callback, value.Undefined(), v, value.Number(float64(i)))
+				result[i] = r.CallFunc(callback, thisArg, v, value.Number(float64(i)), this)
 			}
 			return r.newArrayWithProto(result)
 		}))
@@ -650,8 +655,12 @@ func NewRealm() *Realm {
 			}
 			arr := this.Object()
 			var result []value.Value
+			thisArg := value.Undefined()
+			if len(args) > 1 {
+				thisArg = args[1]
+			}
 			for i, v := range arr.ArrayData {
-				if r.CallFunc(callback, value.Undefined(), v, value.Number(float64(i))).ToBoolean() {
+				if r.CallFunc(callback, thisArg, v, value.Number(float64(i)), this).ToBoolean() {
 					result = append(result, v)
 				}
 			}
@@ -703,8 +712,12 @@ func NewRealm() *Realm {
 				return value.Undefined()
 			}
 			arr := this.Object()
+			thisArg := value.Undefined()
+			if len(args) > 1 {
+				thisArg = args[1]
+			}
 			for i, v := range arr.ArrayData {
-				r.CallFunc(callback, value.Undefined(), v, value.Number(float64(i)))
+				r.CallFunc(callback, thisArg, v, value.Number(float64(i)), this)
 			}
 			return value.Undefined()
 		}))
@@ -1578,6 +1591,13 @@ func NewRealm() *Realm {
 	r.Number = preallocProps(value.NewObject(), 24)
 	r.Number.Class = "Function"
 	r.Number.IsCallable = true
+	// Number(x) converts; without this the callable produced undefined.
+	r.Number.Native = func(this value.Value, args []value.Value) value.Value {
+		if len(args) == 0 {
+			return value.Number(0)
+		}
+		return value.Number(args[0].ToNumber())
+	}
 	// Number(x) converts; without this the callable produced undefined.
 	r.Number.Native = func(this value.Value, args []value.Value) value.Value {
 		if len(args) == 0 {
@@ -3620,9 +3640,16 @@ func jsonStringify(v value.Value) string {
 		}
 		parts := make([]string, 0)
 		for _, key := range v.Object().Keys() {
-			if val, ok := v.Object().Get(key); ok {
-				parts = append(parts, "\""+key+"\":"+jsonStringify(val))
+			val, ok := v.Object().Get(key)
+			if !ok {
+				continue
 			}
+			// Undefined and functions have no JSON representation; an object
+			// key holding one is dropped entirely (arrays still emit null).
+			if val.IsUndefined() || val.IsFunction() {
+				continue
+			}
+			parts = append(parts, "\""+key+"\":"+jsonStringify(val))
 		}
 		return "{" + strings.Join(parts, ",") + "}"
 	}
