@@ -44,6 +44,9 @@ func main() {
 		{"closure stmt", `function mk(){var n=0;return function(){n++; return n}} var c=mk(); c(); c()`},
 		{"nested loop", `var c=0; for(var i=0;i<10;i++){ for(var j=0;j<10;j++){ c=c+1 } } c`},
 		{"countdown", `var s=0; for(var i=100;i>0;i--){ s=s+i } s`},
+		{"prefix loop", `var s=0; for(var i=0;i<100;++i){ s=s+i } s`},
+		{"global counter", `var g=0; for(var i=0;i<100;i++){ g++ } g`},
+		{"globals mix", `var g=0; for(var i=0;i<100;i++){ ++g } g`},
 	}
 	for _, t := range srcs {
 		p := parser.New(t.src)
