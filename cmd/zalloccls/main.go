@@ -23,7 +23,7 @@ func run(label, src string) {
 
 	fmt.Printf("=== %s   allocs=%d bytes=%d\n", label, b.Mallocs-a.Mallocs, b.TotalAlloc-a.TotalAlloc)
 	// print the size classes that grew most
-	type row struct{ size, count uint64 }
+	type row struct{ size uint32; count uint64 }
 	var rows []row
 	for i := range b.BySize {
 		dc := b.BySize[i].Mallocs - a.BySize[i].Mallocs
