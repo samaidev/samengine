@@ -1925,3 +1925,102 @@ cmd/zfusecheck   21/21 PASS
 
 **方法论**：这一轮最有用的不是优化本身，而是「按分配而不是按时间」定位。
 时间在手机上抖动能到 ±50%，分配次数几乎不抖，而且能直接指出根因。
+
+---
+
+## 2026-12-11 凌晨 #3：自增自减补齐（前缀/后缀 × 局部/upvalue）
+
+### 发现：融合规则漏掉了「后缀作为值」的形态
+
+上一轮以为加了 `INC_LOCAL` 就够了，实际上编译器对自增会产生三种字节码：
+
+| 源码 | 字节码 | 上一轮 |
+|---|---|---|
+| `n++;`（语句，值丢弃） | `LOAD; DUP; INC; STORE; POP` | ✅ 融合 |
+| `++n`（前缀） | `LOAD; INC; DUP; STORE` | ❌ 形状不同 |
+| `n++`（后缀，返回值） | `LOAD; DUP; INC; STORE` | ❌ **没有尾部 POP** |
+
+**`n++` 没有 POP**，因为我们得把**自增前的旧值**留在栈上返回。
+所有已有规则都硬性要求尾部有 POP，所以后缀形态一条都没命中 ——
+闭包计数器（`function(){return n++}`）就是这样漏掉的。
+
+### 做法
+
+局部变量和 upvalue 各补两对：
+
+| 形态 | 局部 | upvalue |
+|---|---|---|
+| 语句（带 POP） | `INC_LOCAL` / `DEC_LOCAL` | `INC_UPVALUE` / `DEC_UPVALUE` |
+| 作为值（无 POP） | `INC_LOCAL_POST` / `DEC_LOCAL_POST` | `INC_UPVALUE_POST` / `DEC_UPVALUE_POST` |
+
+**顺序很重要**：带 POP 的规则先匹配，否则语句 `n++;` 会被后缀规则吃掉，
+栈上会多留一个没人取的值。
+
+`_POST` 系列的语义是：**先压入旧值，再写新值**。写反了就是
+`n++` 返回自增后的值，属于最经典的语义 bug。
+
+### 顺手清理：upvalue 访问抽成函数
+
+upvalue 有两种存储形态（逃逸后在 box 里，未逃逸在扁平切片里）。
+原来 `OP_LOAD_UPVALUE` / `OP_STORE_UPVALUE` 各自内联了一套 if-else，
+我再加 4 个 handler 就会变成 6 份复制粘贴。抽出：
+
+```go
+func upvalueAt(f *Frame, idx int) value.Value
+func storeUpvalue(f *Frame, idx int, v value.Value)
+```
+
+和已有的 `localAt` 配对。**两条路径必须同时正确**，否则被捕获的计数器
+会静默读成 undefined。
+
+### ⚠️ 两个是「我的测试写错了」，不是引擎错
+
+诚实记录，避免下次误判：
+
+1. **`var c=mk(); c(); c(); c()` 断言 `"1"`** —— 第三次调用返回的是 2。
+   少写/多写一次调用的经典错误。
+2. **`var s=0; for(var i=0;i<10;i++){ s=i++ }` 断言 `"9"`** ——
+   循环体里的 `i++` **自己消耗一次迭代**，`i` 每轮被加两次，
+   所以 `s` 拿到的是 0,2,4,6,8，正确答案是 **8**。
+
+这两条都改的是测试期望值，代码没动。**遇到测试失败先确认期望值对不对**，
+别急着改引擎 —— 尤其循环计数器这类，人脑很容易算错。
+
+### 验证矩阵（本轮新增两个检查器）
+
+| 检查器 | 用例 | 结果 |
+|---|---|---|
+| `cmd/zescheck` | 46（ES 特性 + 算术回归） | PASS |
+| `cmd/zcmpcheck` | 28（四种比较 × 边界立即数） | PASS |
+| `cmd/zupvcheck` | 21（闭包计数器 / 别名 / 双闭包共享） | PASS |
+| `cmd/zpostcheck` | 25（前缀 vs 后缀 × 局部 vs upvalue） | PASS |
+| `pkg/vm` | 249 | PASS |
+| `go vet ./pkg/...` | — | 干净 |
+
+### 指令数（`cmd/zcount`，确定性）
+
+| 程序 | 初版 | 现在 |
+|---|---|---|
+| closure | 22（0 融合） | **19（1 融合）** |
+| nested loop | 23 | **19（6 融合）** |
+| arith loop | 18 | **16（5 融合）** |
+| simple sum | 14 | **12（4 融合）** |
+
+### 融合总清单（13 条）
+
+```
+ADD_LOCAL_LOCAL / ADD_GLOBAL_LOCAL / ADD_GLOBAL_GLOBAL
+MUL_INT / ADD_INT / SUB_INT
+LT/GTE/GT/LTE_LOCAL_INT
+STORE_GLOBAL_KEEP / STORE_LOCAL_KEEP
+INC_LOCAL / DEC_LOCAL / INC_UPVALUE / DEC_UPVALUE
+INC_LOCAL_POST / DEC_LOCAL_POST / INC_UPVALUE_POST / DEC_UPVALUE_POST
+```
+
+### 下一步
+
+1. **调用融合**：`LOAD_GLOBAL; ...; CALL_METHOD` 和 `GET_PROPERTY; CALL` 形态
+   还没有处理，方法调用在真实代码里比循环还密。
+2. `INC_PROP`（`o.x++`）—— 外部进程写过一版又回滚了，值得重做。
+3. **test262 接入** —— 融合现在有 13 条规则、涉及立即数打包和跳转重映射，
+   本地用例已经不够了，需要规范测试集兜底。
