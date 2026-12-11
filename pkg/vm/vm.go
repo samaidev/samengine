@@ -37,6 +37,14 @@ func New() *VM {
 	interp.SetArrayProto(realm.ArrayProto)
 	interp.SetBaselineJIT(baselineJIT)
 	// Set up callback function for calling bytecode functions from native code
+	// Promise reactions must not run inside .then(): the spec queues them and
+	// runs them after the current synchronous execution. The interpreter owns
+	// that queue (it is drained right after Run), so hand the runtime a sink
+	// that pushes a plain Go closure onto it.
+	realm.MicrotaskSink = func(fn func()) {
+		interp.PushMicrotaskFn(fn)
+	}
+
 	realm.CallFunc = func(fn value.Value, this value.Value, args ...value.Value) value.Value {
 		// Save/restore sp because CallValue->execute() modifies the interpreter stack
 		savedSP, savedFrameIdx := interp.SaveState()

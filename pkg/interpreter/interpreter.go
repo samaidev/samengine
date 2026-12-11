@@ -49,6 +49,7 @@ type Interpreter struct {
 	moduleSystem  interface{} // *module.System (avoid circular import)
 	genState      *value.GeneratorState // current generator being executed
 	microtasks    []microtask            // Promise microtask queue
+	fnQueue       []func()               // reactions queued by the runtime as Go closures
 }
 
 // microtask represents a queued Promise callback.
@@ -62,6 +63,13 @@ func (i *Interpreter) DrainMicrotasks() {
 	i.drainMicrotasks()
 }
 
+// PushMicrotaskFn queues a plain Go closure on the same FIFO the promise
+// callbacks use. The runtime has no way to run a JS callback on its own, so
+// promise reactions arrive here as closures that call back into CallFunc.
+func (i *Interpreter) PushMicrotaskFn(fn func()) {
+	i.fnQueue = append(i.fnQueue, fn)
+}
+
 // pushMicrotask queues a Promise callback for execution after the current synchronous code.
 func (i *Interpreter) pushMicrotask(cb value.Value, arg value.Value) {
 	i.microtasks = append(i.microtasks, microtask{callback: cb, arg: arg})
@@ -69,7 +77,17 @@ func (i *Interpreter) pushMicrotask(cb value.Value, arg value.Value) {
 
 // drainMicrotasks executes all queued microtasks in FIFO order.
 func (i *Interpreter) drainMicrotasks() {
-	for len(i.microtasks) > 0 {
+	// Closures from the runtime run first: they are the reactions that were
+	// queued most recently, and each may queue more work of either kind.
+	for len(i.fnQueue) > 0 || len(i.microtasks) > 0 {
+		if len(i.fnQueue) > 0 {
+			fns := i.fnQueue
+			i.fnQueue = nil
+			for _, fn := range fns {
+				fn()
+			}
+			continue
+		}
 		mt := i.microtasks[0]
 		i.microtasks = i.microtasks[1:]
 		// Execute the callback with the argument

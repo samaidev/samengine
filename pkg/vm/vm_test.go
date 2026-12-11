@@ -2305,10 +2305,19 @@ func TestGeneratorMultiple(t *testing.T) {
 
 
 func TestPromiseNew(t *testing.T) {
+	// A .then() reaction is a microtask: it must NOT run during the synchronous
+	// part of the script, so reading `result` right after .then() still yields
+	// undefined (V8 does the same). The queue is drained when Run returns, so a
+	// second Run sees the settled value.
 	v := New()
 	r, err := v.Run(`var result; new Promise((resolve,reject)=>{resolve(99)}).then(v=>{result=v}); result`)
 	if err != nil { t.Fatalf("error: %v", err) }
-	if r.Number() != 99 { t.Errorf("got %v, want 99", r.Number()) }
+	if !r.IsUndefined() {
+		t.Errorf("synchronous read: got %v, want undefined (reactions are microtasks)", r.String())
+	}
+	r2, err := v.Run(`result`)
+	if err != nil { t.Fatalf("error: %v", err) }
+	if r2.Number() != 99 { t.Errorf("after microtask drain: got %v, want 99", r2.Number()) }
 }
 
 

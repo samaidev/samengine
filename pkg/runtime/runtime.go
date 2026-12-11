@@ -14,6 +14,11 @@ import (
 
 // Realm represents a JavaScript realm (global environment).
 type Realm struct {
+	// MicrotaskSink hands promise reactions to the interpreter's job queue. The
+	// runtime cannot run JS callbacks on its own, and the interpreter already
+	// owns the FIFO microtask list drained after each top-level script.
+	MicrotaskSink func(fn func())
+
 	Global     *value.Object
 	Object     *value.Object
 	Array      *value.Object
@@ -3049,20 +3054,32 @@ func NewRealm() *Realm {
 			newPromise := createPromise(r)
 
 			if state == "fulfilled" {
+				// A settled promise still must not run its reaction now: the spec
+				// queues a microtask, so the callback runs only once the current
+				// synchronous execution finishes. Calling it here made
+				// `p.then(f); print("s")` produce f's output before "s".
+				val, _ := promise.InternalData["__value__"].(value.Value)
 				if onFulfilled.IsFunction() {
-					val, _ := promise.InternalData["__value__"].(value.Value)
-					result := r.CallFunc(onFulfilled, value.Undefined(), val)
-					resolvePromise(newPromise, result, r)
+					r.enqueueMicrotask(func() {
+						result := r.CallFunc(onFulfilled, value.Undefined(), val)
+						resolvePromise(newPromise, result, r)
+					})
 				} else {
-					resolvePromise(newPromise, promise.InternalData["__value__"].(value.Value), r)
+					r.enqueueMicrotask(func() {
+						resolvePromise(newPromise, val, r)
+					})
 				}
 			} else if state == "rejected" {
+				reason, _ := promise.InternalData["__reason__"].(value.Value)
 				if onRejected.IsFunction() {
-					reason, _ := promise.InternalData["__reason__"].(value.Value)
-					result := r.CallFunc(onRejected, value.Undefined(), reason)
-					resolvePromise(newPromise, result, r)
+					r.enqueueMicrotask(func() {
+						result := r.CallFunc(onRejected, value.Undefined(), reason)
+						resolvePromise(newPromise, result, r)
+					})
 				} else {
-					rejectPromise(newPromise, promise.InternalData["__reason__"].(value.Value), r)
+					r.enqueueMicrotask(func() {
+						rejectPromise(newPromise, reason, r)
+					})
 				}
 			} else {
 				// Pending: store callbacks
@@ -4048,3 +4065,14 @@ func (p *jsonParser) parseArray() value.Value {
 }
 
 
+
+// enqueueMicrotask schedules a promise reaction to run after the current
+// synchronous execution finishes. Without a sink (a bare Realm built in a unit
+// test) it runs immediately, which keeps those callers working.
+func (r *Realm) enqueueMicrotask(fn func()) {
+	if r.MicrotaskSink != nil {
+		r.MicrotaskSink(fn)
+		return
+	}
+	fn()
+}

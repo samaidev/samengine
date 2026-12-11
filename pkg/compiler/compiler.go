@@ -360,7 +360,12 @@ func (c *Compiler) compileVariableDeclaration(n *ast.VariableDeclaration) {
 			continue
 		}
 		if ident, ok := d.Name.(*ast.Identifier); ok {
-			if c.isScriptTopLevel() {
+			// `var` at script top level is a property of the global object, but
+			// `let`/`const` are lexically scoped even at the top: `{ let x = 2 }`
+			// must shadow, not overwrite, an outer x. Only var may reach the
+			// global object here; let/const always use a slot in their own
+			// scope, which is what the enclosing pushScope gives a block.
+			if c.isScriptTopLevel() && n.Kind == "var" {
 				if d.Init != nil {
 					c.compileExpression(d.Init)
 					nameIdx := c.emitString(c.privateKey(ident.Name))
@@ -368,7 +373,12 @@ func (c *Compiler) compileVariableDeclaration(n *ast.VariableDeclaration) {
 				}
 				continue
 			}
-			slot := c.currentScope().declareVar(ident.Name)
+			var slot int
+			if n.Kind == "var" {
+				slot = c.currentScope().declareVar(ident.Name)
+			} else {
+				slot = c.currentScope().declare(ident.Name)
+			}
 			if d.Init != nil {
 				c.compileExpression(d.Init)
 				c.emit(bytecode.OP_STORE_LOCAL, int32(slot), 0)
