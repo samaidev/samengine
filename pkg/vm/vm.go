@@ -45,12 +45,57 @@ func New() *VM {
 		return result
 	}
 
-	return &VM{
+	vm := &VM{
 		realm:       realm,
 		interpreter: interp,
 		baselineJIT: baselineJIT,
 		jitEnabled:  true,
 	}
+
+	// eval lives here rather than in the runtime package: it needs the parser
+	// and compiler, and those depend on value/runtime, so installing it from vm
+	// avoids an import cycle.
+	//
+	// Direct eval (a bare `eval(...)` call) would need access to the caller's
+	// scope; this implements the indirect form, which evaluates in global scope
+	// and is what (0,eval)(src), window.eval(src) and bundler shims rely on.
+	evalFn := value.NewFunction("eval", func(this value.Value, args []value.Value) value.Value {
+		if len(args) == 0 {
+			return value.Undefined()
+		}
+		// eval returns its argument unchanged when it is not a string.
+		if !args[0].IsString() {
+			return args[0]
+		}
+		src := args[0].String()
+		if src == "" {
+			return value.Undefined()
+		}
+		p := parser.New(src)
+		program, err := p.ParseProgram()
+		if err != nil {
+			return value.Undefined()
+		}
+		fn, err := compiler.Compile(program)
+		if err != nil {
+			return value.Undefined()
+		}
+		// eval re-enters the interpreter, so the caller's stack and frame
+		// position have to be preserved across the nested execution.
+		savedSP, savedFrameIdx := interp.SaveState()
+		result, err := interp.Run(fn)
+		interp.RestoreState(savedSP, savedFrameIdx)
+		if err != nil {
+			return value.Undefined()
+		}
+		return result
+	})
+	evalFn.Properties["name"] = value.String("eval")
+	realm.Global.Properties["eval"] = value.FunctionVal(evalFn)
+	realm.Global.Properties["globalThis"] = value.ObjectVal(realm.Global)
+	interp.SetGlobal("eval", value.FunctionVal(evalFn))
+
+	return vm
 }
 
 // SetBaselineJIT installs or removes the baseline JIT tier. Passing nil turns

@@ -159,6 +159,11 @@ const (
 	OP_STORE_LOCAL_KEEP  // locals[a] = peek()          (fuses DUP; STORE_LOCAL a; POP)
 	OP_ADD_GLOBAL_GLOBAL // push globals[a] + globals[b] (fuses LOAD_GLOBAL a; LOAD_GLOBAL b; ADD)
 	OP_LT_LOCAL_INT      // push locals[a] < operand    (fuses LOAD_LOCAL a; PUSH_INT n; LT)
+	// OP_FRESH_LOOP_BINDING gives the loop variables named in the operand mask
+	// a new binding for the iteration about to run. ECMA-262 creates a fresh
+	// environment record per iteration, so closures made in the body each
+	// capture their own value; `var` deliberately shares one binding.
+	OP_FRESH_LOOP_BINDING
 
 	// Fused local-vs-immediate comparisons. Operand high 16 = immediate n,
 	// low 16 = local slot. Loops written `i < n`, `i > 0`, `i <= n-1` and
@@ -333,7 +338,8 @@ var OpcodeNames = [256]string{
 	OP_INC_GLOBAL_PRE: "OP_INC_GLOBAL_PRE",
 	OP_DEC_GLOBAL_POST: "OP_DEC_GLOBAL_POST",
 	OP_DEC_GLOBAL_PRE: "OP_DEC_GLOBAL_PRE",
-	OP_STORE_LOCAL_KEEP: "OP_STORE_LOCAL_KEEP",
+	OP_STORE_LOCAL_KEEP:   "OP_STORE_LOCAL_KEEP",
+	OP_FRESH_LOOP_BINDING: "OP_FRESH_LOOP_BINDING",
 }
 
 
@@ -469,7 +475,8 @@ var opcodeNames = [...]string{
 	OP_INC_GLOBAL_PRE:    "INC_GLOBAL_PRE",
 	OP_DEC_GLOBAL_POST:   "DEC_GLOBAL_POST",
 	OP_DEC_GLOBAL_PRE:    "DEC_GLOBAL_PRE",
-	OP_STORE_LOCAL_KEEP:  "STORE_LOCAL_KEEP",
+	OP_STORE_LOCAL_KEEP:   "STORE_LOCAL_KEEP",
+	OP_FRESH_LOOP_BINDING: "FRESH_LOOP_BINDING",
 }
 
 func (op Opcode) String() string {

@@ -538,6 +538,29 @@ func NewRealm() *Realm {
 			// Set / Map and other built-in iterables
 			if args[0].IsObject() {
 				o := args[0].Object()
+				// Array-like: anything with a numeric length but no iterator
+				// (Array.from({length:3}, fn) is the common idiom for building
+				// arrays with a mapper).
+				if lenVal, ok := o.Get("length"); ok && lenVal.IsNumber() {
+					n := int(lenVal.Number())
+					if n < 0 {
+						n = 0
+					}
+					out := make([]value.Value, 0, n)
+					var mapFn value.Value
+					hasMap := len(args) > 1 && args[1].IsFunction()
+					if hasMap {
+						mapFn = args[1]
+					}
+					for idx := 0; idx < n; idx++ {
+						el, _ := o.Get(strconv.Itoa(idx))
+						if hasMap {
+							el = r.CallFunc(mapFn, value.Undefined(), el, value.Number(float64(idx)))
+						}
+						out = append(out, el)
+					}
+					return r.newArrayWithProto(out)
+				}
 				switch o.Class {
 				case "Set":
 					if data, ok := o.InternalData["values"].([]value.Value); ok {

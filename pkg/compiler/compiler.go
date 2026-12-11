@@ -664,8 +664,20 @@ func (c *Compiler) compileFor(n *ast.ForStatement) {
 	c.breakTargets = append(c.breakTargets, nil)
 	btIdx := len(c.breakTargets) - 1
 	c.pushScope(false)
+	freshMask := 0
 	if n.Init != nil {
 		c.compileStatement(n.Init)
+		// Resolve only after the declaration has been compiled: before that the
+		// name does not exist in the scope and every lookup fails.
+		if decl, ok := n.Init.(*ast.VariableDeclaration); ok && decl.Kind != "var" {
+			for _, d := range decl.Declarations {
+				if id, ok2 := d.Name.(*ast.Identifier); ok2 {
+					if slot, hit := c.currentScope().resolve(id.Name); hit && slot >= 0 && slot < 31 {
+						freshMask |= 1 << uint(slot)
+					}
+				}
+			}
+		}
 	}
 	loopStart := c.fn.CurrentPC()
 	c.continueTargets = append(c.continueTargets, nil)
@@ -680,6 +692,12 @@ func (c *Compiler) compileFor(n *ast.ForStatement) {
 		for _, jmpPC := range c.continueTargets[ctIdx] {
 			c.fn.Patch(jmpPC, int32(continuePC))
 		}
+		// Snapshot the loop bindings before the update runs: the body's
+		// closures must keep this iteration's value, and the update is about
+		// to overwrite it.
+		if freshMask != 0 {
+			c.emit(bytecode.OP_FRESH_LOOP_BINDING, int32(freshMask), 0)
+		}
 		if n.Update != nil {
 			c.compileExpression(n.Update)
 			c.emit(bytecode.OP_POP, 0, 0)
@@ -691,6 +709,12 @@ func (c *Compiler) compileFor(n *ast.ForStatement) {
 		continuePC = c.fn.CurrentPC()
 		for _, jmpPC := range c.continueTargets[ctIdx] {
 			c.fn.Patch(jmpPC, int32(continuePC))
+		}
+		// Snapshot the loop bindings before the update runs: the body's
+		// closures must keep this iteration's value, and the update is about
+		// to overwrite it.
+		if freshMask != 0 {
+			c.emit(bytecode.OP_FRESH_LOOP_BINDING, int32(freshMask), 0)
 		}
 		if n.Update != nil {
 			c.compileExpression(n.Update)

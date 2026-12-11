@@ -711,6 +711,44 @@ func (i *Interpreter) acquireFrame(fn *bytecode.Function) *Frame {
 	}
 }
 
+// makeError builds a JS error object for the given constructor name and
+// message, preferring the realm's own constructor so that `e instanceof
+// TypeError` holds inside the script.
+func (i *Interpreter) makeError(name, msg string) value.Value {
+	if ctor, ok := i.globals[name]; ok && ctor.IsObject() && ctor.Object() != nil {
+		if native := ctor.Object().Native; native != nil {
+			res := native(value.Undefined(), []value.Value{value.String(msg)})
+			if res.IsObject() {
+				return res
+			}
+		}
+	}
+	err := value.NewObject()
+	err.Class = name
+	err.Properties["name"] = value.String(name)
+	err.Properties["message"] = value.String(msg)
+	return value.ObjectVal(err)
+}
+
+// throwJS throws a JS error value, unwinding into the innermost handler.
+// It reports false when nothing catches it, so the caller can fall back to a
+// Go-level error.
+func (i *Interpreter) throwJS(name, msg string) (value.Value, bool) {
+	v := i.makeError(name, msg)
+	if len(i.handlers) == 0 {
+		return v, false
+	}
+	h := i.handlers[len(i.handlers)-1]
+	i.handlers = i.handlers[:len(i.handlers)-1]
+	for i.frameIdx > h.frameIdx {
+		i.popFrame()
+	}
+	frame := i.currentFrame()
+	frame.pc = h.pc
+	i.push(v)
+	return v, true
+}
+
 // bindThis applies OrdinaryCallBindThis for a non-arrow, non-strict function:
 // undefined and null this become the global object, and primitives are boxed so
 // that sloppy-mode code can still reach globalThis.
@@ -992,6 +1030,32 @@ func (i *Interpreter) execute() (value.Value, error) {
 				name = frame.fn.Constants[gi].(string)
 			}
 			i.globals[name] = i.stack[i.sp-1]
+
+		case bytecode.OP_FRESH_LOOP_BINDING:
+			// Runs once per iteration, before the body. Locals named in the mask
+			// get a brand-new cell seeded with their current value, so the
+			// closures this body creates capture this iteration only. Cells
+			// already captured by earlier closures are left alone.
+			mask := int(ins.Operand)
+			if frame.localBoxes == nil {
+				frame.localBoxes = make(map[int]*value.UpvalueBox, 4)
+			}
+			for slot := 0; mask != 0; slot++ {
+				if mask&(1<<uint(slot)) == 0 {
+					continue
+				}
+				mask &^= 1 << uint(slot)
+				if slot >= len(frame.locals) {
+					continue
+				}
+				cur := frame.locals[slot]
+				if b, ok := frame.localBoxes[slot]; ok && b != nil {
+					cur = b.Value
+				}
+				frame.locals[slot] = cur
+				frame.localBoxes[slot] = &value.UpvalueBox{Value: cur}
+			}
+			continue
 
 		case bytecode.OP_STORE_LOCAL_KEEP:
 			// DUP; STORE_LOCAL a; POP  =>  locals[a] = peek()
@@ -1533,7 +1597,14 @@ func (i *Interpreter) execute() (value.Value, error) {
 			// new; ECMA-262 makes that a TypeError, not a call.
 			if fn.Closure != nil {
 				if bf, ok := fn.Closure.Bytecode.(*bytecode.Function); ok && bf.IsClassConstructor {
-				i.sp = argsStart
+					// Throw a real TypeError so a surrounding try/catch sees it
+					// instead of the whole script aborting on a Go error.
+					i.sp = argsStart
+					if _, caught := i.throwJS("TypeError", "Class constructor cannot be invoked without 'new'"); caught {
+						frame = i.currentFrame()
+						code = frame.fn.Instructions
+						continue
+					}
 					return value.Undefined(), fmt.Errorf("TypeError: Class constructor cannot be invoked without 'new'")
 				}
 			}
