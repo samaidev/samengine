@@ -45,6 +45,10 @@ type Program struct {
 	BasePos
 	Body       []Statement
 	SourceType string // "script" or "module"
+	// Source is the original text. Function.prototype.toString must return a
+	// function's own source verbatim, so the compiler slices it out of here
+	// using each function node's position range.
+	Source string
 }
 
 func (p *Program) nodeType() string { return "Program" }
@@ -284,6 +288,8 @@ type FunctionDeclaration struct {
 	Body        *BlockStatement
 	IsAsync     bool
 	IsGenerator bool
+	// Source is the original text of the declaration.
+	Source string
 }
 
 func (d *FunctionDeclaration) nodeType() string     { return "FunctionDeclaration" }
@@ -299,6 +305,10 @@ type FunctionExpression struct {
 	Body        *BlockStatement
 	IsAsync     bool
 	IsGenerator bool
+	// Source is the function's own source text, sliced out of Program.Source
+	// by its position range. Function.prototype.toString returns it verbatim.
+	Source string
+
 }
 
 func (e *FunctionExpression) nodeType() string { return "FunctionExpression" }
@@ -312,6 +322,9 @@ type ArrowFunctionExpression struct {
 	Body        Node // BlockStatement or single Expression
 	IsAsync     bool
 	IsGenerator bool
+	// Source is the arrow function's own source text.
+	Source string
+
 }
 
 func (e *ArrowFunctionExpression) nodeType() string { return "ArrowFunctionExpression" }

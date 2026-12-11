@@ -20,6 +20,9 @@ type Parser struct {
 	peekTok    token.Token
 	errors     []SyntaxError
 	sourceType string // "script" or "module"
+	// src is the original source text, kept so the AST can carry it and
+	// Function.prototype.toString can return a function's own source exactly.
+	src string
 	// pendingParamDestr holds `var <pattern> = __argN;` statements produced
 	// while parsing destructuring function params. They are spliced into the
 	// function body prologue once the body has been parsed.
@@ -54,6 +57,7 @@ func New(src string) *Parser {
 		tokens:     tokens,
 		posIdx:     0,
 		sourceType: "script",
+		src:        src,
 	}
 	if len(tokens) > 0 {
 		p.current = tokens[0]
@@ -70,7 +74,7 @@ func NewModule(src string) *Parser {
 
 // ParseProgram parses the entire source into a Program AST.
 func (p *Parser) ParseProgram() (*ast.Program, error) {
-	prog := &ast.Program{SourceType: p.sourceType}
+	prog := &ast.Program{SourceType: p.sourceType, Source: p.src}
 
 	for p.current.Kind != token.EOF {
 		stmt := p.parseStatement()
@@ -150,6 +154,20 @@ func (p *Parser) errorf(format string, args ...interface{}) {
 		Line: p.current.Line,
 		Col:  p.current.Column,
 	})
+}
+
+// sourceBetween slices the original text spanning [start, end), clamped.
+func (p *Parser) sourceBetween(start, end int) string {
+	if start < 0 {
+		start = 0
+	}
+	if end > len(p.src) {
+		end = len(p.src)
+	}
+	if start >= end || start >= len(p.src) {
+		return ""
+	}
+	return p.src[start:end]
 }
 
 func (p *Parser) pos() ast.Position {
@@ -363,6 +381,7 @@ func (p *Parser) parseFunctionDeclaration(isAsync bool) *ast.FunctionDeclaration
 		Body:        body,
 		IsGenerator: isGen,
 		IsAsync:     isAsync,
+		Source:      p.sourceBetween(pos.Offset, p.current.Offset),
 	}
 }
 
@@ -1765,6 +1784,7 @@ func (p *Parser) parseFunctionExpression(isAsync bool) *ast.FunctionExpression {
 		Body:        body,
 		IsGenerator: isGen,
 		IsAsync:     isAsync,
+		Source:      p.sourceBetween(pos.Offset, p.current.Offset),
 	}
 }
 
@@ -2162,4 +2182,58 @@ func parseStringValue(s string) string {
 		}
 	}
 	return result.String()
+}
+
+// srcSlice returns the original source text covered by a node, using the
+// program text and the node's start position. Function.prototype.toString must
+// return a function's exact source, so this is what gets stored on each
+// function node.
+func (p *Parser) srcSlice(start, end int) string {
+	if start < 0 || end > len(p.src) || start >= end {
+		return ""
+	}
+	return p.src[start:end]
+}
+
+// findBodyEnd scans forward from the opening brace of a function body and
+// returns the index just past its matching closing brace, skipping over
+// strings, template literals and comments so braces inside them do not
+// miscount nesting.
+func (p *Parser) findBodyEnd(open int) int {
+	depth := 0
+	i := open
+	for i < len(p.src) {
+		switch p.src[i] {
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return i + 1
+			}
+		case '\'', '"', '`':
+			q := p.src[i]
+			i++
+			for i < len(p.src) && p.src[i] != q {
+				if p.src[i] == '\\' {
+					i++
+				}
+				i++
+			}
+		case '/':
+			if i+1 < len(p.src) && p.src[i+1] == '/' {
+				for i < len(p.src) && p.src[i] != '\n' {
+					i++
+				}
+			} else if i+1 < len(p.src) && p.src[i+1] == '*' {
+				i += 2
+				for i+1 < len(p.src) && !(p.src[i] == '*' && p.src[i+1] == '/') {
+					i++
+				}
+				i++
+			}
+		}
+		i++
+	}
+	return len(p.src)
 }

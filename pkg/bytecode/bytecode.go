@@ -514,10 +514,9 @@ type Function struct {
 	SelfSlot     int // slot for function name (for recursion), -1 if none
 	SuperSlot    int // slot holding the super class inside a derived constructor, -1 if none
 	IsArrow      bool // true for arrow functions
-	// Source is the original source text of the function, which
-	// Function.prototype.toString must return verbatim. Empty for functions
-	// produced internally (class constructors, module wrappers).
-	Source       string
+	// Source is the function's original source text; Function.prototype.toString
+	// must return it verbatim (ECMA-262 20.2.3.5).
+	Source string
 	// IsStrict marks a function body that is in strict mode ("use strict",
 	// or nested inside one). It changes how an undefined/null `this` is
 	// bound: strict keeps it, sloppy substitutes the global object.

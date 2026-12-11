@@ -8,6 +8,7 @@ import (
 // Compile parses and compiles source into a bytecode Function.
 func Compile(program *ast.Program) (*bytecode.Function, error) {
 	c := New()
+	c.sourceText = program.Source
 	// Hoist top-level function declarations first so mutually recursive
 	// functions can see each other while their bodies are compiled.
 	c.hoistFunctionDeclarations(program.Body)

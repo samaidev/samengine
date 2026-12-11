@@ -12,6 +12,8 @@ import (
 
 // Compiler walks the AST and emits bytecode.
 type Compiler struct {
+	// sourceText is the program text, used to give functions their own source.
+	sourceText string
 	fn          *bytecode.Function
 	scopes      []*Scope
 	scopeIdx    int
@@ -449,6 +451,8 @@ func hasUseStrictDirective(stmts []ast.Statement) bool {
 
 func (c *Compiler) compileFunctionDeclaration(n *ast.FunctionDeclaration) {
 	subFn := bytecode.NewFunction(n.Name.Name, len(n.Params))
+	subFn.Source = c.funcSourceAt(n.Pos(), false)
+	subFn.Source = n.Source
 	subFn.IsStrict = hasUseStrictDirective(n.Body.Body)
 	subFn.IsGenerator = n.IsGenerator
 	subFn.IsAsync = n.IsAsync
@@ -2277,6 +2281,8 @@ func (c *Compiler) compileFunctionExpression(n *ast.FunctionExpression) {
 		name = n.Name.Name
 	}
 	subFn := bytecode.NewFunction(name, len(n.Params))
+	subFn.Source = c.funcSourceAt(n.Pos(), false)
+	subFn.Source = n.Source
 	subFn.IsStrict = hasUseStrictDirective(n.Body.Body)
 	subFn.IsGenerator = n.IsGenerator
 	subFn.IsAsync = n.IsAsync
@@ -2339,9 +2345,78 @@ func (c *Compiler) compileFunctionExpression(n *ast.FunctionExpression) {
 	c.emit(bytecode.OP_PUSH_FUNC, idx, 0)
 }
 
+// funcSource returns the verbatim source of a function, which
+// Function.prototype.toString is required to reproduce. The range comes from the
+// node's recorded start position; when it is unavailable the call returns "" and
+// the caller falls back to a reconstructed signature.
+func (c *Compiler) funcSource(start, end ast.Position) string {
+	src := c.sourceText
+	if src == "" || end.Offset <= start.Offset || start.Offset < 0 || end.Offset > len(src) {
+		return ""
+	}
+	return src[start.Offset:end.Offset]
+}
+
+// funcSourceAt reconstructs a function's source text starting at the node's
+// offset. The AST records only start positions, so the extent is found by
+// scanning to the matching brace or, for arrow functions, to the end of the
+// expression. Returns "" when the text cannot be recovered, in which case the
+// caller falls back to a synthetic signature.
+func (c *Compiler) funcSourceAt(start ast.Position, isArrow bool) string {
+	src := c.sourceText
+	off := start.Offset
+	if src == "" || off < 0 || off >= len(src) {
+		return ""
+	}
+	depth := 0
+	seenBrace := false
+	quote := byte(0)
+	for i := off; i < len(src); i++ {
+		ch := src[i]
+		if quote != 0 {
+			if ch == '\\' {
+				i++
+				continue
+			}
+			if ch == quote {
+				quote = 0
+			}
+			continue
+		}
+		switch ch {
+		case '\'', '"', '`':
+			quote = ch
+		case '/':
+			// Skip line and block comments so braces inside them do not count.
+			if i+1 < len(src) && src[i+1] == '/' {
+				for i < len(src) && src[i] != '\n' {
+					i++
+				}
+			} else if i+1 < len(src) && src[i+1] == '*' {
+				i += 2
+				for i+1 < len(src) && !(src[i] == '*' && src[i+1] == '/') {
+					i++
+				}
+				i++
+			}
+		case '{':
+			depth++
+			seenBrace = true
+		case '}':
+			depth--
+			if depth == 0 && seenBrace {
+				return src[off : i+1]
+			}
+		}
+	}
+	return ""
+}
+
 func (c *Compiler) compileArrowFunction(n *ast.ArrowFunctionExpression) {
 	subFn := bytecode.NewFunction("<arrow>", len(n.Params))
+	subFn.Source = c.funcSourceAt(n.Pos(), true)
 	subFn.IsArrow = true
+	subFn.Source = n.Source
 	if blk, ok := n.Body.(*ast.BlockStatement); ok {
 		subFn.IsStrict = hasUseStrictDirective(blk.Body)
 	}
