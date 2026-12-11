@@ -123,6 +123,46 @@ func tryFuse(code []bytecode.Instruction, i int, targets map[int]bool, out *byte
 		return 0
 	}
 
+	// Postfix forms: the same sequences without the trailing POP. `n++` used as a
+	// value leaves the pre-increment result on the stack, so the fused opcode has
+	// to push it back. These are checked after the POP forms above so a statement
+	// `n++;` (which does have the POP) prefers the simpler 5-to-1 fusion.
+	if match(bytecode.OP_LOAD_LOCAL, bytecode.OP_DUP, bytecode.OP_INC, bytecode.OP_STORE_LOCAL) {
+		a := code[i].Operand
+		if code[i+3].Operand == a {
+			*out = bytecode.Instruction{Op: bytecode.OP_INC_LOCAL_POST, Operand: a, Line: in.Line, ICSlot: -1}
+			return 4
+		}
+		return 0
+	}
+
+	if match(bytecode.OP_LOAD_LOCAL, bytecode.OP_DUP, bytecode.OP_DEC, bytecode.OP_STORE_LOCAL) {
+		a := code[i].Operand
+		if code[i+3].Operand == a {
+			*out = bytecode.Instruction{Op: bytecode.OP_DEC_LOCAL_POST, Operand: a, Line: in.Line, ICSlot: -1}
+			return 4
+		}
+		return 0
+	}
+
+	if match(bytecode.OP_LOAD_UPVALUE, bytecode.OP_DUP, bytecode.OP_INC, bytecode.OP_STORE_UPVALUE) {
+		a := code[i].Operand
+		if code[i+3].Operand == a {
+			*out = bytecode.Instruction{Op: bytecode.OP_INC_UPVALUE_POST, Operand: a, Line: in.Line, ICSlot: -1}
+			return 4
+		}
+		return 0
+	}
+
+	if match(bytecode.OP_LOAD_UPVALUE, bytecode.OP_DUP, bytecode.OP_DEC, bytecode.OP_STORE_UPVALUE) {
+		a := code[i].Operand
+		if code[i+3].Operand == a {
+			*out = bytecode.Instruction{Op: bytecode.OP_DEC_UPVALUE_POST, Operand: a, Line: in.Line, ICSlot: -1}
+			return 4
+		}
+		return 0
+	}
+
 	// DUP; STORE_GLOBAL a; POP  ->  STORE_GLOBAL_KEEP a
 	if match(bytecode.OP_DUP, bytecode.OP_STORE_GLOBAL, bytecode.OP_POP) {
 		*out = bytecode.Instruction{Op: bytecode.OP_STORE_GLOBAL_KEEP, Operand: code[i+1].Operand, Line: in.Line, ICSlot: -1}

@@ -1452,9 +1452,15 @@ func (c *Compiler) compileUnary(n *ast.UnaryExpression) {
 	case "typeof":
 		c.emit(bytecode.OP_TYPEOF, 0, 0)
 	case "void":
+		// Discard the operand and yield undefined. This MUST return: the delete
+		// code below used to run straight on after it, pushing `true` on top of
+		// the undefined and making `void 0` evaluate to true.
 		c.emit(bytecode.OP_POP, 0, 0)
 		c.emit(bytecode.OP_PUSH_UNDEFINED, 0, 0)
-		// delete obj.prop or delete obj[expr]
+		return
+	case "delete":
+		// Unreachable: delete is handled at the top of compileUnary. Kept so the
+		// switch stays total if that early return is ever refactored away.
 		if me, ok := n.Argument.(*ast.MemberExpression); ok {
 			c.compileExpression(me.Object)
 			if me.Computed {

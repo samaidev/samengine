@@ -173,6 +173,15 @@ const (
 	OP_INC_UPVALUE // upvalue[a] += 1  (fuses LOAD_UPVALUE a; DUP; INC; STORE_UPVALUE a; POP)
 	OP_DEC_LOCAL   // locals[a] -= 1   (fuses LOAD_LOCAL a; DUP; DEC; STORE_LOCAL a; POP)
 	OP_DEC_UPVALUE // upvalue[a] -= 1  (fuses LOAD_UPVALUE a; DUP; DEC; STORE_UPVALUE a; POP)
+
+	// Postfix forms. `n++` used as a *value* compiles without a trailing POP:
+	// LOAD a; DUP; INC; STORE a leaves the pre-increment value on the stack.
+	// These fuse that shape and push the old value back, which is the whole
+	// point of postfix.
+	OP_INC_LOCAL_POST   // push locals[a], then locals[a] += 1   (fuses LOAD_LOCAL a; DUP; INC; STORE_LOCAL a)
+	OP_DEC_LOCAL_POST   // push locals[a], then locals[a] -= 1   (fuses LOAD_LOCAL a; DUP; DEC; STORE_LOCAL a)
+	OP_INC_UPVALUE_POST // push upvalue[a], then upvalue[a] += 1 (fuses LOAD_UPVALUE a; DUP; INC; STORE_UPVALUE a)
+	OP_DEC_UPVALUE_POST // push upvalue[a], then upvalue[a] -= 1 (fuses LOAD_UPVALUE a; DUP; DEC; STORE_UPVALUE a)
 )
 // OpcodeNames maps an opcode to its Go constant name. Disassemblers and
 // debugging output use it; the interpreter does not.
@@ -296,6 +305,10 @@ var OpcodeNames = [256]string{
 	OP_INC_UPVALUE: "OP_INC_UPVALUE",
 	OP_DEC_LOCAL: "OP_DEC_LOCAL",
 	OP_DEC_UPVALUE: "OP_DEC_UPVALUE",
+	OP_INC_LOCAL_POST: "OP_INC_LOCAL_POST",
+	OP_DEC_LOCAL_POST: "OP_DEC_LOCAL_POST",
+	OP_INC_UPVALUE_POST: "OP_INC_UPVALUE_POST",
+	OP_DEC_UPVALUE_POST: "OP_DEC_UPVALUE_POST",
 	OP_STORE_LOCAL_KEEP: "OP_STORE_LOCAL_KEEP",
 }
 
@@ -420,6 +433,10 @@ var opcodeNames = [...]string{
 	OP_INC_UPVALUE:       "INC_UPVALUE",
 	OP_DEC_LOCAL:         "DEC_LOCAL",
 	OP_DEC_UPVALUE:       "DEC_UPVALUE",
+	OP_INC_LOCAL_POST:    "INC_LOCAL_POST",
+	OP_DEC_LOCAL_POST:    "DEC_LOCAL_POST",
+	OP_INC_UPVALUE_POST:  "INC_UPVALUE_POST",
+	OP_DEC_UPVALUE_POST:  "DEC_UPVALUE_POST",
 	OP_STORE_LOCAL_KEEP:  "STORE_LOCAL_KEEP",
 }
 

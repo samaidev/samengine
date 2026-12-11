@@ -42,6 +42,7 @@ type Interpreter struct {
 	icCache       []value.InlineCacheEntry
 	framePool     []*Frame
 	arrayProto    *value.Object
+	arrayPushFn   *value.Function // cached Array.prototype.push, for the inline fast path
 	returnFrameIdx int // when >= 0, execute() returns after frameIdx drops to this; -1 = disabled
 	baselineJIT   interface{} // *jit.BaselineCompiler (avoid circular import)
 	moduleSystem  interface{} // *module.System (avoid circular import)
@@ -179,6 +180,14 @@ func (i *Interpreter) SetGlobal(name string, v value.Value) {
 
 func (i *Interpreter) SetArrayProto(o *value.Object) {
 	i.arrayProto = o
+	// Cache Array.prototype.push so OP_CALL_METHOD can recognise it by pointer
+	// identity and skip the generic native-call path.
+	i.arrayPushFn = nil
+	if o != nil {
+		if v, ok := o.Properties["push"]; ok && v.IsFunction() {
+			i.arrayPushFn = v.Function()
+		}
+	}
 }
 
 func (i *Interpreter) SetBaselineJIT(jit interface{}) {
@@ -924,6 +933,56 @@ func (i *Interpreter) execute() (value.Value, error) {
 			lv := frame.localAt(int(ins.Operand & 0xffff))
 			i.push(value.Bool(lv.ToNumber() <= float64(int32(ins.Operand>>16))))
 
+		case bytecode.OP_INC_LOCAL_POST:
+			// LOAD_LOCAL a; DUP; INC; STORE_LOCAL a  =>  push locals[a]; locals[a] += 1
+			// Postfix yields the value *before* the increment, so the old value is
+			// what ends up on the stack.
+			idx := int(ins.Operand)
+			old := frame.localAt(idx)
+			newVal := value.Number(numOf(old) + 1)
+			if frame.localBoxes != nil {
+				if box, ok := frame.localBoxes[idx]; ok {
+					box.Value = newVal
+					i.push(old)
+					continue
+				}
+			}
+			if idx < len(frame.locals) {
+				frame.locals[idx] = newVal
+			}
+			i.push(old)
+
+		case bytecode.OP_DEC_LOCAL_POST:
+			// LOAD_LOCAL a; DUP; DEC; STORE_LOCAL a  =>  push locals[a]; locals[a] -= 1
+			idx := int(ins.Operand)
+			old := frame.localAt(idx)
+			newVal := value.Number(numOf(old) - 1)
+			if frame.localBoxes != nil {
+				if box, ok := frame.localBoxes[idx]; ok {
+					box.Value = newVal
+					i.push(old)
+					continue
+				}
+			}
+			if idx < len(frame.locals) {
+				frame.locals[idx] = newVal
+			}
+			i.push(old)
+
+		case bytecode.OP_INC_UPVALUE_POST:
+			// LOAD_UPVALUE a; DUP; INC; STORE_UPVALUE a  =>  push upvalue[a]; upvalue[a] += 1
+			idx := int(ins.Operand)
+			old := upvalueAt(frame, idx)
+			storeUpvalue(frame, idx, value.Number(numOf(old)+1))
+			i.push(old)
+
+		case bytecode.OP_DEC_UPVALUE_POST:
+			// LOAD_UPVALUE a; DUP; DEC; STORE_UPVALUE a  =>  push upvalue[a]; upvalue[a] -= 1
+			idx := int(ins.Operand)
+			old := upvalueAt(frame, idx)
+			storeUpvalue(frame, idx, value.Number(numOf(old)-1))
+			i.push(old)
+
 		case bytecode.OP_INC_UPVALUE:
 			// LOAD_UPVALUE a; DUP; INC; STORE_UPVALUE a; POP  =>  upvalue[a] += 1
 			// Closure counters (the `counter++` inside a returned function) run
@@ -1444,6 +1503,31 @@ func (i *Interpreter) execute() (value.Value, error) {
 			}
 			fn := method.Function()
 			if fn.IsNative {
+				// Array.prototype.push on a real array is by far the most common
+				// native call in benchmarks and in real code. The generic path
+				// allocates an argument slice per call (48B x 2 once append() has
+				// copied it), which dominates a push that does almost nothing.
+				// Inline the single-argument case and skip the slice entirely.
+				// Identity is checked by pointer, not by name, so a user-defined
+				// "push" can never be mistaken for the builtin.
+				if fn == i.arrayPushFn && thisVal.IsObject() && thisVal.Object().IsArray {
+					arr := thisVal.Object()
+					if argCount == 0 {
+						i.sp = thisIdx
+						i.push(value.Number(float64(len(arr.ArrayData))))
+						frame = i.currentFrame()
+						code = frame.fn.Instructions
+						continue
+					}
+					if argCount == 1 {
+						arr.ArrayData = append(arr.ArrayData, i.stack[argsStart])
+						i.sp = thisIdx
+						i.push(value.Number(float64(len(arr.ArrayData))))
+						frame = i.currentFrame()
+						code = frame.fn.Instructions
+						continue
+					}
+				}
 				var args []value.Value
 				if argCount == 0 {
 					args = zeroArgs
@@ -3262,6 +3346,30 @@ func compareRelational(l, r value.Value) (int, bool) {
 		return 1, true
 	default:
 		return 0, true
+	}
+}
+
+// upvalueAt reads a captured slot. Upvalues live in a box when the closure
+// escaped, otherwise in the frame's flat slice; both forms must be handled or a
+// captured counter silently reads as undefined.
+func upvalueAt(f *Frame, idx int) value.Value {
+	if f.upvBoxes != nil && idx < len(f.upvBoxes) && f.upvBoxes[idx] != nil {
+		return f.upvBoxes[idx].Value
+	}
+	if f.upvalues != nil && idx < len(f.upvalues) {
+		return f.upvalues[idx]
+	}
+	return value.Undefined()
+}
+
+// storeUpvalue writes a captured slot, mirroring upvalueAt.
+func storeUpvalue(f *Frame, idx int, v value.Value) {
+	if f.upvBoxes != nil && idx < len(f.upvBoxes) && f.upvBoxes[idx] != nil {
+		f.upvBoxes[idx].Value = v
+		return
+	}
+	if f.upvalues != nil && idx < len(f.upvalues) {
+		f.upvalues[idx] = v
 	}
 }
 
