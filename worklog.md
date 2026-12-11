@@ -1478,3 +1478,86 @@ cmd/zfusecheck    21/21 PASS
   内容不可信。**自己写的调试命令要以 `zsuper`、`zfusecheck`、`zbench` 为准。**
 - `/workspace/bf.log` 之类的外部基准日志可能是坏的（`can't fork`、
   打印迭代次数而非耗时），**不要拿去当性能结论**，自己跑 `zbench`。
+
+---
+
+## 2026-12-11 凌晨：超指令融合落地（循环体指令数 -50%）
+
+### 为什么做这个
+
+前一轮的归因写得很清楚：属性读只有 6.9 ns 的真实工作量，但在基准里要付
+~890 ns/次 —— 98% 的时间在解释器外围，也就是 `switch` 分派。
+所以减少分派是解释器层面唯一还有量级意义的优化。
+
+### 做了什么
+
+一次 peephole pass（`pkg/compiler/fuse.go`），在**所有跳转都修补完成后**
+把热点指令序列压成单条超指令。落地的 8 条：
+
+| 融合后 | 替代的序列 |
+|---|---|
+| `INC_LOCAL a` | `LOAD_LOCAL a; DUP; INC; STORE_LOCAL a; POP` |
+| `STORE_GLOBAL_KEEP a` | `DUP; STORE_GLOBAL a; POP` |
+| `STORE_LOCAL_KEEP a` | `DUP; STORE_LOCAL a; POP` |
+| `ADD_LOCAL_LOCAL a\|b` | `LOAD_LOCAL a; LOAD_LOCAL b; ADD` |
+| `ADD_GLOBAL_LOCAL a\|b` | `LOAD_GLOBAL a; LOAD_LOCAL b; ADD` |
+| `ADD_GLOBAL_GLOBAL a\|b` | `LOAD_GLOBAL a; LOAD_GLOBAL b; ADD` |
+| `MUL_INT n` / `SUB_INT n` | `PUSH_INT n; MUL` / `PUSH_INT n; SUB` |
+| `LT_LOCAL_INT a\|n` | `LOAD_LOCAL a; PUSH_INT n; LT` |
+
+### 两条正确性规则（比收益更重要）
+
+1. **被吃掉的指令不能是跳转目标**。只要有分支落进序列中间，整段就不融合，
+   否则跳转会命中一个已不存在的地址。实现里先扫一遍 `isJumpTarget`，
+   再对每个候选序列检查 `code[i+1..i+n-1]`。
+2. **删除指令会移动所有索引**，所以融合完必须重映射每一个跳转操作数
+   （`JUMP*` / `PUSH_HANDLER` / `ENTER_TRY` / `GENERATOR_RESUME`）。
+
+融合指令继承第一条指令的 `Line`，所以栈追踪仍指向正确的源码行。
+
+### ⚠️ 踩到的坑：opcode 编号冲突
+
+`OP_STORE_LOCAL_KEEP` 我一开始声明在 `OP_AWAIT` 后面，结果**落在 99 号，
+和 `OP_DEFINE_GETTER` 撞号**。症状很隐蔽：反汇编里显示成 `OP_99`/`OP_110`，
+看起来像"名字没登记"，实际是两个常量同值，`switch` 里先匹配的那个吃掉
+了所有 case。
+
+**教训**：往 `Opcode` const 块追加新值，**只能加在块的末尾**。
+中间插入会让后面所有常量集体移位，撞上别处已经按旧编号写死的表。
+诊断办法是写个小工具把 `uint8(op)` 打出来（`cmd/zopid`），别靠猜。
+
+另外 `bytecode.go` 里有**两张**名字表：数字索引表和历史遗留的
+`map[Opcode]string`。两张都要登记，而且数字表用常量键（`OP_AWAIT: "OP_AWAIT"`）
+比写死数字安全得多 —— 加新 opcode 时不会再错位。
+
+### 效果（确定性指标，不用墙钟）
+
+墙钟在这台手机上 3 次运行能差 60%，**完全不能用来判断 20% 的优化**。
+改用指令数（`cmd/zcount`，编译产物统计，完全确定）：
+
+| 程序 | 融合前 | 融合后 |
+|---|---|---|
+| simple sum | 14 | **12** |
+| two counters | 21 | **17** |
+| while down | 18 | **16** |
+| counter accumulate | 18 | **16** |
+| 循环体本身（counter accumulate） | 16 条 | **8 条**（-50%） |
+
+每条被吃掉的指令就是一次省下来的 `switch` 分派。
+
+### 验证
+
+```
+go build ./...    EXIT=0
+go vet ./pkg/...  干净
+pkg/vm            249 tests PASS
+cmd/zescheck      46/46 PASS
+```
+
+### 下一步
+
+1. **调用相关融合**：`LOAD_GLOBAL; LOAD_LOCAL...; CALL` 形态还能压；
+   方法调用 `LOAD_GLOBAL; DUP; GET_PROPERTY; ...; CALL_METHOD; POP` 也是热点。
+2. `PUSH_INT; LT` 已做（`LT_LOCAL_INT`），`GT/GTE/LTE` 同理可扩。
+3. 然后是 AOT 代码生成 —— 但注意，融合已经把"每轮循环的分派次数"砍掉一半，
+   AOT 的理论上限因此也被拉低了一些，需要重新评估性价比。

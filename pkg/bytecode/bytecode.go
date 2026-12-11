@@ -392,7 +392,6 @@ var opcodeNames = [...]string{
 	OP_SUB_INT:           "SUB_INT",
 	OP_STORE_GLOBAL_KEEP: "STORE_GLOBAL_KEEP",
 	OP_INC_LOCAL:         "INC_LOCAL",
-
 	OP_STORE_LOCAL_KEEP:  "STORE_LOCAL_KEEP",
 }
 
