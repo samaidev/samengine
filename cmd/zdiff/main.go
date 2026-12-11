@@ -148,7 +148,17 @@ func main() {
 		r, runErr := v.Run(src)
 		got := ""
 		if runErr != nil {
-			got = "THREW:" + runErr.Error()
+			// Node reports only the error's constructor name, so compare like for
+		// like; message wording legitimately differs between engines.
+		kind := "Error"
+		msg := runErr.Error()
+		for _, k := range []string{"TypeError", "RangeError", "ReferenceError", "SyntaxError", "EvalError", "URIError", "Error"} {
+			if strings.Contains(msg, k) {
+				kind = k
+				break
+			}
+		}
+		got = "THREW:" + kind
 		} else {
 			got = r.String()
 		}

@@ -138,9 +138,13 @@ func (vm *VM) Run(src string) (value.Value, error) {
 	}
 
 	// 3. Execute
+	// A thrown JS error is already a complete description of itself
+	// ("TypeError: ..."); wrapping it in Go diagnostic text would leak the
+	// wrapper into anything that stringifies the error, e.g. a test harness
+	// comparing exception text against another engine.
 	result, err := vm.interpreter.Run(fn)
 	if err != nil {
-		return value.Undefined(), fmt.Errorf("runtime error: %w", err)
+		return value.Undefined(), err
 	}
 
 	// 4. Drain microtask queue (Promise callbacks)

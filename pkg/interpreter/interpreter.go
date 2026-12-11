@@ -1609,12 +1609,19 @@ func (i *Interpreter) execute() (value.Value, error) {
 					// Throw a real TypeError so a surrounding try/catch sees it
 					// instead of the whole script aborting on a Go error.
 					i.sp = argsStart
-					if _, caught := i.throwJS("TypeError", "Class constructor cannot be invoked without 'new'"); caught {
+					// V8 names the class in the message when it has one; anonymous
+					// class expressions get the bare wording. Matching this keeps
+					// error-text comparisons working against either engine.
+					classMsg := "Class constructor cannot be invoked without 'new'"
+					if bf.Name != "" && bf.Name != "<main>" && !strings.HasPrefix(bf.Name, "<") {
+						classMsg = "Class constructor " + bf.Name + " cannot be invoked without 'new'"
+					}
+					if _, caught := i.throwJS("TypeError", classMsg); caught {
 						frame = i.currentFrame()
 						code = frame.fn.Instructions
 						continue
 					}
-					return value.Undefined(), fmt.Errorf("TypeError: Class constructor cannot be invoked without 'new'")
+					return value.Undefined(), fmt.Errorf("TypeError: %s", classMsg)
 				}
 			}
 			if fn.IsNative {
