@@ -2298,3 +2298,81 @@ panic: runtime error: index out of range [-1]
    可以合成一条取属性指令。
 3. test262 正式接入（功能覆盖的长期缺口）。
 4. AOT 仍在最后。
+
+---
+
+## 2026-12-11 凌晨 #3：对象字面量不再在第一个键就建 map
+
+### 症状
+
+三键字面量 **4565 ns / 7 次分配**；V8 是 1 次分配、约 40 字节。
+
+### 两个原因，在同一个函数里
+
+1. **`Object.Set()` 调了两次 `syncProps()`**，而且第一次在 `nil` 检查_之前_
+   —— 空指针会被解引用。删掉重复的那个，并把 nil 检查提到最前。
+2. **`OP_INIT_PROP` 的第一个键必然 miss**（shape 还空着，当然 miss），
+   于是掉到 `Set()` → `Set` 调 `syncProps()` → **整个 Properties map
+   连同桶数组被建起来**。而 slots-only 设计存在的意义就是「推迟到有人读
+   的时候再建」，这个 fall-through 让它在每个字面量上都失效了。
+
+### 修法
+
+`OP_INIT_PROP` 在 `slotsOnly` 对象上**自己延长 shape、追加槽位**，
+不再走 `Set()`：
+
+```go
+if o.IsSlotsOnly() {
+    o.HiddenClass = o.HiddenClass.AddProperty(name)
+    slot := o.HiddenClass.SlotFor(name)
+    for len(o.Slots) <= slot { o.Slots = append(o.Slots, value.Undefined()) }
+    o.Slots[slot] = val
+    i.push(val)
+    break
+}
+```
+
+map 仍然是**懒建**的 —— 第一次有人读 `Properties` 时由 `syncProps()` 建。
+
+### 性能
+
+| | 修前 | 修后 |
+|---|---|---|
+| obj literal 20k | ~57.8 ms | **34.87 ms** |
+| `Set` 重复 sync（字面量探针） | 4565 ns | 2709 ns |
+
+### 验证：`cmd/zobjcheck`（新增，28 例）
+
+slots-only 对象最大的风险是「map 一直没建，那些读 map 的 API 全挂」。
+所以用例专门打这些地方：
+
+- `Object.keys` 及其**顺序**
+- `JSON.stringify`
+- `for-in`
+- `hasOwnProperty` / `Object.hasOwn` / `in` 运算符
+- `delete` 后 key 列表
+- spread（`{...a}`）
+- computed key（`{[k]:v}`）、shorthand、方法、嵌套、空字面量
+- 字面量之后再加属性
+- `Object.freeze` 后读值和 keys
+- 循环里反复创建字面量且彼此独立
+
+**28/28 通过**；`pkg/vm` 249 PASS；`zescheck` 46/46。
+
+### 本轮否决：给 `INIT_PROP` 加 IC
+
+每个键都会产生**新的 HiddenClass**（`{x}` → HC1，`{x,y}` → HC2），
+所以 IC 永远不命中，反而多一次比较。实测 58 ms vs 35 ms，已回滚。
+
+**教训：IC 只对「同一个 shape 反复出现」的属性访问有意义。对象字面量的
+每个键都是一次 shape 转移，天然不适合缓存。**
+
+### 下一步
+
+1. `obj literal` 还剩 34.9ms/20k ≈ 1.7µs，仍高于 V8 的 ~200ns。
+   剩余成本在 `AddProperty` 的 shape 链查找与 `Slots` 的 append 增长。
+   可以试：字面量的 key 集合在编译期已知，**预先算好最终 shape 并一次性
+   填满槽位**，把 N 次 shape 转移变成 0 次。
+2. AOT 代码生成。
+3. test262 接入。
+4. 分代 GC。
