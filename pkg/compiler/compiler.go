@@ -18,6 +18,9 @@ type Compiler struct {
 	stringPool  map[string]int32
 	floatPool   map[float64]int32
 	breakTargets    [][]int
+	// finallyStack holds the finalizers currently in scope. A `return` inside
+	// try/catch must run them before leaving the function.
+	finallyStack []*ast.BlockStatement
 	continueTargets [][]int
 	labelBreaks     map[string][]int  // label -> break jump PCs
 	labelContinues  map[string][]int  // label -> continue jump PCs
@@ -734,15 +737,48 @@ func (c *Compiler) compileFor(n *ast.ForStatement) {
 }
 
 func (c *Compiler) compileReturn(n *ast.ReturnStatement) {
-	if n.Argument == nil {
-		c.emit(bytecode.OP_RETURN_UNDEF, 0, 0)
+	// A return inside try/catch must run the finalizer before leaving, and a
+	// return inside the finalizer overrides the value being carried out.
+	if len(c.finallyStack) == 0 {
+		if n.Argument == nil {
+			c.emit(bytecode.OP_RETURN_UNDEF, 0, 0)
+			return
+		}
+		c.compileExpression(n.Argument)
+		c.emit(bytecode.OP_RETURN, 0, 0)
 		return
 	}
-	c.compileExpression(n.Argument)
+
+	// Park the value: the finalizer may use the operand stack freely.
+	if n.Argument == nil {
+		c.emit(bytecode.OP_PUSH_UNDEFINED, 0, 0)
+	} else {
+		c.compileExpression(n.Argument)
+	}
+	retSlot := c.currentScope().declare("__ret_val__")
+	c.emit(bytecode.OP_STORE_LOCAL, int32(retSlot), 0)
+
+	// Run pending finalizers innermost-first. Clear the stack while compiling
+	// them so a `return` inside a finalizer does not re-enter itself.
+	pending := make([]*ast.BlockStatement, len(c.finallyStack))
+	copy(pending, c.finallyStack)
+	c.finallyStack = nil
+	for i := len(pending) - 1; i >= 0; i-- {
+		c.compileStatement(pending[i])
+	}
+	c.finallyStack = pending
+
+	c.emit(bytecode.OP_LOAD_LOCAL, int32(retSlot), 0)
 	c.emit(bytecode.OP_RETURN, 0, 0)
 }
 
 func (c *Compiler) compileTry(n *ast.TryStatement) {
+	// While try and catch compile the finalizer is in scope, so a return in
+	// either runs it first (ECMA-262: the finalizer runs on every completion
+	// path, and its own completion wins).
+	if n.Finalizer != nil {
+		c.finallyStack = append(c.finallyStack, n.Finalizer)
+	}
 	catchTarget := c.emit(bytecode.OP_PUSH_HANDLER, 0, 0) // backpatch
 	c.compileStatement(n.Block)
 	c.emit(bytecode.OP_POP_HANDLER, 0, 0)
@@ -755,6 +791,9 @@ func (c *Compiler) compileTry(n *ast.TryStatement) {
 			c.emit(bytecode.OP_STORE_LOCAL, int32(slot), 0)
 		}
 		c.compileStatement(n.Handler.Body)
+	}
+	if n.Finalizer != nil {
+		c.finallyStack = c.finallyStack[:len(c.finallyStack)-1]
 	}
 	c.fn.Patch(jumpEnd, int32(c.fn.CurrentPC()))
 	if n.Finalizer != nil {
