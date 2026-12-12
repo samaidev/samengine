@@ -301,3 +301,70 @@ zdiff                                        → 505 match / 0 differ
   可靠做法：用 GitHub API 下载 tarball 解压，改动用 API 提交。
 - `command` 工具不经过 proot，任何需要 go/node/git 的命令必须套 `./zp.sh`。
 - `grep` 经 `samsh` 管道时偶发吞输出，改用 `execute_code` 读文件更可靠。
+
+---
+
+## 本轮（2026-12-12 晚场）—— 把一致性对照工具纳入仓库，并修复其暴露的 `new` bug
+
+### 起因
+
+上一轮结束时有 59 个一致性探针散落在工作区，不在仓库里 —— 那是目前最有效的 V8 差分手段，
+丢掉就得重造。本轮先把它们固化进 `tests/conformance/`，运行第一次就抓到一个**从未被发现的真 bug**。
+
+### 1. 新增 `tests/conformance/`（59 个探针 + 运行器）
+
+```
+tests/conformance/
+  run.sh             差分运行器（node 为 oracle，逐例比较 stdout + 退出码）
+  class_probe.js     43 个类语义用例的合集（原 c1.js）
+  probes/            58 个单例探针，每个只验证一条规则
+```
+
+`run.sh` 的设计要点：
+
+- **必须用真 V8 当 oracle**，不能手写期望值。本项目已经吃过一次亏：三个用例的期望值本身就是算错的。
+- **每例硬超时**。super 链那个 bug 会让引擎死循环，没有 `timeout` 整个套件就挂住。
+  超时一律记 FAIL —— 引擎 hang 永远不是"匹配"。
+- **同时比较退出码**。这一条正是下面那个 bug 的发现途径：`rc=0` 但输出为空。
+
+### 2. 修复 `new` 表达式在派生类上的双压栈
+
+**现象**：`console.log(new Q().m())`（`Q extends P`，且整个表达式内联在实参里）
+输出为空，且**之后的所有语句都被跳过**，退出码仍是 0 —— 完全静默。
+
+带中间变量的写法 `var o = new Q(); o.m()` 正常，所以此前所有对照都没发现。
+
+**根因**：`OP_NEW` 通过 `CallValue` 调用构造器，而 `CallValue` 用独立 `execute()` 循环执行它。
+该循环的两种结束方式对操作数栈的影响**不同**：
+
+- `frameIdx` 掉到 `returnFrameIdx` → 直接 return，**不碰 `i.sp`**，什么都没压；
+- 正常 `OP_RETURN` → 把 `i.sp` 恢复到 `stackBase` 并压回返回值 —— 恰好就是 `OP_NEW` 结果该在的位置。
+
+`OP_NEW` 却无条件再 `push` 一次。普通类走不到第二条路径所以无害，派生类的隐式构造器会，
+于是栈上多一个值，紧随其后的 `.m()` 调用被挤到错误的操作数上。
+
+**修法**：调用前记录 `spBefore`，返回后用 `i.sp > spBefore` 判断 `CallValue` 是否已放好值 ——
+已放好就原地覆盖，否则才 `push`。
+
+**排查弯路（值得记下）**：最初怀疑 `OP_SUPER_FORWARD` 手工 `pushFrame` 破坏了调用深度契约，
+把它改成 `CallValue` 调用 —— 不但没修好，还让单层类的值全部翻倍（`methods` 7→14）。
+那是把"结果压栈"又做了一遍。真正的教训是：`CallValue` 的压栈行为不是契约的一部分，
+只能靠 `sp` 前后对比来判断，不能假设。
+
+### 3. 新增回归测试
+
+`pkg/vm/new_expr_test.go`（7 个用例）：派生类内联 `new`、带参数的隐式 super 转发、
+构造器返回原始值时用 `this`、返回对象时用返回值、三层继承、`new` 作为实参不吞后续语句、
+一个实参列表里多个嵌套 `new`。
+
+整卷探针（每个用例都包在辅助函数里）永远抓不到这类栈平衡问题 —— 多出来的值被辅助函数的帧吸收了。
+单例探针 + 退出码比较才暴露它。这正是两组探针都要保留的原因。
+
+### 验收
+
+```
+tests/conformance/run.sh   resolved: 59   failed: 0
+c1.js vs node              identical
+go build ./...             RC=0
+go test ./pkg/...          全部 ok
+```

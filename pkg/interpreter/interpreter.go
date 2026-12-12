@@ -2515,12 +2515,34 @@ func (i *Interpreter) execute() (value.Value, error) {
 			}
 			if fn.Closure != nil {
 				if _, ok := fn.Closure.Bytecode.(*bytecode.Function); ok {
-					// Use CallValue to invoke the constructor
+					// CallValue runs the constructor on its own execute() loop, and
+					// whether it leaves the result on the operand stack depends on
+					// how that loop terminated:
+					//
+					//   frameIdx dropped to returnFrameIdx -> the loop returned
+					//   directly without touching i.sp, so nothing was pushed and
+					//   OP_NEW must push the receiver itself;
+					//   normal OP_RETURN -> it restored i.sp to the frame's
+					//   stackBase and pushed the return value into exactly the slot
+					//   OP_NEW's result belongs in, so pushing again leaves a
+					//   surplus value.
+					//
+					// The surplus is what broke `console.log(new Q().m())`: with a
+					// derived class the extra slot shifted the following .m() call
+					// onto the wrong operand, the probe printed nothing and the rest
+					// of the script was skipped. Comparing i.sp against where it
+					// stood before the call tells the two apart.
+					spBefore := i.sp
 					result := i.CallValue(callee, value.ObjectVal(obj), args...)
+					val := value.ObjectVal(obj)
 					if result.IsObject() {
-						i.push(result)
+						val = result
+					}
+					if i.sp > spBefore {
+						// CallValue already placed the value; overwrite it.
+						i.stack[i.sp-1] = val
 					} else {
-						i.push(value.ObjectVal(obj))
+						i.push(val)
 					}
 					frame = i.currentFrame()
 					code = frame.fn.Instructions
