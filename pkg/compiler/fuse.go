@@ -134,6 +134,42 @@ func tryFuse(code []bytecode.Instruction, i int, targets map[int]bool, out *byte
 	}
 
 
+	// LOAD_LOCAL o; DUP; GET_PROPERTY c; ADD_INT imm; SET_PROPERTY c; POP
+	//   -> OP_ADD_PROP_IMM   (same for SUB / MUL)
+	//
+	// This is `o.p += <int>` as a statement. The compiler emits exactly that
+	// shape (see compileAssignment's member branch), so both the object slot
+	// and the property constant must line up and the receiver must be a plain
+	// local -- anything else stays unfused and keeps the generic path.
+	if match(bytecode.OP_LOAD_LOCAL, bytecode.OP_DUP, bytecode.OP_GET_PROPERTY,
+		bytecode.OP_ADD_INT, bytecode.OP_SET_PROPERTY, bytecode.OP_POP) ||
+		match(bytecode.OP_LOAD_LOCAL, bytecode.OP_DUP, bytecode.OP_GET_PROPERTY,
+			bytecode.OP_SUB_INT, bytecode.OP_SET_PROPERTY, bytecode.OP_POP) ||
+		match(bytecode.OP_LOAD_LOCAL, bytecode.OP_DUP, bytecode.OP_GET_PROPERTY,
+			bytecode.OP_MUL_INT, bytecode.OP_SET_PROPERTY, bytecode.OP_POP) {
+		oSlot := code[i].Operand
+		c1 := code[i+2].Operand
+		c2 := code[i+4].Operand
+		if oSlot >= 0 && oSlot < 65536 && c1 >= 0 && c1 < 65536 && c1 == c2 {
+			fused := bytecode.OP_ADD_PROP_IMM
+			switch code[i+3].Op {
+			case bytecode.OP_SUB_INT:
+				fused = bytecode.OP_SUB_PROP_IMM
+			case bytecode.OP_MUL_INT:
+				fused = bytecode.OP_MUL_PROP_IMM
+			}
+			*out = bytecode.Instruction{
+				Op:      fused,
+				Operand: int32(oSlot) | int32(c1)<<16,
+				Line:    in.Line,
+				ICSlot:  -1,   // assigned in Fuse() below
+				Extra:   code[i+3].Operand, // the `+= n` immediate
+			}
+			return 6
+		}
+		return 0
+	}
+
 	// LOAD_UPVALUE a; DUP; INC; STORE_UPVALUE a; POP  ->  INC_UPVALUE a
 	// Closure counters live here: this is the `counter++` inside a function the
 	// outer scope returned. Both slot operands must name the same upvalue, or
@@ -415,9 +451,10 @@ func Fuse(code []bytecode.Instruction) []bytecode.Instruction {
 		return code // nothing fused
 	}
 
-	// OP_INC_PROP is the only fused opcode that carries an inline cache, and
-	// it can only have been produced above. Give it a slot past every one the
-	// compiler already handed out; reusing -1 would leave the cache cold.
+	// The property-city fused opcodes carry an inline cache that can only be
+	// seeded at run time. Hand each a fresh slot past every one the compiler
+	// already allocated; leaving ICSlot at -1 would keep the cache cold and
+	// force the slow path on every iteration.
 	var nextIC int32
 	for _, ins := range code {
 		if ins.ICSlot >= nextIC {
@@ -425,9 +462,15 @@ func Fuse(code []bytecode.Instruction) []bytecode.Instruction {
 		}
 	}
 	for k := range out {
-		if out[k].Op == bytecode.OP_INC_PROP && out[k].ICSlot < 0 {
-			out[k].ICSlot = nextIC
-			nextIC++
+		switch out[k].Op {
+		case bytecode.OP_INC_PROP,
+			bytecode.OP_ADD_PROP_IMM,
+			bytecode.OP_SUB_PROP_IMM,
+			bytecode.OP_MUL_PROP_IMM:
+			if out[k].ICSlot < 0 {
+				out[k].ICSlot = nextIC
+				nextIC++
+			}
 		}
 	}
 

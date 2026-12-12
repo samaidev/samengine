@@ -213,6 +213,20 @@ const (
 	// Operand packs the object slot in the low 16 bits and the property
 	// constant index in the high 16 bits.
 	OP_INC_PROP
+
+	// OP_<op>_PROP_IMM -- fused `o.p <op>= <small int>`.
+	//
+	// The unfused form is LOAD_LOCAL o; DUP; GET_PROPERTY c; <OP>_INT imm;
+	// SET_PROPERTY c; POP -- six instructions that touch the operand stack
+	// four times. The fused opcode replaces all six and leaves the stack
+	// untouched.
+	//
+	// Operand packs the object slot in the low 16 bits and the property
+	// constant index in the high 16 bits; the immediate lives in the
+	// constant pool at index Constants[propIdx].(int32).
+	OP_ADD_PROP_IMM
+	OP_SUB_PROP_IMM
+	OP_MUL_PROP_IMM
 )
 // OpcodeNames maps an opcode to its Go constant name. Disassemblers and
 // debugging output use it; the interpreter does not.
@@ -349,6 +363,9 @@ var OpcodeNames = [256]string{
 	OP_DEC_GLOBAL_POST: "OP_DEC_GLOBAL_POST",
 	OP_DEC_GLOBAL_PRE: "OP_DEC_GLOBAL_PRE",
 	OP_INC_PROP: "OP_INC_PROP",
+	OP_ADD_PROP_IMM: "OP_ADD_PROP_IMM",
+	OP_SUB_PROP_IMM: "OP_SUB_PROP_IMM",
+	OP_MUL_PROP_IMM: "OP_MUL_PROP_IMM",
 	OP_STORE_LOCAL_KEEP:   "OP_STORE_LOCAL_KEEP",
 	OP_FRESH_LOOP_BINDING: "OP_FRESH_LOOP_BINDING",
 }
@@ -489,6 +506,9 @@ var opcodeNames = [...]string{
 	OP_STORE_LOCAL_KEEP:   "STORE_LOCAL_KEEP",
 	OP_FRESH_LOOP_BINDING: "FRESH_LOOP_BINDING",
 	OP_INC_PROP:           "INC_PROP",
+	OP_ADD_PROP_IMM:       "ADD_PROP_IMM",
+	OP_SUB_PROP_IMM:       "SUB_PROP_IMM",
+	OP_MUL_PROP_IMM:       "MUL_PROP_IMM",
 }
 
 func (op Opcode) String() string {
@@ -510,6 +530,11 @@ type Instruction struct {
 	Operand int32
 	Line    int
 	ICSlot  int32 // inline cache slot index (-1 = no cache)
+
+	// Extra carries the second operand of opcodes that need one out of band.
+	// OP_*_PROP_IMM uses it for the `+= n` immediate so the main operand can
+	// keep packing the receiver slot and the property constant index.
+	Extra int32
 }
 
 func (i Instruction) String() string {

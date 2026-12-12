@@ -1,6 +1,7 @@
 package interpreter
 
 import (
+	"os"
 	"unicode/utf16"
 
 	"regexp"
@@ -1507,7 +1508,37 @@ func (i *Interpreter) execute() (value.Value, error) {
 						}
 					}
 				}
-				old, _ := o.Get(name)
+				// Same accessor-aware read as the fused compound-assign path:
+				// o.Get only walks data properties, so a getter-backed `n`
+				// read back undefined and `o.n++` stored NaN.
+				var old value.Value
+				readDone := false
+				if o.Getters != nil {
+					if getter, ok := o.Getters[name]; ok && getter != nil {
+						old = i.CallValue(value.FunctionVal(getter), obj)
+						readDone = true
+						frame = i.currentFrame()
+						code = frame.fn.Instructions
+					}
+				}
+				if !readDone {
+					for proto := o.Prototype; proto != nil && !readDone; proto = proto.Prototype {
+						if proto.Getters != nil {
+							if getter, ok := proto.Getters[name]; ok && getter != nil {
+								old = i.CallValue(value.FunctionVal(getter), obj)
+								readDone = true
+								frame = i.currentFrame()
+								code = frame.fn.Instructions
+							}
+						}
+					}
+				}
+				if !readDone {
+					old = value.Undefined()
+					if v, ok := o.Get(name); ok {
+						old = v
+					}
+				}
 				next := value.Number(old.ToNumber() + 1)
 				// The original sequence ended in SET_PROPERTY, which dispatches to
 				// an own or inherited setter before writing a data property.
@@ -1524,6 +1555,144 @@ func (i *Interpreter) execute() (value.Value, error) {
 			if v, ok := i.throwJS("TypeError", "Cannot read properties of "+obj.Type().String()+" (reading '"+name+"')"); ok {
 				_ = v
 			}
+			continue
+
+		// --- Fused o.p <op>= <int> ---
+		//
+		// Replaces LOAD_LOCAL o; DUP; GET_PROPERTY c; <OP>_INT imm;
+		// SET_PROPERTY c; POP. Like OP_INC_PROP this opcode leaves the operand
+		// stack untouched, so the receiver comes straight from its local slot.
+		//
+		// Operand = objSlot | propConst<<16; Instruction.Extra holds the
+		// immediate.
+		case bytecode.OP_ADD_PROP_IMM, bytecode.OP_SUB_PROP_IMM,
+			bytecode.OP_MUL_PROP_IMM:
+			objSlot := int(ins.Operand & 0xffff)
+			propIdx := int((ins.Operand >> 16) & 0xffff)
+			obj := frame.localAt(objSlot)
+			name := frame.fn.Constants[propIdx].(string)
+			imm := float64(ins.Extra)
+			// `+=` is addition in JS, not numeric addition: a string receiver
+			// concatenates ("5" + 1 === "51") and an object goes through
+			// ToPrimitive. The numeric fast paths below only apply while the
+			// property really holds a number; everything else falls back to
+			// addValues, which is the same function OP_ADD uses.
+			applyOp := func(old float64) (value.Value, bool) {
+				switch ins.Op {
+				case bytecode.OP_ADD_PROP_IMM:
+					return value.Number(old + imm), true
+				case bytecode.OP_SUB_PROP_IMM:
+					return value.Number(old - imm), true
+				case bytecode.OP_MUL_PROP_IMM:
+					return value.Number(old * imm), true
+				}
+				return value.Undefined(), false
+			}
+			// applyTo generalises applyOp to any value, keeping the JS operator
+			// semantics of the original `o.p <op>= n`.
+			applyTo := func(old value.Value) value.Value {
+				switch ins.Op {
+				case bytecode.OP_ADD_PROP_IMM:
+					return i.addValues(old, value.Number(imm))
+				case bytecode.OP_SUB_PROP_IMM:
+					return value.Number(old.ToNumber() - imm)
+				case bytecode.OP_MUL_PROP_IMM:
+					return value.Number(old.ToNumber() * imm)
+				}
+				return value.Undefined()
+			}
+			if obj.IsObject() {
+				o := obj.Object()
+				if os.Getenv("SAM_DEBUG_PROP") != "" {
+					println("[PI] name="+name+" getters=", o.Getters != nil, "setters=", o.Setters != nil, "slots=", len(o.Slots), "op=", int(ins.Op))
+				}
+				// An accessor property has no usable data slot: the value comes
+				// from a getter and the store must go through the setter. Taking
+				// the slot fast path here produced NaN because o.Slots held
+				// nothing for `n`, so skip straight to the generic branch.
+				hasAccessor := (o.Getters != nil && o.Getters[name] != nil) ||
+					(o.Setters != nil && o.Setters[name] != nil) ||
+					hasSetterFor(o, name)
+				// Warmed inline cache: shape and slot proven, so the property is a
+				// plain numeric data slot.
+				if !hasAccessor && ins.ICSlot >= 0 && o.HiddenClass != nil && !o.IsArray && o.GetProxy() == nil {
+					ic := i.icSlot(ins.ICSlot)
+					if ic.HiddenClassID == o.HiddenClass.ID && ic.Slot >= 0 && ic.Slot < len(o.Slots) {
+						cur := o.Slots[ic.Slot]
+						if cur.IsNumber() {
+							next, _ := applyOp(cur.Number())
+							o.Slots[ic.Slot] = next
+							if o.IsSlotsOnly() {
+								o.SyncProps()
+							}
+							o.Properties[name] = next
+							continue
+						}
+					}
+				}
+				// Cold path: verify the slot fast path is legal, then seed the cache.
+				if !hasAccessor && o.GetProxy() == nil && !hasSetterFor(o, name) && !o.IsArray {
+					if o.HiddenClass != nil && ins.ICSlot >= 0 {
+						ic := i.icSlot(ins.ICSlot)
+						if slot := o.HiddenClass.SlotFor(name); slot >= 0 && slot < len(o.Slots) && o.Slots[slot].IsNumber() {
+							ic.HiddenClassID = o.HiddenClass.ID
+							ic.Slot = slot
+							next, _ := applyOp(o.Slots[slot].Number())
+							o.Slots[slot] = next
+							if o.IsSlotsOnly() {
+								o.SyncProps()
+							}
+							o.Properties[name] = next
+							continue
+						}
+					}
+				}
+				// Accessor properties need the full getter/setter machinery,
+				// which switches interpreter frames and therefore cannot be
+				// inlined here. Emulate the unfused sequence instead: perform
+				// the read exactly as OP_GET_PROPERTY would (calling the
+				// getter), then let the store go through callSetter. o.Get
+				// alone only walks data properties, so reading through it here
+				// returned undefined and turned `o.n += 15` into NaN.
+				var old value.Value
+				readDone := false
+				if o.Getters != nil {
+					if getter, ok := o.Getters[name]; ok && getter != nil {
+						old = i.CallValue(value.FunctionVal(getter), obj)
+						readDone = true
+						frame = i.currentFrame()
+						code = frame.fn.Instructions
+					}
+				}
+				if !readDone {
+					for proto := o.Prototype; proto != nil && !readDone; proto = proto.Prototype {
+						if proto.Getters != nil {
+							if getter, ok := proto.Getters[name]; ok && getter != nil {
+								old = i.CallValue(value.FunctionVal(getter), obj)
+								readDone = true
+								frame = i.currentFrame()
+								code = frame.fn.Instructions
+							}
+						}
+					}
+				}
+				if !readDone {
+					old = value.Undefined()
+					if v, ok := o.Get(name); ok {
+						old = v
+					}
+				}
+				next := applyTo(old)
+				// SET_PROPERTY dispatches to own/inherited setters before writing a
+				// data property; Object.Set alone would silently skip them.
+				if callSetter(name, obj, next, i) {
+					continue
+				}
+				o.Set(name, next)
+				continue
+			}
+			// Primitive receiver: the unfused sequence threw on the property write.
+			i.throwJS("TypeError", "Cannot read properties of "+obj.Type().String()+" (reading '"+name+"')")
 			continue
 
 		// --- Arithmetic ---
@@ -3955,15 +4124,46 @@ func (e *RuntimeError) Error() string {
 // concatenation (which must honour user-defined toString) falling back to
 // numeric addition. Kept in one place so OP_ADD and the ADD_* superinstructions
 // cannot drift apart.
+// addValues implements the `+` operator (ECMA-262 13.15.3). The order matters
+// and the old version got it wrong: after ToPrimitive, `+` concatenates if
+// EITHER operand is a string, and only adds numerically otherwise. The previous
+// `if !math.IsNaN(nl) || !math.IsNaN(nr)` test treated "one side converted to a
+// number" as "both are numbers", so `[1,2] + 1` computed NaN + 1 = NaN instead
+// of concatenating to "1,21". Silent wrong answers with no exception, so it only
+// showed up under differential testing against node.
 func (i *Interpreter) addValues(l, r value.Value) value.Value {
-	if l.IsString() || r.IsString() {
-		return value.String(i.toPrimitiveString(l) + i.toPrimitiveString(r))
+	pl := i.toPrimitive(l)
+	pr := i.toPrimitive(r)
+	if pl.IsString() || pr.IsString() {
+		return value.String(i.toPrimitiveString(pl) + i.toPrimitiveString(pr))
 	}
-	nl, nr := l.ToNumber(), r.ToNumber()
-	if !math.IsNaN(nl) || !math.IsNaN(nr) {
-		return value.Number(nl + nr)
+	return value.Number(pl.ToNumber() + pr.ToNumber())
+}
+
+// toPrimitive applies the default hint (number hint for Date, string hint for
+// everything else in the plain `+` path) and runs valueOf/toString in the order
+// the spec prescribes: valueOf first, then toString, using whichever returns a
+// primitive.
+func (i *Interpreter) toPrimitive(v value.Value) value.Value {
+	if !v.IsObject() {
+		return v
 	}
-	return value.String(i.toPrimitiveString(l) + i.toPrimitiveString(r))
+	o := v.Object()
+	if o == nil {
+		return v
+	}
+	// Arrays and plain objects: toString gives the useful form ("1,2" for an
+	// array, "[object Object]" for an object), and valueOf returns the object
+	// itself, which is not primitive -- so try valueOf then toString.
+	for _, prop := range []string{"valueOf", "toString"} {
+		if fn, ok := o.Get(prop); ok && fn.IsFunction() {
+			res := i.CallValue(fn, v)
+			if !res.IsObject() {
+				return res
+			}
+		}
+	}
+	return v
 }
 
 // compareRelational implements the abstract relational comparison used by <, >,
