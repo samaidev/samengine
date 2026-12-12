@@ -1,10 +1,8 @@
 // Package vm ties together the lexer, parser, compiler, interpreter, JIT, and runtime
 // into a complete JavaScript execution pipeline.
 package vm
-
 import (
 	"fmt"
-
 	"github.com/samaidev/samengine/pkg/bytecode"
 	"github.com/samaidev/samengine/pkg/compiler"
 	"github.com/samaidev/samengine/pkg/interpreter"
@@ -13,7 +11,6 @@ import (
 	"github.com/samaidev/samengine/pkg/runtime"
 	"github.com/samaidev/samengine/pkg/value"
 )
-
 // VM is the top-level JavaScript virtual machine.
 type VM struct {
 	realm       *runtime.Realm
@@ -22,13 +19,11 @@ type VM struct {
 	baselineJIT *jit.BaselineCompiler
 	jitEnabled  bool
 }
-
 // New creates a new VM with a fresh realm and interpreter.
 func New() *VM {
 	realm := runtime.NewRealm()
 	interp := interpreter.New()
 	baselineJIT := jit.NewBaselineCompiler()
-
 	// Set up globals from the realm
 	for key, val := range realm.Global.Properties {
 		interp.SetGlobal(key, val)
@@ -44,22 +39,19 @@ func New() *VM {
 	realm.MicrotaskSink = func(fn func()) {
 		interp.PushMicrotaskFn(fn)
 	}
-
 	realm.CallFunc = func(fn value.Value, this value.Value, args ...value.Value) value.Value {
 		// Save/restore sp because CallValue->execute() modifies the interpreter stack
-		savedSP, savedFrameIdx := interp.SaveState()
+		st := interp.SaveState()
+		defer interp.RestoreState(st)
 		result := interp.CallValue(fn, this, args...)
-		interp.RestoreState(savedSP, savedFrameIdx)
 		return result
 	}
-
 	vm := &VM{
 		realm:       realm,
 		interpreter: interp,
 		baselineJIT: baselineJIT,
 		jitEnabled:  true,
 	}
-
 	// eval lives here rather than in the runtime package: it needs the parser
 	// and compiler, and those depend on value/runtime, so installing it from vm
 	// avoids an import cycle.
@@ -90,9 +82,9 @@ func New() *VM {
 		}
 		// eval re-enters the interpreter, so the caller's stack and frame
 		// position have to be preserved across the nested execution.
-		savedSP, savedFrameIdx := interp.SaveState()
+		st := interp.SaveState()
+		defer interp.RestoreState(st)
 		result, err := interp.Run(fn)
-		interp.RestoreState(savedSP, savedFrameIdx)
 		if err != nil {
 			return value.Undefined()
 		}
@@ -102,10 +94,8 @@ func New() *VM {
 	realm.Global.Properties["eval"] = value.FunctionVal(evalFn)
 	realm.Global.Properties["globalThis"] = value.ObjectVal(realm.Global)
 	interp.SetGlobal("eval", value.FunctionVal(evalFn))
-
 	return vm
 }
-
 // SetBaselineJIT installs or removes the baseline JIT tier. Passing nil turns
 // the tier off and makes every call go through the interpreter, which is the
 // control setting for comparing the two paths.
@@ -120,7 +110,6 @@ func (vm *VM) SetBaselineJIT(b *jit.BaselineCompiler) {
 	vm.interpreter.SetBaselineJIT(b)
 	vm.jitEnabled = true
 }
-
 // NewWithJIT creates a VM with JIT compilation enabled.
 func NewWithJIT(backend jit.Backend) *VM {
 	vm := New()
@@ -128,7 +117,6 @@ func NewWithJIT(backend jit.Backend) *VM {
 	vm.jitEnabled = true
 	return vm
 }
-
 // Run parses, compiles, and executes JavaScript source code.
 // Returns the result value and any error.
 func (vm *VM) Run(src string) (value.Value, error) {
@@ -138,13 +126,11 @@ func (vm *VM) Run(src string) (value.Value, error) {
 	if err != nil {
 		return value.Undefined(), fmt.Errorf("parse error: %w", err)
 	}
-
 	// 2. Compile
 	fn, err := compiler.Compile(program)
 	if err != nil {
 		return value.Undefined(), fmt.Errorf("compile error: %w", err)
 	}
-
 	// 3. Execute
 	// A thrown JS error is already a complete description of itself
 	// ("TypeError: ..."); wrapping it in Go diagnostic text would leak the
@@ -154,48 +140,38 @@ func (vm *VM) Run(src string) (value.Value, error) {
 	if err != nil {
 		return value.Undefined(), err
 	}
-
 	// 4. Drain microtask queue (Promise callbacks)
 	vm.interpreter.DrainMicrotasks()
-
 	return result, nil
 }
-
 // RunBytecode executes a pre-compiled bytecode function.
 func (vm *VM) RunBytecode(fn *bytecode.Function) (value.Value, error) {
 	return vm.interpreter.Run(fn)
 }
-
 // SetGlobal sets a global variable.
 func (vm *VM) SetGlobal(name string, v value.Value) {
 	vm.interpreter.SetGlobal(name, v)
 }
-
 // GetGlobal retrieves a global variable.
 func (vm *VM) GetGlobal(name string) value.Value {
 	return vm.interpreter.GetGlobal(name)
 }
-
 // Realm returns the JavaScript realm.
 func (vm *VM) Realm() *runtime.Realm {
 	return vm.realm
 }
-
 // BaselineJIT returns the baseline JIT compiler.
 func (vm *VM) BaselineJIT() *jit.BaselineCompiler {
 	return vm.baselineJIT
 }
-
 // SetModuleSystem sets the ESM module system on the interpreter.
 func (vm *VM) SetModuleSystem(ms interface{}) {
 	vm.interpreter.SetModuleSystem(ms)
 }
-
 // IsJITEnabled reports whether JIT compilation is active.
 func (vm *VM) IsJITEnabled() bool {
 	return vm.jitEnabled
 }
-
 // JITStats returns JIT compilation statistics if JIT is enabled.
 func (vm *VM) JITStats() *jit.Stats {
 	if vm.jitCompiler == nil {

@@ -181,7 +181,9 @@ func (s *TryStatement) statementNode()   {}
 
 type CatchClause struct {
 	BasePos
-	Param *Identifier
+	// Param is the binding target: an Identifier, or an ArrayPattern /
+	// ObjectPattern for `catch ([a, b])` / `catch ({ code })`.
+	Param Expression
 	Body  *BlockStatement
 }
 

@@ -886,8 +886,17 @@ func (c *Compiler) compileTry(n *ast.TryStatement) {
 	if n.Handler != nil {
 		c.emit(bytecode.OP_ENTER_CATCH, 0, 0)
 		if n.Handler.Param != nil {
-			slot := c.currentScope().declare(n.Handler.Param.Name)
-			c.emit(bytecode.OP_STORE_LOCAL, int32(slot), 0)
+			// The thrown value sits on the stack; a pattern consumes it
+			// through the same helper function parameters use.
+			switch pt := n.Handler.Param.(type) {
+			case *ast.Identifier:
+				slot := c.currentScope().declare(pt.Name)
+				c.emit(bytecode.OP_STORE_LOCAL, int32(slot), 0)
+			case *ast.ArrayPattern, *ast.ObjectPattern:
+				c.compileDestructuring(n.Handler.Param)
+			default:
+				c.emit(bytecode.OP_POP, 0, 0)
+			}
 		}
 		c.compileStatement(n.Handler.Body)
 	}
@@ -1046,6 +1055,9 @@ func (c *Compiler) compileDestructuring(pattern ast.Expression) {
 			keyIdx := c.emitConstant(excluded)
 			c.emit(bytecode.OP_OBJECT_REST, keyIdx, 0)
 			c.storePatternTarget(p.Rest)
+			// OP_OBJECT_REST consumed the source object, so there is
+			// nothing left for the POP that the plain branch still needs.
+			return
 		}
 		c.emit(bytecode.OP_POP, 0, 0)
 	case *ast.ArrayPattern:
@@ -2560,17 +2572,16 @@ func (c *Compiler) compileFunctionExpression(n *ast.FunctionExpression) {
 	// Default parameters
 	for i := range n.Params {
 		if i < len(n.Defaults) && n.Defaults[i] != nil {
+			// Same shape as the function-declaration prologue: DUP keeps
+			// the value for the fall-through store, POP drops the copy the
+			// conditional consumed, so both paths leave the stack balanced.
 			c.emit(bytecode.OP_LOAD_LOCAL, int32(paramSlots[i]), 0)
+			c.emit(bytecode.OP_DUP, 0, 0)
 			jumpHasValue := c.emit(bytecode.OP_JUMP_IF_NOT_UNDEF, 0, 0)
-			// undefined path: OP_JUMP_IF_NOT_UNDEF already popped, eval default, store, jump past
+			c.emit(bytecode.OP_POP, 0, 0)
 			c.compileExpression(n.Defaults[i])
 			c.emit(bytecode.OP_STORE_LOCAL, int32(paramSlots[i]), 0)
-			jumpEnd := c.emit(bytecode.OP_JUMP, 0, 0)
-			// defined path: value still on stack, store it
-			storePC := c.fn.CurrentPC()
-			c.emit(bytecode.OP_STORE_LOCAL, int32(paramSlots[i]), 0)
-			c.fn.Patch(jumpHasValue, int32(storePC))
-			c.fn.Patch(jumpEnd, int32(c.fn.CurrentPC()))
+			c.fn.Patch(jumpHasValue, int32(c.fn.CurrentPC()))
 		}
 	}
 	// Rest parameter
@@ -2696,17 +2707,16 @@ func (c *Compiler) compileArrowFunction(n *ast.ArrowFunctionExpression) {
 	// Default parameters
 	for i := range n.Params {
 		if i < len(n.Defaults) && n.Defaults[i] != nil {
+			// Same shape as the function-declaration prologue: DUP keeps
+			// the value for the fall-through store, POP drops the copy the
+			// conditional consumed, so both paths leave the stack balanced.
 			c.emit(bytecode.OP_LOAD_LOCAL, int32(paramSlots[i]), 0)
+			c.emit(bytecode.OP_DUP, 0, 0)
 			jumpHasValue := c.emit(bytecode.OP_JUMP_IF_NOT_UNDEF, 0, 0)
-			// undefined path: OP_JUMP_IF_NOT_UNDEF already popped, eval default, store, jump past
+			c.emit(bytecode.OP_POP, 0, 0)
 			c.compileExpression(n.Defaults[i])
 			c.emit(bytecode.OP_STORE_LOCAL, int32(paramSlots[i]), 0)
-			jumpEnd := c.emit(bytecode.OP_JUMP, 0, 0)
-			// defined path: value still on stack, store it
-			storePC := c.fn.CurrentPC()
-			c.emit(bytecode.OP_STORE_LOCAL, int32(paramSlots[i]), 0)
-			c.fn.Patch(jumpHasValue, int32(storePC))
-			c.fn.Patch(jumpEnd, int32(c.fn.CurrentPC()))
+			c.fn.Patch(jumpHasValue, int32(c.fn.CurrentPC()))
 		}
 	}
 	// Rest parameter

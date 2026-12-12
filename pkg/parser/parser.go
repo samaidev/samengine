@@ -861,9 +861,18 @@ func (p *Parser) parseTryStatement() *ast.TryStatement {
 	if p.current.Kind == token.CATCH {
 		catchPos := p.pos()
 		p.advance()
-		var param *ast.Identifier
+		var param ast.Expression
 		if p.accept(token.LPAREN) {
-			param = p.parseIdentifier()
+			// The binding target may be a pattern: catch ({ code }) or
+			// catch ([a, b]) are both legal.
+			switch p.current.Kind {
+			case token.LBRACE:
+				param = p.parseObjectPattern()
+			case token.LBRACKET:
+				param = p.parseArrayPattern()
+			default:
+				param = p.parseIdentifier()
+			}
 			p.expect(token.RPAREN)
 		}
 		catchBody := p.parseBlockStatement()
@@ -1207,6 +1216,14 @@ func (p *Parser) convertToPattern(expr ast.Expression) ast.Expression {
 	case *ast.ObjectExpression:
 		pattern := &ast.ObjectPattern{BasePos: e.BasePos}
 		for _, prop := range e.Properties {
+			// `{...rest}` parses as a Property with Spread set and the
+			// argument in Value. In an assignment target it is the rest
+			// element; without this the target was dropped and
+			// `({a, ...r} = src)` left r undefined.
+			if prop.Spread {
+				pattern.Rest = p.convertToPattern(prop.Value)
+				continue
+			}
 			if prop.Key != nil {
 				var keyIdent *ast.Identifier
 				if ident, ok := prop.Key.(*ast.Identifier); ok {

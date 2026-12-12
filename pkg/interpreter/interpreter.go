@@ -356,16 +356,39 @@ func (i *Interpreter) SetModuleSystem(ms interface{}) {
 	i.moduleSystem = ms
 }
 
-// SaveState saves the current interpreter stack pointer and frame index.
-// Used by native callbacks (CallFunc) to prevent execute() from corrupting the caller's stack.
-func (i *Interpreter) SaveState() (sp int, frameIdx int) {
-	return i.sp, i.frameIdx
+// InterpState is a snapshot of everything a nested interpreter run can disturb.
+//
+// Saving only sp and frameIdx was not enough: the try-handler stack is shared, so
+// a nested Run that pushed and popped its own handlers left the caller's handler
+// missing. Its catch then silently stopped working and statements after the
+// throw never executed.
+type InterpState struct {
+	sp       int
+	frameIdx int
+	handlers []handlerEntry
+	stack    []value.Value
 }
 
-// RestoreState restores the interpreter stack pointer and frame index.
-func (i *Interpreter) RestoreState(sp int, frameIdx int) {
-	i.sp = sp
-	i.frameIdx = frameIdx
+// SaveState snapshots the operand stack, the frame cursor and the handler stack.
+// Used by native callbacks (eval, CallFunc) so a nested execute() cannot corrupt
+// the caller's state.
+func (i *Interpreter) SaveState() InterpState {
+	st := InterpState{sp: i.sp, frameIdx: i.frameIdx}
+	st.handlers = append([]handlerEntry(nil), i.handlers...)
+	if i.sp > 0 {
+		st.stack = append([]value.Value(nil), i.stack[:i.sp]...)
+	}
+	return st
+}
+
+// RestoreState puts back everything SaveState captured.
+func (i *Interpreter) RestoreState(st InterpState) {
+	i.sp = st.sp
+	i.frameIdx = st.frameIdx
+	i.handlers = append(i.handlers[:0], st.handlers...)
+	if len(st.stack) > 0 && len(i.stack) >= len(st.stack) {
+		copy(i.stack[:len(st.stack)], st.stack)
+	}
 }
 
 // CallValue calls a function value with the given this and args.
@@ -862,6 +885,9 @@ func (i *Interpreter) bindThis(fn *bytecode.Function, this value.Value) value.Va
 }
 
 func (i *Interpreter) currentFrame() *Frame {
+	if i.frameIdx < 0 || i.frameIdx >= len(i.frames) {
+		return nil
+	}
 	return i.frames[i.frameIdx]
 }
 
@@ -1535,8 +1561,13 @@ func (i *Interpreter) execute() (value.Value, error) {
 					if getter, ok := o.Getters[name]; ok && getter != nil {
 						old = i.CallValue(value.FunctionVal(getter), obj)
 						readDone = true
-						frame = i.currentFrame()
-						code = frame.fn.Instructions
+						// Calling the getter switches frames; re-read them.
+						if f := i.currentFrame(); f != nil {
+							frame = f
+							code = frame.fn.Instructions
+						} else {
+							continue
+						}
 					}
 				}
 				if !readDone {
@@ -2033,8 +2064,16 @@ func (i *Interpreter) execute() (value.Value, error) {
 				res := i.callNative(fn.Native, value.Undefined(), args)
 				i.sp = argsStart
 				i.push(res)
-				frame = i.currentFrame()
-				code = frame.fn.Instructions
+				// A native builtin may re-enter the interpreter (eval, the
+				// Function constructor, a host callback). If it unwound every
+				// frame there is nothing left to resume, and dereferencing
+				// the nil frame would crash the process.
+				if f := i.currentFrame(); f != nil {
+					frame = f
+					code = frame.fn.Instructions
+				} else {
+					return value.Undefined(), nil
+				}
 				continue
 			}
 			if fn.Closure != nil {
@@ -3733,6 +3772,26 @@ func (i *Interpreter) execute() (value.Value, error) {
 				result.Prototype = i.arrayProto
 			}
 			i.push(value.ObjectVal(result))
+		} else if arr.IsString() {
+			// A string is iterable, so the rest element collects the remaining
+			// code points: var [a, ...b] = 'xyz' gives b = ['y','z'].
+			runes := []rune(arr.String())
+			s := int(start.ToNumber())
+			if s < 0 {
+				s = 0
+			}
+			if s > len(runes) {
+				s = len(runes)
+			}
+			parts := make([]value.Value, 0, len(runes)-s)
+			for _, r := range runes[s:] {
+				parts = append(parts, value.String(string(r)))
+			}
+			result := value.NewArray(parts)
+			if i.arrayProto != nil {
+				result.Prototype = i.arrayProto
+			}
+			i.push(value.ObjectVal(result))
 		} else {
 			i.push(value.Undefined())
 		}
@@ -3740,7 +3799,24 @@ func (i *Interpreter) execute() (value.Value, error) {
 	case bytecode.OP_OBJECT_REST:
 		// Stack in: [src]; operand: constant []string of excluded keys
 		// Stack out: [restObj]
-		src := i.peek()
+		src := i.pop()
+		// Object rest calls ToObject, which throws for null and undefined:
+		// `var {...r} = null` is a TypeError, not an empty object.
+		if src.IsNull() || src.IsUndefined() {
+			kind := "null"
+			if src.IsUndefined() {
+				kind = "undefined"
+			}
+			// src is already popped, so the stack is balanced whether the
+			// exception is caught or propagates.
+			if _, caught := i.throwJS("TypeError",
+				"Cannot destructure '"+kind+"' as it is "+kind+"."); caught {
+				frame = i.currentFrame()
+				code = frame.fn.Instructions
+				continue
+			}
+			return value.Undefined(), fmt.Errorf("TypeError: cannot destructure " + kind)
+		}
 		var excluded []string
 		if ins.Operand >= 0 && int(ins.Operand) < len(frame.fn.Constants) {
 			if lst, ok := frame.fn.Constants[ins.Operand].([]string); ok {
@@ -4526,4 +4602,44 @@ func backrefWildcard(pat string) string {
 		b.WriteByte(c)
 	}
 	return b.String()
+}
+
+// EvalInScope runs already-compiled top-level code and returns the value of its
+// last expression. The frame, handler and operand stacks are snapshotted and
+// restored: execute() runs until the frame stack drains, so without the restore
+// the frame belonging to the caller would be gone on return (that dereferenced
+// a nil frame and crashed the process).
+func (i *Interpreter) EvalInScope(fn *bytecode.Function) value.Value {
+	savedIdx := i.frameIdx
+	savedFrames := make([]*Frame, savedIdx+1)
+	copy(savedFrames, i.frames[:savedIdx+1])
+	savedHandlers := make([]handlerEntry, len(i.handlers))
+	copy(savedHandlers, i.handlers)
+	savedSP := i.sp
+	savedStack := make([]value.Value, savedSP)
+	copy(savedStack, i.stack[:savedSP])
+
+	defer func() {
+		i.frameIdx = savedIdx
+		for k := 0; k <= savedIdx; k++ {
+			i.frames[k] = savedFrames[k]
+		}
+		i.handlers = savedHandlers
+		i.sp = savedSP
+		copy(i.stack[:savedSP], savedStack)
+	}()
+
+	res, err := i.CallFunction(fn, i.currentThis(), nil)
+	if err != nil {
+		panic(value.ThrowError("Error", err.Error()))
+	}
+	return res
+}
+
+// currentThis reports the this-binding of the active frame, or undefined.
+func (i *Interpreter) currentThis() value.Value {
+	if f := i.currentFrame(); f != nil {
+		return f.thisVal
+	}
+	return value.Undefined()
 }
