@@ -424,6 +424,82 @@ func (c *Compiler) hoistFunctionDeclarations(stmts []ast.Statement) {
 	}
 }
 
+// hoistVarDeclarations reserves a slot for every `var` in the body before any
+// statement is compiled.
+//
+// Function declarations used to be the only thing hoisted, so a nested
+// function's body was compiled while the enclosing `var`s had not been declared
+// yet and its references resolved to globals:
+//
+//	(function(){
+//	   var calls = 0;
+//	   function g(){ calls++; return calls }   // compiled as a GLOBAL access
+//	   g(); g();
+//	   return calls                            // 0, not 2
+//	})()
+//
+// JS hoists every var of a function to the top of that function, so the slots
+// must exist before anything -- including nested function bodies -- is
+// compiled. Blocks are traversed because `var` is function-scoped; nested
+// functions are not, since their vars belong to their own frames.
+func (c *Compiler) hoistVarDeclarations(stmts []ast.Statement) {
+	if c.isScriptTopLevel() {
+		return
+	}
+	c.walkVarDeclarations(stmts)
+}
+
+func (c *Compiler) walkVarDeclarations(stmts []ast.Statement) {
+	for _, stmt := range stmts {
+		switch s := stmt.(type) {
+		case *ast.VariableDeclaration:
+			for _, d := range s.Declarations {
+				if ident, ok := d.Name.(*ast.Identifier); ok {
+					c.currentScope().declareVar(ident.Name)
+				}
+			}
+		case *ast.BlockStatement:
+			c.walkVarDeclarations(s.Body)
+		case *ast.IfStatement:
+			c.walkVarStmt(s.Consequent)
+			c.walkVarStmt(s.Alternate)
+		case *ast.ForStatement:
+			c.walkVarStmt(s.Body)
+		case *ast.ForInStatement:
+			c.walkVarStmt(s.Body)
+		case *ast.WhileStatement:
+			c.walkVarStmt(s.Body)
+		case *ast.DoWhileStatement:
+			c.walkVarStmt(s.Body)
+		case *ast.TryStatement:
+			if s.Block != nil {
+				c.walkVarDeclarations(s.Block.Body)
+			}
+			if s.Finalizer != nil {
+				c.walkVarDeclarations(s.Finalizer.Body)
+			}
+		case *ast.SwitchStatement:
+			for _, cs := range s.Cases {
+				c.walkVarDeclarations(cs.Consequent)
+			}
+		case *ast.LabeledStatement:
+			c.walkVarStmt(s.Body)
+		}
+	}
+}
+
+// walkVarStmt applies the var-walk to one nested statement.
+func (c *Compiler) walkVarStmt(stmt ast.Statement) {
+	if stmt == nil {
+		return
+	}
+	if b, ok := stmt.(*ast.BlockStatement); ok {
+		c.walkVarDeclarations(b.Body)
+		return
+	}
+	c.walkVarDeclarations([]ast.Statement{stmt})
+}
+
 // boundFnMark records that a prologue already emitted fd's value.
 func (c *Compiler) boundFnMark(fd *ast.FunctionDeclaration) {
 	if n := len(c.boundFnStack); n > 0 {
@@ -500,6 +576,9 @@ func (c *Compiler) compileFunctionDeclaration(n *ast.FunctionDeclaration) {
 		c.emit(bytecode.OP_REST_COLLECT, int32(restSlot), 0)
 	}
 	c.hoistFunctionDeclarations(n.Body.Body)
+	// Every `var` in the body needs a slot before any statement (or nested
+	// function body) is compiled; see hoistVarDeclarations.
+	c.hoistVarDeclarations(n.Body.Body)
 	// Bind every hoisted declaration before the first statement runs, so
 	// calling a function above its declaration works (JS semantics).
 	c.boundFnStack = append(c.boundFnStack, make(map[*ast.FunctionDeclaration]bool))
@@ -1822,42 +1901,40 @@ func (c *Compiler) compileAssignment(n *ast.AssignmentExpression) {
 	}
 
 	// --- member: o.p op= y  and  a[i] op= y -------------------------------
+	//
+	// Scratch slots must live in the FUNCTION scope. currentScope().declare()
+	// numbers slots per-scope, so calling it from inside a block gave a number
+	// that a user variable in the enclosing function already owned -- `calls`
+	// and the scratch slot both came out as slot 3, and the assignment clobbered
+	// the counter. Scratch slot allocation therefore goes through
+	// declareScratch(), which always hoists to the function scope.
 	if member, ok := n.Left.(*ast.MemberExpression); ok {
-		t := c.tempCounter
-		c.tempCounter++
-		tmpObj := c.currentScope().declare("$co" + strconv.Itoa(t))
-		tmpOld := c.currentScope().declare("$cv" + strconv.Itoa(t))
+		if member.Computed {
+			// a[i] op= y
+			t := c.tempCounter
+			c.tempCounter++
+			tmpObj := c.declareScratch("$eo" + strconv.Itoa(t))
+			tmpIdx := c.declareScratch("$ei" + strconv.Itoa(t))
+			tmpVal := c.declareScratch("$ev" + strconv.Itoa(t))
 
-		computed := member.Computed
-		var nameIdx int32
-		if computed {
-			// index goes into its own slot so it is evaluated once too
-			tmpIdx := c.currentScope().declare("$ci" + strconv.Itoa(t))
 			c.compileExpression(member.Object)
 			c.emit(bytecode.OP_STORE_LOCAL, int32(tmpObj), 0)
 			c.compileExpression(member.Property)
 			c.emit(bytecode.OP_STORE_LOCAL, int32(tmpIdx), 0)
 
-			// old = $co[$ci]
+			// val = $eo[$ei] op y
 			c.emit(bytecode.OP_LOAD_LOCAL, int32(tmpObj), 0)
 			c.emit(bytecode.OP_LOAD_LOCAL, int32(tmpIdx), 0)
 			c.emit(bytecode.OP_GET_ELEMENT, 0, 0)
-			c.emit(bytecode.OP_STORE_LOCAL, int32(tmpOld), 0)
-
-			// new = old op y   (left on the stack)
-			c.emit(bytecode.OP_LOAD_LOCAL, int32(tmpOld), 0)
 			c.compileExpression(n.Right)
 			c.emitCompoundOp(n.Operator)
+			c.emit(bytecode.OP_STORE_LOCAL, int32(tmpVal), 0)
 
-			// $co[$ci] = new  with stack [obj, idx, new]
+			// $eo[$ei] = val, leaving val as the expression value
+			c.emit(bytecode.OP_LOAD_LOCAL, int32(tmpObj), 0)
 			c.emit(bytecode.OP_LOAD_LOCAL, int32(tmpIdx), 0)
-			// reorder: stack is [new, idx] -> need [obj, idx, new]
-			c.emit(bytecode.OP_STORE_LOCAL, int32(tmpIdx), 0)  // [new]
-			c.emit(bytecode.OP_STORE_LOCAL, int32(tmpOld), 0)  // []   (new now in $cv)
-			c.emit(bytecode.OP_LOAD_LOCAL, int32(tmpObj), 0)   // [obj]
-			c.emit(bytecode.OP_LOAD_LOCAL, int32(tmpIdx), 0)   // [obj, idx]
-			c.emit(bytecode.OP_LOAD_LOCAL, int32(tmpOld), 0)   // [obj, idx, new]
-			c.emit(bytecode.OP_SET_ELEMENT, 0, 0)              // [new]
+			c.emit(bytecode.OP_LOAD_LOCAL, int32(tmpVal), 0)
+			c.emit(bytecode.OP_SET_ELEMENT, 0, 0)
 			return
 		}
 
@@ -1868,27 +1945,18 @@ func (c *Compiler) compileAssignment(n *ast.AssignmentExpression) {
 			c.emitCompoundOp(n.Operator)
 			return
 		}
-		nameIdx = c.emitString(c.privateKey(propIdent.Name))
+		nameIdx := c.emitString(c.privateKey(propIdent.Name))
 
+		// The receiver is evaluated once and DUPed, so the stack-only form is
+		// correct even when the receiver is a call -- nothing is held in a slot
+		// across a function invocation.
 		c.compileExpression(member.Object)
-		c.emit(bytecode.OP_STORE_LOCAL, int32(tmpObj), 0)
-
-		// old = $co.p
-		c.emit(bytecode.OP_LOAD_LOCAL, int32(tmpObj), 0)
+		c.emit(bytecode.OP_DUP, 0, 0)
 		ic := c.allocICSlot()
 		c.emitWithIC(bytecode.OP_GET_PROPERTY, nameIdx, 0, ic)
-		c.emit(bytecode.OP_STORE_LOCAL, int32(tmpOld), 0)
-
-		// new = old op y
-		c.emit(bytecode.OP_LOAD_LOCAL, int32(tmpOld), 0)
 		c.compileExpression(n.Right)
 		c.emitCompoundOp(n.Operator)
-		c.emit(bytecode.OP_STORE_LOCAL, int32(tmpOld), 0) // [ ] new saved
-
-		// $co.p = new, leaving new as the expression value
-		c.emit(bytecode.OP_LOAD_LOCAL, int32(tmpObj), 0)
-		c.emit(bytecode.OP_LOAD_LOCAL, int32(tmpOld), 0)
-		c.emit(bytecode.OP_SET_PROPERTY, nameIdx, 0) // [new]
+		c.emit(bytecode.OP_SET_PROPERTY, nameIdx, 0)
 		return
 	}
 
@@ -1896,6 +1964,33 @@ func (c *Compiler) compileAssignment(n *ast.AssignmentExpression) {
 	c.compileExpression(n.Left)
 	c.compileExpression(n.Right)
 	c.emitCompoundOp(n.Operator)
+}
+
+// declareScratch allocates a compiler-internal local slot in the enclosing
+// FUNCTION scope and returns its index.
+//
+// Scope.declare numbers slots relative to its own NextSlot, so a scratch slot
+// requested from inside a block can land on a number that an enclosing
+// function's real variable already uses -- the two then silently share storage.
+// Hoisting the declaration to the function scope (and syncing every scope in
+// between, exactly like declareVar does) keeps the slots disjoint.
+func (c *Compiler) declareScratch(name string) int {
+	fnScope := c.currentScope()
+	for fnScope.Parent != nil && !fnScope.IsFunction {
+		fnScope = fnScope.Parent
+	}
+	if slot, ok := fnScope.Names[name]; ok {
+		return slot
+	}
+	slot := fnScope.NextSlot
+	fnScope.Names[name] = slot
+	fnScope.NextSlot++
+	for sc := c.currentScope(); sc != nil && sc != fnScope; sc = sc.Parent {
+		if sc.NextSlot < fnScope.NextSlot {
+			sc.NextSlot = fnScope.NextSlot
+		}
+	}
+	return slot
 }
 
 // emitCompoundOp emits the arithmetic opcode for a compound assignment; the
@@ -2460,6 +2555,12 @@ func (c *Compiler) compileFunctionExpression(n *ast.FunctionExpression) {
 		c.emit(bytecode.OP_REST_COLLECT, int32(restSlot), 0)
 	}
 	c.hoistFunctionDeclarations(n.Body.Body)
+	// `var` must be hoisted here too. Function expressions (and therefore
+	// IIFEs) previously skipped this, so a nested function compiled before
+	// the enclosing vars were declared and resolved them as globals:
+	//   (function(){ var calls=0; function g(){calls++} g(); return calls })()
+	// returned 0 instead of 1.
+	c.hoistVarDeclarations(n.Body.Body)
 	c.boundFnStack = append(c.boundFnStack, make(map[*ast.FunctionDeclaration]bool))
 	for _, stmt := range n.Body.Body {
 		if fd, ok := stmt.(*ast.FunctionDeclaration); ok && fd.Name != nil {

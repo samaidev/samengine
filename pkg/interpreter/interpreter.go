@@ -3444,6 +3444,21 @@ func (i *Interpreter) execute() (value.Value, error) {
 					pat = pat[1:lastSlash]
 					reObj.Properties["source"] = value.String(pat)
 					reObj.Properties["flags"] = value.String(flags)
+					// Per-flag accessors are part of the RegExp API surface:
+					// /x/g.global, /x/i.ignoreCase, ... previously came out
+					// undefined because only source/flags were set here.
+					for prop, flagCh := range map[string]byte{
+						"global":       'g',
+						"ignoreCase":   'i',
+						"multiline":    'm',
+						"dotAll":       's',
+						"unicode":      'u',
+						"sticky":       'y',
+						"hasIndices":   'd',
+					} {
+						reObj.Properties[prop] = value.Bool(strings.IndexByte(flags, flagCh) >= 0)
+					}
+					reObj.Properties["lastIndex"] = value.Number(0)
 				}
 			}
 			// Convert JS regex to Go regex

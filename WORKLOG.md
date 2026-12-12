@@ -1,5 +1,51 @@
 # SamEngine — 开发日志
 
+## 2026-12-12 会话（静默错误专项：闭包 / 复合赋值 / 正则标志）
+
+### 结论：差分用例 362/362 与 Node v20 完全一致（0 differ），web 侧确认零差异
+
+本轮继续以 Node 为 oracle 做差分，专门挖「不报错、只算错」的静默 bug。
+用例池从 304 扩到 362，新增约 60 条，分三组：
+
+- 复合赋值：`op=` 全部 12 种运算符 × 属性 / 元素 / 嵌套 / 副作用求值次数
+- 字符串边界：以 `/` 开头的字面量、`/` 前缀、空串、多字节、转义
+- 正则边界：`source` / `flags` / 各标志属性 / `lastIndex` / 分组
+
+### 修复清单（三个都是静默错值，不抛异常）
+
+| 问题 | 现象 | 根因 | 修复位置 |
+|---|---|---|---|
+| **嵌套函数看不见外层 `var`** | `(function(){var calls=0;function g(){calls++}g();g();return calls})()` 返回 `0`（Node 为 `2`） | 函数体里只预置了**函数声明**，没有预置 `var`。嵌套函数 `g` 先被编译，此时外层的 `var calls` 还没 `declare`，`g` 内把它解析成了**全局变量**。字节码证据：`OP_INC_GLOBAL_POST` / `OP_LOAD_GLOBAL` | `pkg/compiler/compiler.go`：新增 `hoistVarDeclarations` / `walkVarDeclarations` / `walkVarStmt`；`compileFunctionDeclaration` 与 `compileFunctionExpression` **两处都要调用** |
+| 成员复合赋值**完全不写回** | `o.n += 2`、`a[0] += 10` 静默 no-op | 复合赋值收尾的存储分支只处理 `*ast.Identifier`，`MemberExpression` 进不去 | `pkg/compiler/compiler.go` `compileAssignment`：新增成员路径；`o.p op= y` 走**纯栈方案**（`DUP` + `GET_PROPERTY` + op + `SET_PROPERTY`，接收者只求值一次，不跨调用持槽）；`a[i] op= y` 用 `declareScratch` 三槽 |
+| 正则**标志属性缺失** | `/x/g.global`、`/x/i.ignoreCase` 返回 `undefined`（`.flags` 正常） | `OP_NEW_REGEX` 只设 `source` / `flags` | `pkg/interpreter/interpreter.go`：按位补 `global` / `ignoreCase` / `multiline` / `dotAll` / `unicode` / `sticky` / `hasIndices` + `lastIndex = 0` |
+
+### 关键坑（下一轮别再踩）
+
+1. **`currentScope().declare()` 按 scope 独立编号**。在块作用域里为临时槽取号，会与
+   外层函数的用户变量**撞号**（实测 `calls` 与 `$co` 都拿到 slot 3），赋值直接把计数器冲掉。
+   临时槽必须走 `declareScratch()`（提升到**函数作用域**并同步中间 scope 的 `NextSlot`）。
+2. **只修补一条编译路径无效**。IIFE 走 `compileFunctionExpression`，给
+   `compileFunctionDeclaration` 加 hoisting 完全不生效——这正是闭包 bug 首次"修了却没修好"的原因。
+3. **`hoistVarDeclarations` 的落点**：在 `pushScope(true)` **之后**调用是正确的，
+   当前 scope 就是该函数体自己的帧；若在之前调用会落到父帧上，同样错。
+4. AST 字段名：`BlockStatement.Body`（**不是** Statements）、`SwitchCase.Consequent`、
+   `LabeledStatement.Body`；`for-of` 复用 `ForInStatement`（`IsOf` 区分），**没有** `ForOfStatement`。
+5. `value` 包构造器只有 `value.Bool` / `value.Number`，**没有** `value.Boolean` / `value.Int`。
+
+### 验证状态
+
+```
+go build ./...        RC=0
+go vet ./...          RC=0
+go test ./...         RC=0（全绿）
+pkg/vm CA_RC=0 / VM_RC=0
+cmd/zdiff             362 match / 0 differ / 0 skipped   ← 与 Node 完全一致（304 → 362）
+```
+
+新增回归测试 `pkg/vm/regress_silent_test.go`，把上述三类 bug 逐条钉住：
+`TestClosureSeesEnclosingVar`（5 例）、`TestMemberCompoundAssign`（9 例 + 2 条求值次数断言）、
+`TestRegExpFlagProperties`（9 条布尔 + lastIndex / flags / source）。
+
 ## 2026-12-11 会话（差分驱动修复）
 
 ### 结论：差分用例 304/304 与 Node v20 完全一致（0 differ）

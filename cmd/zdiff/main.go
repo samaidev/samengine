@@ -296,6 +296,78 @@ var snippets = []string{
 	`Number.MAX_VALUE>1e308`,
 	`Number.isInteger(1.0)`,
 	`(1.2345).toFixed(2)`,
+
+	// ---------------------------------------------------------------
+	// Compound assignment. This entire family was a silent no-op for
+	// member targets until it was fixed; these cases pin the behaviour
+	// down so it cannot regress quietly again.
+	// ---------------------------------------------------------------
+	`(function(){var o={n:1};o.n+=2;return o.n})()`,
+	`(function(){var o={n:10};o.n-=4;return o.n})()`,
+	`(function(){var o={n:3};o.n*=4;return o.n})()`,
+	`(function(){var o={n:20};o.n/=5;return o.n})()`,
+	`(function(){var o={n:17};o.n%=5;return o.n})()`,
+	`(function(){var o={n:2};o.n**=10;return o.n})()`,
+	`(function(){var o={n:12};o.n&=10;return o.n})()`,
+	`(function(){var o={n:12};o.n|=3;return o.n})()`,
+	`(function(){var o={n:12};o.n^=10;return o.n})()`,
+	`(function(){var o={n:3};o.n<<=2;return o.n})()`,
+	`(function(){var o={n:12};o.n>>=2;return o.n})()`,
+	`(function(){var o={n:-1};o.n>>>=28;return o.n})()`,
+	`(function(){var a=[1,2,3];a[0]+=10;return a[0]})()`,
+	`(function(){var a=[1];var i=0;a[i]+=5;return a[0]})()`,
+	`(function(){var s="a";s+="b";return s})()`,
+	`(function(){var o={s:"a"};o.s+="b";return o.s})()`,
+	`(function(){var o={};o.n+=1;return String(o.n)})()`,
+	`(function(){var o={n:1};var r=(o.n+=2);return r+","+o.n})()`,
+	`(function(){var o={n:1};o.n+=1;o.n+=1;o.n+=1;return o.n})()`,
+	`(function(){var o={sum:0};for(var i=1;i<=4;i++)o.sum+=i;return o.sum})()`,
+	`(function(){var st=0;var o={set n(v){st=v},get n(){return st}};o.n=10;o.n+=5;return st+","+o.n})()`,
+	`(function(){var o={n:5};o.n%=3;return o.n})()`,
+	`(function(){var a=[10,20];a[1]-=5;return a[1]})()`,
+	`(function(){var o={a:{b:1}};o.a.b+=9;return o.a.b})()`,
+	`(function(){var a=[[1]];a[0][0]+=4;return a[0][0]})()`,
+	`(function(){var o={n:"5"};o.n+=1;return o.n})()`,
+	`(function(){var o={n:1};o.n+=null;return o.n})()`,
+	`(function(){var o={n:1};o.n+=undefined;return String(o.n)})()`,
+	`(function(){var calls=0;var t={n:5};function g(){calls++;return t}g().n+=1;return calls+","+t.n})()`,
+
+	// ---------------------------------------------------------------
+	// String literals that begin with a slash. These used to be
+	// compiled to RegExp objects, so typeof lied and length was
+	// undefined. Both sides must agree on the plain string.
+	// ---------------------------------------------------------------
+	`typeof "/"`,
+	`("/").length`,
+	`"a"+"/"+"b"`,
+	`"/"`,
+	`"/abc"`,
+	`"abc/"`,
+	`"//"`,
+	`"/usr/local/bin"`,
+	`JSON.stringify("/")`,
+	`"/".repeat(3)`,
+	`String("/".charCodeAt(0))`,
+	`["/","x"].join(",")`,
+	`"/" === "/"`,
+	`"a/b".split("/").join("|")`,
+	`"/" + "/" + "/"`,
+	`typeof "/x/"`,
+	`("/x/").length`,
+	`"/a/".indexOf("/")`,
+
+	// real regex literals must still be regexes
+	`typeof /abc/`,
+	`/abc/.test("xabcx")`,
+	`/^a+$/.source`,
+	`/abc/gi.flags`,
+	`"a1b2".replace(/\d/g,"#")`,
+	`"abc".match(/b/)[0]`,
+	`/a(b)c/.exec("abc")[1]`,
+	`/(a)(b)/.exec("ab").length`,
+	`"a.b".replace(/\./g,"-")`,
+	`/x/g.global`,
+	`/x/i.ignoreCase`,
 }
 
 func nodeEval(src string) (string, error) {
