@@ -1439,20 +1439,25 @@ func (c *Compiler) compileClass(n *ast.ClassDeclaration) {
 	c.superSlot = prevSuperSlot
 }
 
+// compileTemplateLiteral builds the string left to right with `+`, which is
+// only correct if the left operand is a string: `1 + 2` is 3 while `"1" + 2`
+// is "12". The old version pushed the first expression bare, so a template
+// that STARTS with an interpolation (`` `${1}${2}` ``) computed a numeric sum.
+// Seeding the chain with an empty string makes every subsequent `+` a
+// concatenation, and `"" + x` also performs the correct ToPrimitive (arrays
+// stringify, symbols throw) on the interpolated value.
 func (c *Compiler) compileTemplateLiteral(n *ast.TemplateLiteral) {
-	first := true
+	c.emit(bytecode.OP_PUSH_STRING, c.emitString(""), 0)
 	for i, quasi := range n.Quasis {
 		if quasi.Cooked != "" {
 			c.emit(bytecode.OP_PUSH_STRING, c.emitString(quasi.Cooked), 0)
-			if !first { c.emit(bytecode.OP_ADD, 0, 0) }
-			first = false
+			c.emit(bytecode.OP_ADD, 0, 0)
 		}
 		if i < len(n.Expressions) {
 			c.compileExpression(n.Expressions[i])
-			if !first { c.emit(bytecode.OP_ADD, 0, 0) } else { first = false }
+			c.emit(bytecode.OP_ADD, 0, 0)
 		}
 	}
-	if first { c.emit(bytecode.OP_PUSH_STRING, c.emitString(""), 0) }
 }
 
 // --- Expression compilation ---

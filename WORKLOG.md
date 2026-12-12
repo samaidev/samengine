@@ -1,5 +1,101 @@
 # SamEngine 工作日志
 
+## 2026-12-12（第二轮）— RegExp / Unicode / 冻结对象：zdiff 差异 21 → 0
+
+差分用例池从 392 条扩到 **505 条**（新增复合赋值求值次数、字符串边界、正则状态
+三组），一口气暴露 21 个真实差异。全部修完后 **505 match / 0 differ / 0 skipped**。
+
+### 1. RegExp `lastIndex` 从不更新（7 例）
+
+`/a/g` 的 `test`/`exec` 完全不改 `lastIndex`，`while (r.test(s))` 直接死循环。
+`pkg/runtime/runtime.go` 新增 `regexSearch` 闭包统一处理 global/sticky 的起点
+选择与结果回写；`test`/`exec` 都改为走它。
+
+配套修复：`lastIndex` 的写入原本全部落在 `o.Properties` map 上，而权威值在
+slot 表，读回来的是旧值。**5 处全部改为 `o.Set(...)`。**
+
+### 2. `m`/`s`/`i` 标志没进 `regexp.Compile`（4 例）
+
+`/^a$/m` 等同 `/^a$/`，`/./s` 匹配不了换行。修法：编译前把这些标志折成内联
+开关 `(?s)` / `(?m)` / `(?i)` 拼到模式前面。
+
+### 3. `new RegExp` 构造器不存在
+
+`r.RegExp` 只是裸 Object。改为 `value.NewObject()` + `IsCallable=true` +
+`.Native=func`（照 `r.Array` 的模式）。构造出的实例原本没有 `test`/`exec`，
+因为 `buildRegExp` 没设 `Prototype`；加 `proto *value.Object` 参数，并用可变的
+`var regExpProtoRef *value.Object` 做延迟绑定（构造器在 proto 建成之前就要注册）。
+
+### 4. 未匹配的可选组返回 `""`（应 `undefined`）
+
+`/a(b)?/.exec("a")[1]` 得 `""`。Go 的 `FindStringSubmatch` 用空串表示「未参与匹配」，
+无法与真正的空捕获区分。改用 `FindStringSubmatchIndex`，`-1,-1` 记为哨兵
+`"\x00<undefined>"`，exec 组装结果时转成 `value.Undefined()`。
+
+### 5. `(?<name>)` 编译失败、`match.groups` 缺失
+
+RE2 要 `(?P<name>)`。新增 `translateJSRegex` / `jsRegexToGo` 做翻译，**跳过
+`(?<=` / `(?<!`**（那是 lookbehind，改写会毁掉语义）。exec 里用
+`re.SubexpNames()` 构建 `groups` 对象。
+
+### 6. `new RegExp("/")` 的 source 未转义
+
+应得 `"\\/"`，新增 `escapeRegexSource`。
+
+### 7. `"ß".toUpperCase()` 得 `ß`（应 `SS`）
+
+`strings.ToUpper` 没有 1:many 展开。新增 `value.ToUpperCaseJS` /
+`value.ToLowerCaseJS`，内置 16 条展开（ß→SS、ﬁ→FI、İ→i̇ …）。
+
+**坑中坑**：`pkg/interpreter` 里还有一条 `String.prototype` 的**内联快速路径**，
+它直接用 `strings.ToUpper`，与 `pkg/runtime` 的 proto 方法各写一份、互相漂移。
+两处现已统一委托到 `pkg/value`，只保留一份实现。
+
+### 8. `normalize` 返回 `undefined`
+
+字符串快速路径的 `switch` 没有 `normalize` 分支，于是落到 `default` 返回
+`undefined`。本想让它回落到 `String.prototype`，但 `Object.keys(String.prototype)`
+不列出 `normalize`，一次 `Properties` 直接查也查不到 —— 最终把 `normalize` 加进
+快速路径的 case 列表直接内联实现。
+
+NFC/NFD/NFKC/NFKD 一律返回原串：引擎没有 Unicode 组合表，已组合文本是 NFC 的
+不动点，直接返回比抛错或乱改更接近正确。**已知偏差**：`"cafe\u0301".normalize("NFC").length`
+得 5，Node 为 4（需要真实的组合表才能修）。
+
+### 9. `\1` 反向引用（最后一个差异）
+
+RE2 根本不支持反向引用，`regexp.Compile` 直接失败。
+
+实现方式：把 `\N` 替换成 `(?:.*)` 让模式能编译，**再用 wildcard 匹配的结果反查
+各捕获组的实际文本**，把这些文本转义后内联回模式，重新编译并重新匹配 ——
+展开版才有精确的边界与精确的捕获。
+
+为什么不能省掉第二步：贪婪 `.*` 会把 `/(\w)\1/.exec("aabb")[0]` 撑成 `"aabb"`，
+惰性 `.*?` 又会缩成 `"a"`，两者都不等于正确的 `"aa"`。只有「展开后重跑」才准。
+
+正则字面量走的是 `OP_NEW_REGEX`（不是 `buildRegExp`），两处都要接；
+另外 `regexSearch` 开头从 `__regex__` 取不到就返回 false，所以那里补了
+「按 `__source__` 现场编译并回填缓存」的兜底。
+
+### 10. 冻结对象被融合写入穿透（frozen）
+
+`Object.freeze({n:1}); o.n += 1` 得 `2`，应 `1`。融合 opcode 的 IC 快路径直接写
+`o.Slots[slot]`，绕过了 `Set` 的可扩展性检查。加 `if !o.Extensible` 守卫，
+改走 `Set`（sloppy 静默、strict 抛错，语义由 `Set` 负责）。
+
+### 验证
+
+```
+go build ./...            RC=0
+go vet ./...              RC=0
+go test ./pkg/...         all ok（0 FAIL）
+cmd/zdiff                 505 match, 0 differ, 0 skipped
+```
+
+新增 `pkg/vm/regress_test.go`：9 个测试函数，覆盖反向引用、大小写展开、
+normalize、`+` 不误拼接、模板字符串相邻插值、冻结对象、lastIndex、正则标志。
+# SamEngine 工作日志
+
 ## 2026-12-12 — `o.n += k` 常量化融合 + `+` 运算符 ToPrimitive 修复
 
 ### 1. 新增 `OP_{ADD,SUB,MUL}_PROP_IMM` 融合指令

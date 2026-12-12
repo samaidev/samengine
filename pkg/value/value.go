@@ -5,6 +5,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 // Type represents the JavaScript type of a value.
@@ -1259,3 +1260,57 @@ func (o *Object) AllProperties() map[string]Value {
 // MarkSlotsOnly tells the object that its slots are authoritative and that
 // Properties/PropertyOrder have not been filled in yet.
 func (o *Object) MarkSlotsOnly() { o.slotsOnly = true }
+
+// upperExpand holds the 1:many case expansions from the Unicode tables that a
+// rune-by-rune ToUpper cannot express.
+var upperExpand = map[rune]string{
+	'\u00df':   "SS",
+	'\ufb00':   "FF",
+	'\ufb01':   "FI",
+	'\ufb02':   "FL",
+	'\ufb03':   "FFI",
+	'\ufb04':   "FFL",
+	'\ufb05':   "ST",
+	'\ufb06':   "ST",
+	'\u0149':   "\u02bcN",
+	'\u01f0':   "J\u030c",
+	'\u1e96':   "H\u0331",
+	'\u1e97':   "T\u0308",
+	'\u1e98':   "W\u030a",
+	'\u1e99':   "Y\u030a",
+	'\u1e9a':   "A\u02be",
+	'\u0587':   "\u0535\u0552",
+}
+
+var lowerExpand = map[rune]string{
+	'\u0130': "i\u0307",
+}
+
+// ToUpperCaseJS applies the Unicode uppercase mapping including the 1:many
+// expansions (ß -> SS) that strings.ToUpper leaves alone.
+func ToUpperCaseJS(s string) string {
+	var b strings.Builder
+	b.Grow(len(s) + 4)
+	for _, r := range s {
+		if exp, ok := upperExpand[r]; ok {
+			b.WriteString(exp)
+			continue
+		}
+		b.WriteRune(unicode.ToUpper(r))
+	}
+	return b.String()
+}
+
+// ToLowerCaseJS is the mirror image, needed for U+0130.
+func ToLowerCaseJS(s string) string {
+	var b strings.Builder
+	b.Grow(len(s) + 4)
+	for _, r := range s {
+		if exp, ok := lowerExpand[r]; ok {
+			b.WriteString(exp)
+			continue
+		}
+		b.WriteRune(unicode.ToLower(r))
+	}
+	return b.String()
+}

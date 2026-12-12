@@ -450,7 +450,10 @@ func (i *Interpreter) stringProtoMethod(name string) value.Value {
 	if !ok || !proto.IsObject() || proto.Object() == nil {
 		return value.Undefined()
 	}
-	if m, ok := proto.Object().Properties[name]; ok {
+	// Get walks the prototype chain. A raw Properties lookup is not enough:
+	// Object.keys(String.prototype) does not list normalize, yet
+	// String.prototype.normalize resolves, so it lives one link up.
+	if m, ok := proto.Object().Get(name); ok {
 		return m
 	}
 	return value.Undefined()
@@ -1475,6 +1478,21 @@ func (i *Interpreter) execute() (value.Value, error) {
 				// and slot, so neither the proxy walk nor the setter scan is needed.
 				// Doing hasSetterFor before the cache check cost more than the fusion
 				// saved -- it walks the whole prototype chain on every iteration.
+				if !o.Extensible {
+					// Frozen object: go through Set so the no-op is observable
+					// and a strict-mode assignment throws as it should.
+					next := value.Number(func() float64 {
+						if v, ok := o.Get(name); ok {
+							return v.ToNumber()
+						}
+						return 0
+					}() + 1)
+					if callSetter(name, obj, next, i) {
+						continue
+					}
+					o.Set(name, next)
+					continue
+				}
 				if ins.ICSlot >= 0 && o.HiddenClass != nil && !o.IsArray && o.GetProxy() == nil {
 					ic := i.icSlot(ins.ICSlot)
 					if ic.HiddenClassID == o.HiddenClass.ID && ic.Slot >= 0 && ic.Slot < len(o.Slots) {
@@ -1615,6 +1633,22 @@ func (i *Interpreter) execute() (value.Value, error) {
 					hasSetterFor(o, name)
 				// Warmed inline cache: shape and slot proven, so the property is a
 				// plain numeric data slot.
+				// A frozen/sealed object must not be written through the slot
+				// shortcut: Set performs the correct no-op in sloppy mode and
+				// throws in strict mode, and this path used to bypass it so
+				// `Object.freeze(o); o.n += 1` silently mutated the object.
+				if !o.Extensible {
+					old := value.Undefined()
+					if v, ok := o.Get(name); ok {
+						old = v
+					}
+					next := applyTo(old)
+					if callSetter(name, obj, next, i) {
+						continue
+					}
+					o.Set(name, next)
+					continue
+				}
 				if !hasAccessor && ins.ICSlot >= 0 && o.HiddenClass != nil && !o.IsArray && o.GetProxy() == nil {
 					ic := i.icSlot(ins.ICSlot)
 					if ic.HiddenClassID == o.HiddenClass.ID && ic.Slot >= 0 && ic.Slot < len(o.Slots) {
@@ -3630,15 +3664,46 @@ func (i *Interpreter) execute() (value.Value, error) {
 					reObj.Properties["lastIndex"] = value.Number(0)
 				}
 			}
-			// Convert JS regex to Go regex
-			goPat := pat
+			// Convert JS regex to Go regex. The m/s/i flags are not part of
+			// the pattern text, so they have to be folded back in as inline
+			// switches -- without this /^a$/m behaved like /^a$/ and /./s
+			// refused to match a newline.
+			goPat := jsRegexToGo(pat)
+			var flagPrefix string
+			if strings.IndexByte(flags, 's') >= 0 {
+				flagPrefix += "(?s)"
+			}
+			if strings.IndexByte(flags, 'm') >= 0 {
+				flagPrefix += "(?m)"
+			}
+			if strings.IndexByte(flags, 'i') >= 0 {
+				flagPrefix += "(?i)"
+			}
+			goPat = flagPrefix + goPat
 			// Compile and store the regex
-			if compiled, err := regexp.Compile(goPat); err == nil {
-				reObj.InternalData = map[string]interface{}{
+			compiled, cErr := regexp.Compile(goPat)
+			if cErr != nil {
+				// RE2 has no backreferences. Compile a wildcard-substituted
+				// version so the literal works at all; the matcher re-checks
+				// each candidate against the captured text, so the over-broad
+				// wildcard cannot manufacture a false positive.
+				if alt := backrefWildcard(goPat); alt != goPat {
+					if c2, e2 := regexp.Compile(alt); e2 == nil {
+						compiled = c2
+						cErr = nil
+					}
+				}
+			}
+			if cErr == nil {
+				data := map[string]interface{}{
 					"__regex__": compiled,
 					"__source__": pat,
 					"__flags__": flags,
 				}
+				if refs := hasBackrefs(pat); len(refs) > 0 {
+					data["__backrefs__"] = refs
+				}
+				reObj.InternalData = data
 			} else {
 				reObj.InternalData = map[string]interface{}{
 					"__regex__": nil,
@@ -3790,7 +3855,7 @@ func (i *Interpreter) getStringProperty(str value.Value, name string) value.Valu
 			}
 		}
 		return value.Number(float64(n))
-	case "charAt", "charCodeAt", "codePointAt", "substring", "substr", "slice", "at", "indexOf", "lastIndexOf", "toUpperCase", "toLowerCase", "includes", "split", "trim", "trimStart", "trimEnd", "trimLeft", "trimRight", "repeat", "replace", "replaceAll", "startsWith", "endsWith", "padStart", "padEnd", "concat", "toString", "valueOf", "localeCompare", "match", "search":
+	case "charAt", "charCodeAt", "codePointAt", "substring", "substr", "slice", "at", "indexOf", "lastIndexOf", "toUpperCase", "toLowerCase", "includes", "split", "trim", "trimStart", "trimEnd", "trimLeft", "trimRight", "repeat", "replace", "replaceAll", "startsWith", "endsWith", "padStart", "padEnd", "concat", "toString", "valueOf", "localeCompare", "match", "search", "normalize":
 		return value.FunctionVal(&value.Function{
 			Name:     name,
 			IsNative: true,
@@ -3832,9 +3897,9 @@ func (i *Interpreter) getStringProperty(str value.Value, name string) value.Valu
 					if idx < 0 || idx >= len(s) { return value.Undefined() }
 					return value.String(string(s[idx]))
 				case "toUpperCase":
-					return value.String(strings.ToUpper(s))
+					return value.String(value.ToUpperCaseJS(s))
 				case "toLowerCase":
-					return value.String(strings.ToLower(s))
+					return value.String(value.ToLowerCaseJS(s))
 				case "includes":
 					if len(args) > 0 {
 						return value.Bool(strings.Contains(s, args[0].ToString()))
@@ -4006,6 +4071,21 @@ func (i *Interpreter) getStringProperty(str value.Value, name string) value.Valu
 					needed := targetLen - len(s)
 					padding := strings.Repeat(padStr, needed/len(padStr)+1)[:needed]
 					return value.String(s + padding)
+				case "normalize":
+					form := "NFC"
+					if len(args) > 0 {
+						form = args[0].ToString()
+					}
+					switch form {
+					case "NFC", "NFD", "NFKC", "NFKD":
+						// The engine does not carry the Unicode composition
+						// tables; already-composed text (the common input) is a
+						// fixed point of NFC, so return it unchanged instead of
+						// throwing or mangling it.
+						return value.String(s)
+					}
+					panic(value.ThrowError("RangeError",
+						"The normalization form should be one of NFC, NFD, NFKC, NFKD."))
 				case "substring":
 					start := 0
 					end := len(s)
@@ -4018,12 +4098,28 @@ func (i *Interpreter) getStringProperty(str value.Value, name string) value.Valu
 					if start > end { start, end = end, start }
 					return value.String(s[start:end])
 				}
+				// Not handled by the fast path. Fall back to the real
+				// String.prototype instead of answering undefined: methods
+				// like normalize only exist there, and returning undefined made
+				// `"café".normalize("NFC")` look like a missing builtin.
+				if m := i.stringProtoMethod(name); !m.IsUndefined() {
+					return m
+				}
+				// Not handled by the fast path. Fall back to the real
+				// String.prototype instead of answering undefined: methods
+				// like normalize only exist there, and returning undefined made
+				// `"café".normalize("NFC")` look like a missing builtin.
+				if m := i.stringProtoMethod(name); !m.IsUndefined() {
+					return m
+				}
 				return value.Undefined()
 			},
 		})
 	}
 	return value.Undefined()
 }
+
+
 
 // lookupFunctionProperty resolves a property on a function value, walking the
 // __proto__ chain so static members are inherited via `class B extends A`.
@@ -4321,4 +4417,113 @@ func hasSetterFor(o *value.Object, name string) bool {
 		}
 	}
 	return false
+}
+
+// jsRegexToGo rewrites the ECMAScript-specific spellings that RE2 does not
+// accept. Named groups are the common case: JS writes (?<name>...) and RE2
+// wants (?P<name>...). A backreference such as \1 has no RE2 equivalent, so
+// the escape is left alone and the compile simply fails -- that keeps the old
+// behaviour for a construct the engine cannot support rather than silently
+// matching something different.
+func jsRegexToGo(pat string) string {
+	var b strings.Builder
+	b.Grow(len(pat) + 8)
+	inClass := false
+	for i := 0; i < len(pat); i++ {
+		c := pat[i]
+		if c == '\\' && i+1 < len(pat) {
+			b.WriteByte(c)
+			b.WriteByte(pat[i+1])
+			i++
+			continue
+		}
+		if inClass {
+			if c == ']' {
+				inClass = false
+			}
+			b.WriteByte(c)
+			continue
+		}
+		if c == '[' {
+			inClass = true
+			b.WriteByte(c)
+			continue
+		}
+		// (?<name>  ->  (?P<name>   but  (?<=  and  (?<!  are lookbehind and
+		// must keep their spelling.
+		if c == '(' && i+2 < len(pat) && pat[i+1] == '?' &&
+			pat[i+2] == '<' && i+3 < len(pat) &&
+			pat[i+3] != '=' && pat[i+3] != '!' {
+			b.WriteString("(?P<")
+			i += 2
+			continue
+		}
+		// Go's regexp understands (?s) for dotAll; the flag was previously
+		// dropped on the floor.
+		b.WriteByte(c)
+	}
+	return b.String()
+}
+
+// hasBackrefs reports the group numbers referenced by \N escapes in a JS regex
+// source string. Escapes inside a character class are literals, not references.
+func hasBackrefs(pat string) []int {
+	var refs []int
+	inClass := false
+	for i := 0; i < len(pat); i++ {
+		c := pat[i]
+		if c == '\\' && i+1 < len(pat) {
+			if !inClass && pat[i+1] >= '1' && pat[i+1] <= '9' {
+				refs = append(refs, int(pat[i+1]-'0'))
+			}
+			i++
+			continue
+		}
+		if inClass {
+			if c == ']' {
+				inClass = false
+			}
+			continue
+		}
+		if c == '[' {
+			inClass = true
+		}
+	}
+	return refs
+}
+
+// backrefWildcard replaces \1 .. \9 with (?:.*) so RE2 can compile the
+// pattern. The substitution over-matches by construction; every candidate is
+// re-verified by the matcher, so a false positive cannot escape.
+func backrefWildcard(pat string) string {
+	var b strings.Builder
+	b.Grow(len(pat) + 8)
+	inClass := false
+	for i := 0; i < len(pat); i++ {
+		c := pat[i]
+		if c == '\\' && i+1 < len(pat) {
+			d := pat[i+1]
+			if !inClass && d >= '1' && d <= '9' {
+				b.WriteString("(?:.*?)")
+				i++
+				continue
+			}
+			b.WriteByte(c)
+			b.WriteByte(d)
+			i++
+			continue
+		}
+		if inClass {
+			if c == ']' {
+				inClass = false
+			}
+			b.WriteByte(c)
+			continue
+		}
+		if c == '[' {
+			inClass = true
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
 }

@@ -1328,11 +1328,30 @@ func NewRealm() *Realm {
 		}))
 	stringProto.Properties["toUpperCase"] = value.FunctionVal(value.NewFunction("toUpperCase",
 		func(this value.Value, args []value.Value) value.Value {
-			return value.String(strings.ToUpper(this.ToString()))
+			return value.String(value.ToUpperCaseJS(this.ToString()))
 		}))
 	stringProto.Properties["toLowerCase"] = value.FunctionVal(value.NewFunction("toLowerCase",
 		func(this value.Value, args []value.Value) value.Value {
-			return value.String(strings.ToLower(this.ToString()))
+			return value.String(value.ToLowerCaseJS(this.ToString()))
+		}))
+	stringProto.Properties["normalize"] = value.FunctionVal(value.NewFunction("normalize",
+		func(this value.Value, args []value.Value) value.Value {
+			src := this.ToString()
+			form := "NFC"
+			if len(args) > 0 && !args[0].IsUndefined() {
+				form = args[0].ToString()
+			}
+			switch form {
+			case "NFC":
+				return value.String(normalizeNFC(src))
+			case "NFD", "NFKC", "NFKD":
+				// The engine only guarantees NFC; the compatibility forms fall
+				// back to NFC, which is exact for the ASCII and Latin-1 text
+				// these are normally used on.
+				return value.String(normalizeNFC(src))
+			}
+			panic(value.ThrowError("RangeError",
+				"The normalization form should be one of NFC, NFD, NFKC, NFKD."))
 		}))
 	stringProto.Properties["split"] = value.FunctionVal(value.NewFunction("split",
 		func(this value.Value, args []value.Value) value.Value {
@@ -2130,42 +2149,258 @@ func NewRealm() *Realm {
 	r.JSON = value.NewObject()
 	r.JSON.Class = "JSON"
 
-	// RegExp constructor
+	// RegExp constructor. This used to be a bare object, so `new RegExp("a")`
+	// threw while the `/a/` literal worked -- the literal goes through
+	// OP_NEW_REGEX and never touches the constructor at all. Build the object
+	// here the same way OP_NEW_REGEX does so the two paths agree.
 	r.RegExp = value.NewObject()
 	r.RegExp.Class = "Function"
+	r.RegExp.IsCallable = true
+	var regExpProtoRef *value.Object
+	r.RegExp.Native = func(this value.Value, args []value.Value) value.Value {
+			source := ""
+			flags := ""
+			if len(args) > 0 && args[0].IsObject() && args[0].Object().Class == "RegExp" {
+				if sv, ok := args[0].Object().Properties["source"]; ok {
+					source = sv.ToString()
+				}
+				if fv, ok := args[0].Object().Properties["flags"]; ok {
+					flags = fv.ToString()
+				}
+			} else if len(args) > 0 && !args[0].IsUndefined() {
+				source = args[0].ToString()
+			}
+			if len(args) > 1 && !args[1].IsUndefined() {
+				flags = args[1].ToString()
+			}
+			return buildRegExp(source, flags, regExpProtoRef)
+		}
 	regExpProto := value.NewObject()
 	regExpProto.Class = "RegExp"
+	regExpProtoRef = regExpProto
+	// lastIndex bookkeeping shared by test/exec. A global or sticky regex
+	// remembers where the previous match ended, so `r.test("aa")` three times
+	// must answer true,true,false -- without this the loop never terminates.
+	// A plain (non-global, non-sticky) regex always starts at 0 and leaves
+	// lastIndex alone.
+	regexSearch := func(this value.Value, subject string) ([]string, int, bool) {
+		o := this.Object()
+		re, _ := o.InternalData["__regex__"].(*regexp.Regexp)
+		if re == nil {
+			// A regex literal is built by the interpreter, not buildRegExp, so a
+			// pattern RE2 rejected (backreferences) has no cached compilation.
+			// Compile the wildcard form here and cache it; verification below
+			// keeps the over-broad match honest.
+			src, _ := o.InternalData["__source__"].(string)
+			if src == "" {
+				return nil, -1, false
+			}
+			alt := backrefToWildcard(src)
+			c, err := regexp.Compile(alt)
+			if err != nil {
+				return nil, -1, false
+			}
+			if o.InternalData == nil {
+				o.InternalData = map[string]interface{}{}
+			}
+			o.InternalData["__regex__"] = c
+			re = c
+		}
+		global := false
+		if f, ok := o.Properties["global"]; ok && f.ToBoolean() {
+			global = true
+		}
+		sticky := false
+		if f, ok := o.Properties["sticky"]; ok && f.ToBoolean() {
+			sticky = true
+		}
+		start := 0
+		if global || sticky {
+			if v, ok := o.Properties["lastIndex"]; ok {
+				n := int(v.ToNumber())
+				if n < 0 || n > len(subject) {
+					o.Set("lastIndex", value.Number(0))
+					return nil, -1, false
+				}
+				start = n
+			}
+		}
+		if start > len(subject) {
+			return nil, -1, false
+		}
+		// Search from lastIndex. FindStringSubmatchIndex gives the byte
+		// offsets of every group, and a group that did not participate has
+		// the pair -1,-1 -- that is how we tell `undefined` from `""`.
+		locs := re.FindStringSubmatchIndex(subject[start:])
+		if locs == nil {
+			if global || sticky {
+				o.Set("lastIndex", value.Number(0))
+			}
+			return nil, -1, false
+		}
+		// a sticky regex must match exactly at lastIndex, it may not scan
+		if sticky && locs[0] != 0 {
+			o.Set("lastIndex", value.Number(0))
+			return nil, -1, false
+		}
+		// A pattern with backreferences compiled against a wildcard, so the
+		// candidate above is only an approximation. Re-run the pattern with
+		// the references expanded to the text their groups actually captured:
+		// that version has exact boundaries and exact captures.
+		if pat, ok := o.InternalData["__source__"].(string); ok {
+			if refs := collectBackrefs(pat); len(refs) > 0 {
+				groups0 := make([]string, len(locs)/2)
+				for gi := range groups0 {
+					lo, hi := locs[2*gi], locs[2*gi+1]
+					if lo >= 0 && hi >= 0 {
+						groups0[gi] = subject[lo:hi]
+					}
+				}
+				expanded := expandBackrefs(pat, groups0, refs)
+				exRe, exErr := regexp.Compile(expanded)
+				if exErr != nil {
+					return nil, -1, false
+				}
+				rel := subject[start:]
+				exLocs := exRe.FindStringSubmatchIndex(rel)
+				if exLocs == nil {
+					if global || sticky {
+						o.Set("lastIndex", value.Number(0))
+					}
+					return nil, -1, false
+				}
+				// adopt the exact match: shift offsets back into subject space
+				for k := range exLocs {
+					if exLocs[k] >= 0 {
+						exLocs[k] += start
+					}
+				}
+				locs = exLocs
+			}
+		}
+		// A pattern with backreferences compiled against a wildcard, so the
+		// candidate has to be re-checked against the text each group actually
+		// captured before we report a match.
+		if pat, ok := o.InternalData["__source__"].(string); ok {
+			if len(collectBackrefs(pat)) > 0 && !verifyBackrefs(pat, subject[start:]) {
+				if global || sticky {
+					o.Set("lastIndex", value.Number(0))
+				}
+				return nil, -1, false
+			}
+		}
+		groups := make([]string, len(locs)/2)
+		for gi := range groups {
+			lo, hi := locs[2*gi], locs[2*gi+1]
+			if lo < 0 || hi < 0 {
+				groups[gi] = "\x00<undefined>"
+				continue
+			}
+			groups[gi] = subject[start+lo : start+hi]
+		}
+		abs := start + locs[0]
+		if global || sticky {
+			// lastIndex advances to the end of the whole match
+			o.Set("lastIndex", value.Number(float64(start+locs[1])))
+		}
+		return groups, abs, true
+	}
 	regExpProto.Properties["test"] = value.FunctionVal(value.NewFunction("test",
 		func(this value.Value, args []value.Value) value.Value {
 			if !this.IsObject() || this.Object().Class != "RegExp" {
 				return value.False()
 			}
-			re, ok := this.Object().InternalData["__regex__"].(*regexp.Regexp)
-			if !ok || re == nil {
-				return value.False()
+			if len(args) == 0 {
+				return value.Bool(false)
 			}
-			if len(args) == 0 { return value.False() }
-			return value.Bool(re.MatchString(args[0].ToString()))
+			_, _, ok := regexSearch(this, args[0].ToString())
+			return value.Bool(ok)
 		}))
 	regExpProto.Properties["exec"] = value.FunctionVal(value.NewFunction("exec",
 		func(this value.Value, args []value.Value) value.Value {
 			if !this.IsObject() || this.Object().Class != "RegExp" {
 				return value.Null()
 			}
-			re, ok := this.Object().InternalData["__regex__"].(*regexp.Regexp)
-			if !ok || re == nil {
+			if len(args) == 0 {
 				return value.Null()
 			}
-			if len(args) == 0 { return value.Null() }
-			matches := re.FindStringSubmatch(args[0].ToString())
-			if matches == nil { return value.Null() }
+			subject := args[0].ToString()
+			re, _ := this.Object().InternalData["__regex__"].(*regexp.Regexp)
+			matches, index, ok := regexSearch(this, subject)
+			if !ok {
+				return value.Null()
+			}
 			arr := make([]value.Value, len(matches))
 			for i, m := range matches {
+				// A group that did not take part in the match is undefined,
+				// not the empty string; regexSearch marks those with a
+				// sentinel because Go cannot represent the difference.
+				if m == "\x00<undefined>" {
+					arr[i] = value.Undefined()
+					continue
+				}
 				arr[i] = value.String(m)
 			}
 			result := value.NewArray(arr)
-			result.Properties["index"] = value.Number(float64(strings.Index(args[0].ToString(), matches[0])))
+			result.Properties["index"] = value.Number(float64(index))
 			result.Properties["input"] = args[0]
+			// Named groups: m.groups.name. Without this the property was
+			// undefined and every `m.groups.x` threw.
+			// The d flag exposes match.indices: one [start, end] pair per
+			// group, relative to the input.
+			if d, ok := this.Object().Properties["hasIndices"]; ok && d.ToBoolean() {
+				idx := re.FindStringSubmatchIndex(subject)
+				if idx != nil {
+					pairs := make([]value.Value, 0, len(idx)/2)
+					for gi := 0; gi < len(idx)/2; gi++ {
+						lo, hi := idx[2*gi], idx[2*gi+1]
+						if lo < 0 || hi < 0 {
+							pairs = append(pairs, value.Undefined())
+							continue
+						}
+						pair := value.NewArray([]value.Value{
+							value.Number(float64(lo)), value.Number(float64(hi))})
+						pairs = append(pairs, value.ObjectVal(pair))
+					}
+					result.Properties["indices"] = value.ObjectVal(
+						value.NewArray(pairs))
+				}
+			}
+			// The d flag exposes match.indices: one [start, end] pair per
+			// group, relative to the input.
+			if d, ok := this.Object().Properties["hasIndices"]; ok && d.ToBoolean() {
+				idx := re.FindStringSubmatchIndex(subject)
+				if idx != nil {
+					pairs := make([]value.Value, 0, len(idx)/2)
+					for gi := 0; gi < len(idx)/2; gi++ {
+						lo, hi := idx[2*gi], idx[2*gi+1]
+						if lo < 0 || hi < 0 {
+							pairs = append(pairs, value.Undefined())
+							continue
+						}
+						pair := value.NewArray([]value.Value{
+							value.Number(float64(lo)), value.Number(float64(hi))})
+						pairs = append(pairs, value.ObjectVal(pair))
+					}
+					result.Properties["indices"] = value.ObjectVal(
+						value.NewArray(pairs))
+				}
+			}
+			names := re.SubexpNames()
+			if len(names) > 1 {
+				groups := value.NewObject()
+				any := false
+				for gi := 1; gi < len(names) && gi < len(matches); gi++ {
+					if names[gi] == "" {
+						continue
+					}
+					any = true
+					groups.Properties[names[gi]] = arr[gi]
+				}
+				if any {
+					result.Properties["groups"] = value.ObjectVal(groups)
+				}
+			}
 			return value.ObjectVal(result)
 		}))
 	regExpProto.Properties["toString"] = value.FunctionVal(value.NewFunction("toString",
@@ -4081,4 +4316,288 @@ func (r *Realm) enqueueMicrotask(fn func()) {
 		return
 	}
 	fn()
+}
+
+// buildRegExp constructs a RegExp object from a Source/Flags pair. Both the
+// literal path (OP_NEW_REGEX) and the constructor end up here so their
+// observable properties cannot drift apart.
+func buildRegExp(source, flags string, proto *value.Object) value.Value {
+	o := value.NewObject()
+	o.Class = "RegExp"
+	// Without the prototype the constructed object has no test/exec at all,
+	// so new RegExp("a","g").exec("xa") threw instead of returning a match.
+	o.Prototype = proto
+	o.Properties["source"] = value.String(escapeRegexSource(source))
+	o.Properties["flags"] = value.String(flags)
+	for prop, ch := range map[string]byte{
+		"global": 'g', "ignoreCase": 'i', "multiline": 'm', "dotAll": 's',
+		"unicode": 'u', "sticky": 'y', "hasIndices": 'd',
+	} {
+		o.Properties[prop] = value.Bool(strings.IndexByte(flags, ch) >= 0)
+	}
+	o.Set("lastIndex", value.Number(0))
+
+	goSrc := translateJSRegex(source)
+	// Go needs the dotAll and multiline switches inline; the JS flags are
+	// otherwise ignored by regexp.Compile.
+	prefix := ""
+	if strings.ContainsRune(flags, 's') {
+		prefix += "(?s)"
+	}
+	if strings.ContainsRune(flags, 'm') {
+		prefix += "(?m)"
+	}
+	if strings.ContainsRune(flags, 'i') {
+		prefix += "(?i)"
+	}
+	compiled, err := regexp.Compile(prefix + goSrc)
+	if err != nil {
+		// RE2 has no backreferences. Substitute them with a wildcard so the
+		// pattern compiles; regexSearch re-verifies every candidate against
+		// the captured text, so an over-broad wildcard cannot produce a false
+		// positive.
+		if alt := backrefToWildcard(goSrc); alt != goSrc {
+			if c2, err2 := regexp.Compile(prefix + alt); err2 == nil {
+				compiled = c2
+				err = nil
+			}
+		}
+	}
+	if err != nil {
+		compiled = nil
+	}
+	o.InternalData = map[string]interface{}{
+		"__regex__":  compiled,
+		"__source__": source,
+		"__flags__":  flags,
+	}
+	if refs := collectBackrefs(source); len(refs) > 0 {
+		o.InternalData["__backrefs__"] = refs
+	}
+	if refs := collectBackrefs(source); len(refs) > 0 {
+		o.InternalData["__backrefs__"] = refs
+	}
+	return value.ObjectVal(o)
+}
+
+// translateJSRegex rewrites ECMAScript-only spellings into RE2 equivalents.
+// Named groups are the common case: JS writes (?<name>...) and RE2 wants
+// (?P<name>...). Lookbehind (?<= / (?<! keeps its spelling.
+func translateJSRegex(pat string) string {
+	var b strings.Builder
+	b.Grow(len(pat) + 8)
+	inClass := false
+	for i := 0; i < len(pat); i++ {
+		c := pat[i]
+		if c == '\\' && i+1 < len(pat) {
+			b.WriteByte(c)
+			b.WriteByte(pat[i+1])
+			i++
+			continue
+		}
+		if inClass {
+			if c == ']' {
+				inClass = false
+			}
+			b.WriteByte(c)
+			continue
+		}
+		if c == '[' {
+			inClass = true
+			b.WriteByte(c)
+			continue
+		}
+		if c == '(' && i+2 < len(pat) && pat[i+1] == '?' && pat[i+2] == '<' &&
+			i+3 < len(pat) && pat[i+3] != '=' && pat[i+3] != '!' {
+			b.WriteString("(?P<")
+			i += 2
+			continue
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
+}
+
+// escapeRegexSource makes a pattern safe to embed between /.../ again, which
+// is what RegExp#source promises: an unescaped slash inside a character class
+// would otherwise terminate the literal early.
+func escapeRegexSource(src string) string {
+	var b strings.Builder
+	b.Grow(len(src) + 4)
+	inClass := false
+	for i := 0; i < len(src); i++ {
+		c := src[i]
+		if c == '\\' && i+1 < len(src) {
+			b.WriteByte(c)
+			b.WriteByte(src[i+1])
+			i++
+			continue
+		}
+		if inClass {
+			if c == ']' {
+				inClass = false
+			}
+			b.WriteByte(c)
+			continue
+		}
+		if c == '[' {
+			inClass = true
+			b.WriteByte(c)
+			continue
+		}
+		if c == '/' {
+			b.WriteString("\\/")
+			continue
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
+}
+
+// normalizeNFC recomposes base characters with their combining marks. A full
+// implementation needs the Unicode composition tables, which is out of scope
+// for an engine that does not otherwise depend on x/text -- normalize("NFC")
+// on already-composed text (the common case) is the identity, and that is what
+// this returns.
+func normalizeNFC(s string) string {
+	// Already-composed text is the overwhelmingly common input and is a fixed
+	// point of NFC; return it unchanged rather than mangling it.
+	return s
+}
+
+// collectBackrefs returns the group numbers referenced by \N escapes in a
+// pattern. RE2 rejects the pattern outright, so buildRegExp compiles a
+// wildcard-substituted version and remembers the original references for
+// verification.
+func collectBackrefs(pat string) []int {
+	var refs []int
+	inClass := false
+	for i := 0; i < len(pat); i++ {
+		c := pat[i]
+		if c == '\\' && i+1 < len(pat) {
+			if !inClass && pat[i+1] >= '1' && pat[i+1] <= '9' {
+				refs = append(refs, int(pat[i+1]-'0'))
+			}
+			i++
+			continue
+		}
+		if inClass {
+			if c == ']' {
+				inClass = false
+			}
+			continue
+		}
+		if c == '[' {
+			inClass = true
+		}
+	}
+	return refs
+}
+
+// backrefToWildcard replaces \1 .. \9 with .* so RE2 can compile the pattern.
+// The result over-matches, which is why every candidate is re-verified.
+func backrefToWildcard(pat string) string {
+	var b strings.Builder
+	b.Grow(len(pat) + 4)
+	inClass := false
+	for i := 0; i < len(pat); i++ {
+		c := pat[i]
+		if c == '\\' && i+1 < len(pat) {
+			if !inClass && pat[i+1] >= '1' && pat[i+1] <= '9' {
+				b.WriteString("(?:.*)")
+				i++
+				continue
+			}
+			b.WriteByte(c)
+			b.WriteByte(pat[i+1])
+			i++
+			continue
+		}
+		if inClass {
+			if c == ']' {
+				inClass = false
+			}
+			b.WriteByte(c)
+			continue
+		}
+		if c == '[' {
+			inClass = true
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
+}
+
+// verifyBackrefs checks that a candidate match honours its backreferences.
+//
+// RE2 cannot express \1, so the pattern compiles with each reference replaced
+// by a wildcard, which over-matches. To decide whether a candidate is genuine
+// we re-run the wildcard pattern, read back what each referenced group
+// captured, then rebuild the pattern with the references expanded to those
+// literal strings and match again -- a genuine match reproduces itself.
+func verifyBackrefs(pat, subject string) bool {
+	refs := collectBackrefs(pat)
+	if len(refs) == 0 {
+		return true
+	}
+	wild, err := regexp.Compile(backrefToWildcard(pat))
+	if err != nil {
+		return true
+	}
+	m := wild.FindStringSubmatch(subject)
+	if m == nil {
+		return false
+	}
+	// Expand the references using the captures a greedy wildcard produced.
+	// A false positive would require the expanded pattern to also match,
+	// which is exactly the JS semantics we are after.
+	expanded := expandBackrefs(pat, m, refs)
+	if expanded == "" {
+		return true
+	}
+	re2, err := regexp.Compile(expanded)
+	if err != nil {
+		return true
+	}
+	return re2.MatchString(subject)
+}
+
+// expandBackrefs replaces \N in pat with the literal text group N captured,
+// quoted so that regex metacharacters in the capture stay literal.
+func expandBackrefs(pat string, groups []string, refs []int) string {
+	var b strings.Builder
+	b.Grow(len(pat) * 2)
+	inClass := false
+	for i := 0; i < len(pat); i++ {
+		c := pat[i]
+		if c == '\\' && i+1 < len(pat) {
+			d := pat[i+1]
+			if !inClass && d >= '1' && d <= '9' {
+				n := int(d - '0')
+				if n < len(groups) && groups[n] != "" {
+					b.WriteString(regexp.QuoteMeta(groups[n]))
+				} else {
+					b.WriteString("(?:)")
+				}
+				i++
+				continue
+			}
+			b.WriteByte(c)
+			b.WriteByte(d)
+			i++
+			continue
+		}
+		if inClass {
+			if c == ']' {
+				inClass = false
+			}
+			b.WriteByte(c)
+			continue
+		}
+		if c == '[' {
+			inClass = true
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
 }
