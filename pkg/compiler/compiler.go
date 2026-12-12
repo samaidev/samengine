@@ -4,6 +4,7 @@ import (
 	"strconv"
 	"fmt"
 	"math"
+	"strings"
 
 	"github.com/samaidev/samengine/pkg/ast"
 	"github.com/samaidev/samengine/pkg/bytecode"
@@ -39,6 +40,21 @@ type Compiler struct {
 	// clobber the parent's value. The id is baked into the property key.
 	classSeq int
 	classID  int
+
+	// superName is the local-variable name that holds THIS class's parent
+	// constructor. It must be unique per class: Scope.declare() dedupes by
+	// name, so two `class ... extends ...` declarations in the same scope
+	// used to share one slot and each overwrote the other's parent. A method
+	// closure inside the first class then saw the second class's parent and
+	// `super.m()` recursed into itself forever.
+	superName string
+
+	// inStaticMethod is set while a `static` method body is being compiled so
+	// that `super.x` resolves against the parent CONSTRUCTOR. Static inheritance
+	// is B.__proto__ = A, so reading A.prototype there is wrong: it yielded
+	// undefined and made `static s(){ return super.s() + 'B' }` return
+	// "undefinedB" instead of "AB".
+	inStaticMethod bool
 }
 
 // Scope tracks variable bindings in a lexical scope.
@@ -382,6 +398,14 @@ func (c *Compiler) compileVariableDeclaration(n *ast.VariableDeclaration) {
 			if d.Init != nil {
 				c.compileExpression(d.Init)
 				c.emit(bytecode.OP_STORE_LOCAL, int32(slot), 0)
+			} else if n.Kind != "var" {
+				// `let a;` / `const a` have no initialiser but the declaration
+				// still completes the binding: the name becomes undefined, it does
+				// not stay in its temporal dead zone. The slot was seeded with the
+				// TDZ sentinel by hoistLexicalDeclarations, so it has to be
+				// overwritten here or every later read throws ReferenceError.
+				c.emit(bytecode.OP_PUSH_UNDEFINED, 0, 0)
+				c.emit(bytecode.OP_STORE_LOCAL, int32(slot), 0)
 			}
 		} else {
 			// Destructuring pattern
@@ -453,6 +477,14 @@ func (c *Compiler) walkVarDeclarations(stmts []ast.Statement) {
 	for _, stmt := range stmts {
 		switch s := stmt.(type) {
 		case *ast.VariableDeclaration:
+			// Only `var` is function-scoped. Declaring a let/const name here
+			// hoisted it into the surrounding function scope, which both put it
+			// outside its block and made hoistLexicalDeclarations skip it (the
+			// name already existed, so no TDZ sentinel was seeded) — that is why
+			// `var r = typeof L; let L = 1` read undefined instead of throwing.
+			if s.Kind != "var" {
+				continue
+			}
 			for _, d := range s.Declarations {
 				if ident, ok := d.Name.(*ast.Identifier); ok {
 					c.currentScope().declareVar(ident.Name)
@@ -585,6 +617,10 @@ func (c *Compiler) compileFunctionDeclaration(n *ast.FunctionDeclaration) {
 	// Every `var` in the body needs a slot before any statement (or nested
 	// function body) is compiled; see hoistVarDeclarations.
 	c.hoistVarDeclarations(n.Body.Body)
+	// Function-body let / const / class are in their dead zone until the
+	// declaration runs, so a reference on an earlier line throws instead of
+	// reading undefined (or leaking to an outer binding of the same name).
+	c.hoistLexicalDeclarations(n.Body.Body)
 	// Bind every hoisted declaration before the first statement runs, so
 	// calling a function above its declaration works (JS semantics).
 	c.boundFnStack = append(c.boundFnStack, make(map[*ast.FunctionDeclaration]bool))
@@ -626,7 +662,116 @@ func (c *Compiler) compileFunctionDeclaration(n *ast.FunctionDeclaration) {
 // never consumed and leak stack slots, which made later ADD/MUL opcodes read
 // stale numbers (inc()+inc() evaluated to 4 instead of 3). The final statement
 // keeps its value because `Compile` uses it as the script result.
+// hoistLexicalDeclarations reserves a slot for every let / const / class
+// declared directly in stmts and seeds each one with the temporal-dead-zone
+// sentinel.
+//
+// JavaScript hoists these bindings to the top of their block, but leaves them
+// uninitialised until control reaches the declaration. Reading one before that
+// point throws ReferenceError rather than yielding undefined, and that window
+// is observable:
+//
+//	typeof C            // ReferenceError, not "undefined"
+//	class C {}
+//
+// Seeding the slot up front is what creates the window: OP_STORE_LOCAL in
+// compileVariableDeclaration / compileClass later overwrites the sentinel with
+// the real value. Reads are checked in the interpreter (OP_LOAD_LOCAL /
+// OP_LOAD_UPVALUE), which is also where a shadowed outer binding is caught —
+// the inner slot exists from the top of the block, so the name resolves to the
+// sentinel instead of falling through to the enclosing scope.
+//
+// Only direct children are scanned: a nested block declares into its own scope
+// and runs this same prologue there.
+func (c *Compiler) hoistLexicalDeclarations(stmts []ast.Statement) {
+	for _, stmt := range stmts {
+		switch n := stmt.(type) {
+		case *ast.VariableDeclaration:
+			if n.Kind != "let" && n.Kind != "const" {
+				continue
+			}
+			for _, d := range n.Declarations {
+				ident, ok := d.Name.(*ast.Identifier)
+				if !ok {
+					// Destructuring patterns bind several names; collect them
+					// from the pattern so they are in the dead zone too.
+					for _, name := range patternBindingNames(d.Name) {
+						c.seedTDZ(name)
+					}
+					continue
+				}
+				c.seedTDZ(ident.Name)
+			}
+		case *ast.ClassDeclaration:
+			if n.Name != nil {
+				c.seedTDZ(n.Name.Name)
+			}
+		}
+	}
+}
+
+// seedTDZ declares name in the current scope and initialises its slot with the
+// sentinel. An already-declared name (a duplicate declaration, or a slot
+// reserved by compileClass) keeps its slot; re-seeding it would be harmless but
+// pointless once the class prologue has run.
+func (c *Compiler) seedTDZ(name string) {
+	if name == "" {
+		return
+	}
+	scope := c.currentScope()
+	if _, exists := scope.Names[name]; exists {
+		return
+	}
+	slot := scope.declare(name)
+	if c.fn.LocalNames == nil {
+		c.fn.LocalNames = make(map[int]string)
+	}
+	if _, ok := c.fn.LocalNames[slot]; !ok {
+		c.fn.LocalNames[slot] = name
+	}
+	c.emit(bytecode.OP_PUSH_TDZ, 0, 0)
+	c.emit(bytecode.OP_STORE_LOCAL, int32(slot), 0)
+}
+
+// patternBindingNames walks a binding pattern and returns every identifier it
+// binds, so `let {a, b: [c]} = o` puts a, b and c in the dead zone.
+func patternBindingNames(expr ast.Expression) []string {
+	var out []string
+	var walk func(ast.Expression)
+	walk = func(e ast.Expression) {
+		switch n := e.(type) {
+		case *ast.Identifier:
+			out = append(out, n.Name)
+		case *ast.ObjectPattern:
+			for _, prop := range n.Properties {
+				if prop.Value != nil {
+					walk(prop.Value)
+				}
+			}
+			if n.Rest != nil {
+				walk(n.Rest)
+			}
+		case *ast.ArrayPattern:
+			for _, el := range n.Elements {
+				if el != nil {
+					walk(el)
+				}
+			}
+			if n.Rest != nil {
+				walk(n.Rest)
+			}
+		}
+	}
+	walk(expr)
+	return out
+}
+
+
 func (c *Compiler) compileBodyStatements(stmts []ast.Statement) {
+	// Lexical declarations must be in their dead zone before any statement of
+	// this block is compiled, so a preceding reference resolves to the sentinel
+	// instead of leaking to an outer binding or the global object.
+	c.hoistLexicalDeclarations(stmts)
 	c.compileStatementsPop(stmts, len(stmts)-1)
 }
 
@@ -1203,22 +1348,40 @@ func (c *Compiler) compileSwitch(n *ast.SwitchStatement) {
 }
 
 func (c *Compiler) compileClassExpr(n *ast.ClassExpression) {
-	// Compile as class declaration, then load the result back onto the stack
+	// A named class expression binds its own name INSIDE the class body only:
+	//
+	//   var C = class Inner { who() { return typeof Inner; } };
+	//   new C().who()   // "function"
+	//   typeof Inner    // "undefined"  <- the name must not leak out
+	//
+	// Compiling it as a declaration (the old approach) put the binding in the
+	// ENCLOSING scope, which inverted both halves: the name leaked outside and
+	// the methods, whose own scope is pushed by compileClass, resolved it to
+	// undefined.
+	//
+	// A dedicated pushed scope plus SelfSlot reproduces the spec behaviour and
+	// mirrors how function expressions already handle their own name.
+	if n.Name == nil {
+		c.compileClass(&ast.ClassDeclaration{
+			Name:       nil,
+			SuperClass: n.SuperClass,
+			Body:       n.Body,
+		})
+		if slot, ok := c.currentScope().resolve("__anon_class__"); ok {
+			c.emit(bytecode.OP_LOAD_LOCAL, int32(slot), 0)
+		}
+		return
+	}
+	c.pushScope(false)
 	c.compileClass(&ast.ClassDeclaration{
 		Name:       n.Name,
 		SuperClass: n.SuperClass,
 		Body:       n.Body,
 	})
-	// compileClass stores the class in a local slot; reload it onto the stack
-	if n.Name != nil {
-		if slot, ok := c.currentScope().resolve(n.Name.Name); ok {
-			c.emit(bytecode.OP_LOAD_LOCAL, int32(slot), 0)
-		}
-	} else {
-		if slot, ok := c.currentScope().resolve("__anon_class__"); ok {
-			c.emit(bytecode.OP_LOAD_LOCAL, int32(slot), 0)
-		}
+	if slot, ok := c.currentScope().resolve(n.Name.Name); ok {
+		c.emit(bytecode.OP_LOAD_LOCAL, int32(slot), 0)
 	}
+	c.popScope()
 }
 
 func (c *Compiler) compileClass(n *ast.ClassDeclaration) {
@@ -1228,19 +1391,46 @@ func (c *Compiler) compileClass(n *ast.ClassDeclaration) {
 	c.classID = c.classSeq
 	defer func() { c.classID = prevClassID }()
 
-	// Handle extends: compile super class and store in a slot
+	// Handle extends: compile super class and store in a slot.
+	//
+	// The binding name is made unique per class (__super__<id>) so that
+	// Scope.declare's by-name dedup cannot alias this class's parent with
+	// another class's parent declared in the same enclosing scope. Sharing
+	// one slot made `class C extends B` overwrite the slot that B's methods
+	// had captured, so B.m's `super.m()` resolved to B.m and recursed
+	// forever (observed as a hang, exit code 124).
 	prevSuperSlot := c.superSlot
+	prevSuperName := c.superName
 	if n.SuperClass != nil {
 		c.compileExpression(n.SuperClass)
-		c.superSlot = c.currentScope().declare("__super__")
+		c.superName = "__super__" + strconv.Itoa(c.classID)
+		c.superSlot = c.currentScope().declare(c.superName)
 		c.emit(bytecode.OP_STORE_LOCAL, int32(c.superSlot), 0)
 	}
+	defer func() { c.superName = prevSuperName }()
 	className := ""
 	if n.Name != nil {
 		className = n.Name.Name
 	}
 	subFn := bytecode.NewFunction(className, 0)
 	subFn.SelfSlot = -1
+
+	// Reserve the class-name slot BEFORE compiling any method body.
+	//
+	// Method bodies are compiled inside the constructor's function scope, which
+	// is nested in this one, so a method that mentions the class's own name (a
+	// named class expression such as `var C = class Inner { m(){ return typeof
+	// Inner } }`, or any recursive reference) resolves it as an upvalue of this
+	// scope. Declaring the slot only at the END of compileClass — after the
+	// methods were already emitted — made that lookup fail at method-compile
+	// time, so the reference compiled to undefined and the name additionally
+	// leaked into the enclosing scope.
+	classSlot := -1
+	if n.Name != nil {
+		classSlot = c.currentScope().declare(n.Name.Name)
+	} else {
+		classSlot = c.currentScope().declare("__anon_class__")
+	}
 	// Class bodies are always strict, and a class constructor can only be
 	// invoked with new: these two facts are what make `class{}()` a TypeError
 	// and keep `this` undefined instead of leaking the global object.
@@ -1258,8 +1448,8 @@ func (c *Compiler) compileClass(n *ast.ClassDeclaration) {
 	// function boundary, so we capture it as an upvalue and copy it into a
 	// real local slot of this function.
 	if n.SuperClass != nil {
-		if uvIdx, ok := c.currentScope().resolveUpvalue("__super__"); ok {
-			superLocal := c.currentScope().declare("__super__")
+		if uvIdx, ok := c.currentScope().resolveUpvalue(c.superName); ok {
+			superLocal := c.currentScope().declare(c.superName)
 			c.emit(bytecode.OP_LOAD_UPVALUE, int32(uvIdx), 0)
 			c.emit(bytecode.OP_STORE_LOCAL, int32(superLocal), 0)
 		}
@@ -1307,17 +1497,27 @@ func (c *Compiler) compileClass(n *ast.ClassDeclaration) {
 	}
 	if !hadCtor && n.SuperClass != nil {
 		// Default derived constructor: constructor(...args) { super(...args); }
-		// Stack layout for OP_CALL_METHOD: [this, fn, args...]
-		c.emit(bytecode.OP_PUSH_THIS, 0, 0) // this
-		if uvIdx, ok := c.currentScope().resolveUpvalue("__super__"); ok {
-			c.emit(bytecode.OP_LOAD_UPVALUE, int32(uvIdx), 0)
-		} else if slot, ok := c.currentScope().resolve("__super__"); ok {
-			c.emit(bytecode.OP_LOAD_LOCAL, int32(slot), 0)
-		} else {
-			c.emit(bytecode.OP_PUSH_UNDEFINED, 0, 0)
+		//
+		// It MUST forward the arguments it received: `new B(9)` with
+		// `class B extends A {}` has to reach A's constructor with 9, otherwise
+		// the instance is half-initialised (b.x === undefined).
+		//
+		// This used to emit OP_CALL_METHOD(-1), the spread form, which reads an
+		// explicit args array off the stack. The code declared a RestParamSlot
+		// and loaded it, but nothing in the VM ever populates RestParamSlot, so
+		// the parent was handed undefined. OP_SUPER_FORWARD instead forwards the
+		// CURRENT frame's argument vector verbatim, which is exactly the spec
+		// semantics and needs no rest support.
+		// The parent class already lives in a local of this constructor: the
+		// "capture the super class into the constructor scope" block above
+		// copied it there (superLocal) so that `super(...)` in a user-written
+		// constructor can reach it. Reuse that slot instead of inventing a new
+		// one, and never capture it as an upvalue — subFn's upvalue table is
+		// attached to the closure at the end of this function, and reading a
+		// stale index from it yielded undefined.
+		if slot, ok := c.currentScope().resolve(c.superName); ok {
+			c.emit(bytecode.OP_SUPER_FORWARD, int32(slot), 0)
 		}
-		c.emit(bytecode.OP_CALL_METHOD, 0, 0) // no args forwarded
-		c.emit(bytecode.OP_POP, 0, 0)
 	}
 	c.emit(bytecode.OP_PUSH_THIS, 0, 0) // return `this`
 	c.emit(bytecode.OP_RETURN, 0, 0)
@@ -1331,6 +1531,16 @@ func (c *Compiler) compileClass(n *ast.ClassDeclaration) {
 	c.emit(bytecode.OP_PUSH_FUNC, idx, 0)
 	c.emit(bytecode.OP_DUP, 0, 0)
 	c.emit(bytecode.OP_NEW_OBJECT, 0, 0)
+	// Declare the class-name slot BEFORE compiling any method body.
+	//
+	// A method that refers to its own class by name
+	// (`class Inner { who(){ return typeof Inner } }`) resolves Inner through
+	// the enclosing scope. Declaring it after the method loops -- which is
+	// where it used to happen -- meant the name did not exist yet while the
+	// bodies were compiled, so resolveUpvalue failed and the reference silently
+	// compiled to undefined.
+	slot := classSlot
+
 	// Set instance methods on the prototype object
 	for _, method := range n.Body.Methods {
 		if method.Kind == "constructor" || method.Static || method.Kind == "field" { continue }
@@ -1359,13 +1569,24 @@ func (c *Compiler) compileClass(n *ast.ClassDeclaration) {
 	protoIdx := c.emitString("prototype")
 	c.emit(bytecode.OP_SET_PROPERTY, protoIdx, 0)
 	c.emit(bytecode.OP_POP, 0, 0)
-	var slot int
-	if n.Name != nil {
-		slot = c.currentScope().declare(n.Name.Name)
-	} else {
-		slot = c.currentScope().declare("__anon_class__")
-	}
 	c.emit(bytecode.OP_STORE_LOCAL, int32(slot), 0)
+
+	// proto.constructor = <the class function>
+	//
+	// Every class prototype must carry a `constructor` own property pointing
+	// back at the class, otherwise `new C().constructor === C` is false and
+	// Object.getOwnPropertyNames(C.prototype) misses it. V8 makes it
+	// non-enumerable; OP_SET_PROPERTY stores it the same way the rest of this
+	// compiler stores methods, so pass == class is the property that matters.
+	//
+	// OP_SET_PROPERTY pops value first then obj, so the stack must read
+	// [proto, fn]. Load them in that order rather than relying on whatever
+	// happens to be sitting underneath.
+	c.emit(bytecode.OP_LOAD_LOCAL, int32(slot), 0) // class function
+	c.emit(bytecode.OP_GET_PROPERTY, protoIdx, 0)  // -> [proto]
+	c.emit(bytecode.OP_LOAD_LOCAL, int32(slot), 0) // -> [proto, fn]
+	c.emit(bytecode.OP_SET_PROPERTY, c.emitString("constructor"), 0)
+	c.emit(bytecode.OP_POP, 0, 0)
 	// If extends, set up prototype chain: B.prototype.__proto__ = A.prototype
 	if n.SuperClass != nil {
 		c.emit(bytecode.OP_LOAD_LOCAL, int32(slot), 0)
@@ -1402,7 +1623,10 @@ func (c *Compiler) compileClass(n *ast.ClassDeclaration) {
 		} else if method.Kind == "get" || method.Kind == "set" {
 			// Static accessor: static get x() / static set x(v)
 			c.emit(bytecode.OP_LOAD_LOCAL, int32(slot), 0)
+			prevStaticAcc := c.inStaticMethod
+			c.inStaticMethod = true
 			c.compileExpression(method.Value)
+			c.inStaticMethod = prevStaticAcc
 			if ident, ok := method.Key.(*ast.Identifier); ok {
 				nameIdx := c.emitString(c.privateKey(ident.Name))
 				if method.Kind == "get" {
@@ -1413,9 +1637,14 @@ func (c *Compiler) compileClass(n *ast.ClassDeclaration) {
 				c.emit(bytecode.OP_POP, 0, 0)
 			}
 		} else {
-			// Static method
+			// Static method.
+			// Mark the body as static so `super.x` inside it reads the parent
+			// constructor (B.__proto__ = A) rather than A.prototype.
 			c.emit(bytecode.OP_LOAD_LOCAL, int32(slot), 0)
+			prevStatic := c.inStaticMethod
+			c.inStaticMethod = true
 			c.compileExpression(method.Value)
+			c.inStaticMethod = prevStatic
 			if ident, ok := method.Key.(*ast.Identifier); ok {
 				nameIdx := c.emitString(c.privateKey(ident.Name))
 				ic3 := c.allocICSlot()
@@ -2079,9 +2308,9 @@ func (c *Compiler) compileCall(n *ast.CallExpression) {
 	// against the already-allocated `this`. Result is discarded (super() === this).
 	if _, isSuper := n.Callee.(*ast.SuperExpression); isSuper && c.superSlot >= 0 {
 		c.emit(bytecode.OP_PUSH_THIS, 0, 0) // [this]
-		if uvIdx, ok := c.currentScope().resolveUpvalue("__super__"); ok {
+		if uvIdx, ok := c.currentScope().resolveUpvalue(c.superName); ok {
 			c.emit(bytecode.OP_LOAD_UPVALUE, int32(uvIdx), 0) // [this, superCtor]
-		} else if slot, ok := c.currentScope().resolve("__super__"); ok {
+		} else if slot, ok := c.currentScope().resolve(c.superName); ok {
 			c.emit(bytecode.OP_LOAD_LOCAL, int32(slot), 0) // [this, superCtor]
 		} else {
 			c.emit(bytecode.OP_PUSH_UNDEFINED, 0, 0)
@@ -2135,17 +2364,27 @@ func (c *Compiler) compileCall(n *ast.CallExpression) {
 		}
 		// Check if this is a super.method() call
 		if _, isSuper := member.Object.(*ast.SuperExpression); isSuper && c.superSlot >= 0 {
-			// super.method(): push `this` as this binding, then get method from parent prototype
+			// super.method(): `this` is bound to the current receiver, and the
+			// method comes from the parent.
+			//
+			// Which "parent" depends on where we are:
+			//   instance method -> Parent.prototype   (B.prototype.__proto__ = A.prototype)
+			//   static method   -> Parent constructor (B.__proto__ = A)
+			// Reading .prototype unconditionally made `static s(){ return super.s() }`
+			// look for the method on the prototype object, where it does not exist,
+			// producing "undefinedB" instead of "AB".
 			// Stack layout for OP_CALL_METHOD: [this, method, args...]
 			c.emit(bytecode.OP_PUSH_THIS, 0, 0) // [this]
 			// __super__ is in an enclosing function scope, access via upvalue
-			if uvIdx, ok := c.currentScope().resolveUpvalue("__super__"); ok {
+			if uvIdx, ok := c.currentScope().resolveUpvalue(c.superName); ok {
 				c.emit(bytecode.OP_LOAD_UPVALUE, int32(uvIdx), 0) // [this, super]
 			} else {
 				c.emit(bytecode.OP_LOAD_LOCAL, int32(c.superSlot), 0) // [this, super]
 			}
-			protoStr := c.emitString("prototype")
-			c.emit(bytecode.OP_GET_PROPERTY, protoStr, 0) // [this, superProto]
+			if !c.inStaticMethod {
+				protoStr := c.emitString("prototype")
+				c.emit(bytecode.OP_GET_PROPERTY, protoStr, 0) // [this, superProto]
+			}
 			if member.Computed {
 				c.compileExpression(member.Property)
 				c.emit(bytecode.OP_GET_ELEMENT, 0, 0)
@@ -2389,6 +2628,17 @@ func (c *Compiler) compileNew(n *ast.NewExpression) {
 	}
 }
 
+// emitGetProp emits a property read. A private name (#x) goes through
+// OP_GET_PRIVATE so that reading it off a receiver of the wrong class throws
+// TypeError instead of yielding undefined — the brand check V8 performs.
+func (c *Compiler) emitGetProp(idx int32) {
+	if strings.HasPrefix(c.fn.Constants[idx].(string), value.PrivateKeyPrefix) {
+		c.emit(bytecode.OP_GET_PRIVATE, idx, 0)
+		return
+	}
+	c.emitWithIC(bytecode.OP_GET_PROPERTY, idx, 0, c.allocICSlot())
+}
+
 func (c *Compiler) compileMember(n *ast.MemberExpression) {
 	c.compileExpression(n.Object)
 	if n.Optional {
@@ -2411,8 +2661,7 @@ func (c *Compiler) compileMember(n *ast.MemberExpression) {
 		} else {
 			if ident, ok := n.Property.(*ast.Identifier); ok {
 				idx := c.emitString(c.privateKey(ident.Name))
-				icSlot := c.allocICSlot()
-				c.emitWithIC(bytecode.OP_GET_PROPERTY, idx, 0, icSlot)
+				c.emitGetProp(idx)
 			}
 		}
 		c.fn.Patch(endJump, int32(c.fn.CurrentPC()))
@@ -2423,8 +2672,7 @@ func (c *Compiler) compileMember(n *ast.MemberExpression) {
 		} else {
 			if ident, ok := n.Property.(*ast.Identifier); ok {
 				idx := c.emitString(c.privateKey(ident.Name))
-				icSlot := c.allocICSlot()
-				c.emitWithIC(bytecode.OP_GET_PROPERTY, idx, 0, icSlot)
+				c.emitGetProp(idx)
 			}
 		}
 	}
@@ -2598,6 +2846,8 @@ func (c *Compiler) compileFunctionExpression(n *ast.FunctionExpression) {
 	//   (function(){ var calls=0; function g(){calls++} g(); return calls })()
 	// returned 0 instead of 1.
 	c.hoistVarDeclarations(n.Body.Body)
+	// Same dead-zone prologue for function expressions / arrow bodies.
+	c.hoistLexicalDeclarations(n.Body.Body)
 	c.boundFnStack = append(c.boundFnStack, make(map[*ast.FunctionDeclaration]bool))
 	for _, stmt := range n.Body.Body {
 		if fd, ok := stmt.(*ast.FunctionDeclaration); ok && fd.Name != nil {

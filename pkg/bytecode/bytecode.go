@@ -227,6 +227,38 @@ const (
 	OP_ADD_PROP_IMM
 	OP_SUB_PROP_IMM
 	OP_MUL_PROP_IMM
+
+	// OP_SUPER_FORWARD calls this derived constructor's parent, forwarding the
+	// current frame's own arguments verbatim. Emitted only by an implicit
+	// derived constructor (class B extends A {}), which the spec defines as
+	// constructor(...args) { super(...args); }. It cannot use OP_CALL_METHOD -1:
+	// that form reads an explicit args array off the stack, so the parent ctor
+	// was handed undefined instead of the values passed to new.
+	// operand: local slot holding the parent constructor
+	OP_SUPER_FORWARD
+
+	// OP_GET_PRIVATE reads a private field with a brand check.
+	//
+	// Private fields are stored under a per-class mangled key
+	// (#<classID>:<name>), so an object that does not belong to the class
+	// simply has no such key. Plain OP_GET_PROPERTY therefore answered
+	// undefined, whereas the spec requires a TypeError ("Cannot read private
+	// member #x from an object whose class did not declare it") — that is the
+	// brand check, and it is what makes `other.#x` fail from a sibling
+	// instance. This opcode performs the read and throws when the key is
+	// absent. It pops [obj] and pushes the value.
+	// operand: property name index in the constant pool
+	OP_GET_PRIVATE
+
+	// OP_PUSH_TDZ pushes the temporal-dead-zone sentinel.
+	//
+	// Lexical declarations (let / const / class) are hoisted to the top of
+	// their block but stay uninitialised until the declaration is evaluated;
+	// reading one in that window is a ReferenceError. The compiler emits this
+	// opcode as the prologue initialiser for every such slot, and any read
+	// that finds the sentinel still in place raises the error.
+	// No operands.
+	OP_PUSH_TDZ
 )
 // OpcodeNames maps an opcode to its Go constant name. Disassemblers and
 // debugging output use it; the interpreter does not.
@@ -283,6 +315,7 @@ var OpcodeNames = [256]string{
 	OP_LOOP: "OP_LOOP",
 	OP_CALL: "OP_CALL",
 	OP_CALL_METHOD: "OP_CALL_METHOD",
+	OP_SUPER_FORWARD: "OP_SUPER_FORWARD",
 	OP_JUMP_IF_NOT_UNDEF: "OP_JUMP_IF_NOT_UNDEF",
 	OP_REST_COLLECT: "OP_REST_COLLECT",
 	OP_NEW: "OP_NEW",
@@ -291,6 +324,8 @@ var OpcodeNames = [256]string{
 	OP_NEW_OBJECT: "OP_NEW_OBJECT",
 	OP_NEW_ARRAY: "OP_NEW_ARRAY",
 	OP_GET_PROPERTY: "OP_GET_PROPERTY",
+	OP_GET_PRIVATE:  "OP_GET_PRIVATE",
+	OP_PUSH_TDZ:     "OP_PUSH_TDZ",
 	OP_SET_PROPERTY: "OP_SET_PROPERTY",
 	OP_INIT_PROP: "OP_INIT_PROP",
 	OP_GET_ELEMENT: "OP_GET_ELEMENT",
@@ -424,6 +459,7 @@ var opcodeNames = [...]string{
 	OP_LOOP:           "LOOP",
 	OP_CALL:            "CALL",
 	OP_CALL_METHOD:     "CALL_METHOD",
+	OP_SUPER_FORWARD: "SUPER_FORWARD",
 	OP_JUMP_IF_NOT_UNDEF: "JUMP_IF_NOT_UNDEF",
 	OP_REST_COLLECT:    "REST_COLLECT",
 	OP_NEW:             "NEW",
@@ -432,6 +468,8 @@ var opcodeNames = [...]string{
 	OP_NEW_OBJECT:     "NEW_OBJECT",
 	OP_NEW_ARRAY:      "NEW_ARRAY",
 	OP_GET_PROPERTY:   "GET_PROPERTY",
+	OP_GET_PRIVATE:    "GET_PRIVATE",
+	OP_PUSH_TDZ:       "PUSH_TDZ",
 	OP_SET_PROPERTY:   "SET_PROPERTY",
 	OP_INIT_PROP:      "INIT_PROP",
 	OP_GET_ELEMENT:    "GET_ELEMENT",
@@ -548,6 +586,10 @@ type Function struct {
 	Constants    []interface{} // float64, string, etc.
 	ParamCount   int
 	LocalCount   int
+	// LocalNames maps a local slot to its source name, used to build the
+	// reference error raised when a let/const/class binding is read inside its
+	// temporal dead zone ("Cannot access 'x' before initialization").
+	LocalNames   map[int]string
 	SelfSlot     int // slot for function name (for recursion), -1 if none
 	SuperSlot    int // slot holding the super class inside a derived constructor, -1 if none
 	IsArrow      bool // true for arrow functions

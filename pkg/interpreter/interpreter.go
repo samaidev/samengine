@@ -14,6 +14,38 @@ import (
 	"github.com/samaidev/samengine/pkg/value"
 )
 
+// throwTDZ raises the ReferenceError produced by reading a lexical binding
+// inside its temporal dead zone.
+//
+// let / const / class declarations are hoisted to the top of their block, but
+// they are uninitialised until the declaration is evaluated. Touching one in
+// that window is a ReferenceError ("Cannot access 'x' before initialization"),
+// not undefined — the difference is observable and V8 enforces it.
+func (i *Interpreter) throwTDZ(frame *Frame, slot int) {
+	name := ""
+	if frame != nil && frame.fn != nil && frame.fn.LocalNames != nil {
+		name = frame.fn.LocalNames[slot]
+	}
+	i.throwJS("ReferenceError", tdzMessage(name))
+}
+
+// throwTDZUpvalue is the closure-capture counterpart of throwTDZ: the binding
+// lives in an enclosing function's frame, so this frame has no name for it.
+func (i *Interpreter) throwTDZUpvalue(frame *Frame, idx int) {
+	name := ""
+	if frame != nil && frame.fn != nil && frame.fn.LocalNames != nil {
+		name = frame.fn.LocalNames[idx]
+	}
+	i.throwJS("ReferenceError", tdzMessage(name))
+}
+
+func tdzMessage(name string) string {
+	if name == "" {
+		return "Cannot access lexical declaration before initialization"
+	}
+	return "Cannot access '" + name + "' before initialization"
+}
+
 // numOf is ToNumber() with a fast path for values that are already numbers.
 // Anchoring arithmetic on this matters because ToNumber() is a switch over the
 // value tag: every loop iteration paid that dispatch even though essentially
@@ -155,6 +187,11 @@ type Frame struct {
 	upvBoxes   []*value.UpvalueBox
 	localBoxes map[int]*value.UpvalueBox
 	argCount   int
+	// callArgs holds the argument vector this frame was entered with. An
+	// implicit derived constructor has ParamCount 0, so its arguments never
+	// reach locals; OP_SUPER_FORWARD reads them from here instead of trying to
+	// recover them from the caller's stack.
+	callArgs []value.Value
 	// stackBase is the interpreter stack height of the caller at the moment
 	// this frame was entered. OP_RETURN restores i.sp to it so values pushed
 	// earlier in the caller's expression are preserved.
@@ -538,6 +575,7 @@ func (i *Interpreter) CallValue(fn value.Value, this value.Value, args ...value.
 			// inside a non-strict function sees undefined where V8 sees globalThis.
 			newFrame.thisVal = i.bindThis(bf, this)
 			newFrame.argCount = len(args)
+			newFrame.callArgs = args
 			for j := 0; j < bf.ParamCount && j < len(args); j++ {
 				newFrame.locals[j] = args[j]
 			}
@@ -772,6 +810,7 @@ func (i *Interpreter) acquireFrame(fn *bytecode.Function) *Frame {
 		f.upvBoxes = nil
 		f.localBoxes = nil
 		f.argCount = 0
+		f.callArgs = nil
 		f.stackBase = 0
 		if cap(f.locals) < fn.LocalCount {
 			f.locals = make([]value.Value, fn.LocalCount)
@@ -957,6 +996,8 @@ func (i *Interpreter) execute() (value.Value, error) {
 
 		switch ins.Op {
 		// --- Stack ---
+		case bytecode.OP_PUSH_TDZ:
+			i.push(value.TDZSentinel)
 		case bytecode.OP_PUSH_UNDEFINED:
 			i.push(value.Undefined())
 		case bytecode.OP_PUSH_NULL:
@@ -1041,11 +1082,19 @@ func (i *Interpreter) execute() (value.Value, error) {
 			idx := int(ins.Operand)
 			if frame.localBoxes != nil {
 				if box, ok := frame.localBoxes[idx]; ok {
+					if box.Value.IsTDZ() {
+						i.throwTDZ(frame, idx)
+						continue
+					}
 					i.push(box.Value)
 					continue
 				}
 			}
 			if idx < len(frame.locals) {
+				if frame.locals[idx].IsTDZ() {
+					i.throwTDZ(frame, idx)
+					continue
+				}
 				i.push(frame.locals[idx])
 			} else {
 				i.push(value.Undefined())
@@ -1064,9 +1113,19 @@ func (i *Interpreter) execute() (value.Value, error) {
 			}
 		case bytecode.OP_LOAD_UPVALUE:
 			if frame.upvBoxes != nil && int(ins.Operand) < len(frame.upvBoxes) && frame.upvBoxes[ins.Operand] != nil {
-				i.push(frame.upvBoxes[ins.Operand].Value)
+				v := frame.upvBoxes[ins.Operand].Value
+				if v.IsTDZ() {
+					i.throwTDZUpvalue(frame, int(ins.Operand))
+					continue
+				}
+				i.push(v)
 			} else if frame.upvalues != nil && int(ins.Operand) < len(frame.upvalues) {
-				i.push(frame.upvalues[ins.Operand])
+				v := frame.upvalues[ins.Operand]
+				if v.IsTDZ() {
+					i.throwTDZUpvalue(frame, int(ins.Operand))
+					continue
+				}
+				i.push(v)
 			} else {
 				i.push(value.Undefined())
 			}
@@ -2160,6 +2219,73 @@ func (i *Interpreter) execute() (value.Value, error) {
 			}
 			i.sp = argsStart
 			i.push(value.Undefined())
+		case bytecode.OP_SUPER_FORWARD:
+			// Implicit derived constructor. The spec defines
+			//   class B extends A {}
+			// as
+			//   constructor(...args) { super(...args); }
+			// so B's arguments must reach A's constructor unchanged.
+			//
+			// Operand encoding (the compiler emits both forms):
+			//   >= 0 : local slot index holding the parent constructor
+			//   <  0 : upvalue index (-(uvIdx+1)), for classes whose parent lives
+			//          in an enclosing function scope.
+			//
+			// The arguments are not in locals -- an implicit constructor has
+			// ParamCount 0, so CallValue never copies them in -- but CallValue
+			// records the original vector on the frame as callArgs.
+			operand := int(ins.Operand)
+			var superV value.Value
+			if operand >= 0 {
+				if operand < len(frame.locals) {
+					superV = frame.locals[operand]
+				}
+			} else {
+				uvIdx := -operand - 1
+				if uvIdx < len(frame.upvalues) {
+					superV = frame.upvalues[uvIdx]
+				}
+			}
+			if !superV.IsFunction() {
+				i.push(frame.thisVal)
+				frame = i.currentFrame()
+				code = frame.fn.Instructions
+				continue
+			}
+			fwd := frame.callArgs
+			superFn := superV.Function()
+			if superFn.IsNative {
+				i.callNative(superFn.Native, frame.thisVal, fwd)
+				i.push(frame.thisVal)
+				frame = i.currentFrame()
+				code = frame.fn.Instructions
+				continue
+			}
+			if superFn.Closure != nil {
+				if bf, ok := superFn.Closure.Bytecode.(*bytecode.Function); ok {
+					newFrame := i.acquireFrame(bf)
+					newFrame.stackBase = i.sp
+					newFrame.pc = 0
+					newFrame.thisVal = frame.thisVal
+					newFrame.argCount = len(fwd)
+					newFrame.callArgs = fwd
+					for j2 := 0; j2 < bf.ParamCount && j2 < len(fwd); j2++ {
+						newFrame.locals[j2] = fwd[j2]
+					}
+					if len(bf.UpvalueInfos) > 0 && superFn.Closure.Upvalues != nil {
+						newFrame.upvBoxes = superFn.Closure.UpvBoxes
+						newFrame.upvalues = superFn.Closure.Upvalues
+					}
+					i.pushFrame(newFrame)
+					frame = newFrame
+					code = frame.fn.Instructions
+					continue
+				}
+			}
+			i.push(frame.thisVal)
+			frame = i.currentFrame()
+			code = frame.fn.Instructions
+			continue
 		case bytecode.OP_CALL_METHOD:
 			argCount := int(ins.Operand)
 			if argCount == -1 {
@@ -2493,6 +2619,40 @@ func (i *Interpreter) execute() (value.Value, error) {
 				arr.Prototype = i.arrayProto
 			}
 			i.push(value.ObjectVal(arr))
+		case bytecode.OP_GET_PRIVATE:
+			// Brand-checked private field read.
+			//
+			// Private fields live under a per-class mangled key, so a receiver
+			// that was never constructed by this class has no such property and
+			// must raise TypeError — not undefined. This is the check that makes
+			// `class A { #x=1; static probe(o){ return o.#x } }` throw when
+			// handed an instance of an unrelated class.
+			obj := i.pop()
+			name := frame.fn.Constants[ins.Operand].(string)
+			if obj.IsObject() {
+				if v, ok := obj.Object().Get(name); ok {
+					i.push(v)
+					continue
+				}
+			} else if obj.IsFunction() {
+				fn := obj.Function()
+				if fn.Properties != nil {
+					if v, ok := fn.Properties[name]; ok {
+						i.push(v)
+						continue
+					}
+				}
+			}
+			// Strip the mangled prefix so the message shows the source name.
+			shown := name
+			if idx := strings.LastIndex(shown, ":"); idx >= 0 {
+				shown = "#" + shown[idx+1:]
+			}
+			i.throwJS("TypeError",
+				"Cannot read private member "+shown+
+					" from an object whose class did not declare it")
+			continue
+
 		case bytecode.OP_GET_PROPERTY:
 			obj := i.pop()
 			name := frame.fn.Constants[ins.Operand].(string)
@@ -2584,6 +2744,27 @@ func (i *Interpreter) execute() (value.Value, error) {
 				if foundProto {
 					continue
 				}
+				// A private name (#x -> "\x00#<classID>:x") that cannot be resolved
+				// on the receiver or its prototype chain is a hard TypeError, never
+				// undefined: private fields are only reachable on instances that
+				// actually declare them with the SAME class, and V8 throws on any
+				// other receiver. Silently yielding undefined meant
+				// `A.probe({})` returned undefined instead of throwing.
+				if value.IsPrivateKey(name) {
+					short := name
+					if k := strings.Index(name, ":"); k >= 0 && k+1 < len(name) {
+						short = "#" + name[k+1:]
+					}
+					errVal, caught := i.throwJS("TypeError",
+						"Cannot read private member "+short+" from an object whose class did not declare it")
+					if caught {
+						i.push(errVal)
+						frame = i.currentFrame()
+						code = frame.fn.Instructions
+						continue
+					}
+					return value.Undefined(), &RuntimeError{Value: errVal}
+				}
 				// --- Object.prototype builtins (own-property helpers) ---
 				switch name {
 				case "hasOwnProperty":
@@ -2638,6 +2819,17 @@ func (i *Interpreter) execute() (value.Value, error) {
 						i.push(v)
 						continue
 					}
+				}
+				// `name` is an own property of every function (ECMA-262 10.2.9).
+				// It lives in the Function struct rather than the Properties map,
+				// so without this fallback reading it on a NATIVE function (the
+				// error constructors, builtins) returned undefined while script
+				// functions -- whose name is also mirrored into Properties by the
+				// declaration path -- worked. That asymmetry broke the canonical
+				// `e.constructor.name` pattern used to classify thrown errors.
+				if name == "name" {
+					i.push(value.String(fn.Name))
+					continue
 				}
 				// Function.prototype builtins: call / apply / bind
 				capturedFn := fn

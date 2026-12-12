@@ -72,6 +72,10 @@ func NewRealm() *Realm {
 	// Create Object.prototype and Object constructor
 	r.Object = preallocProps(value.NewObject(), 40)
 	r.Object.Class = "Function"
+	// `name` is an own property of every callable (ECMA-262 10.2.9). These
+	// builtins are callable Objects, not *Function values, so the name is not
+	// synthesised elsewhere -- without it `Object.name` was undefined.
+	r.Object.Properties["name"] = value.String("Object")
 	r.Object.IsCallable = true
 	objectProto := value.NewObject()
 	objectProto.Class = "Object"
@@ -466,7 +470,28 @@ func NewRealm() *Realm {
 		}))
 	r.Object.Properties["getPrototypeOf"] = value.FunctionVal(value.NewFunction("getPrototypeOf",
 		func(this value.Value, args []value.Value) value.Value {
-			if len(args) == 0 || !args[0].IsObject() {
+			if len(args) == 0 {
+				return value.Null()
+			}
+			// Functions carry their prototype link in the property map, because
+			// `class B extends A` compiles to `B.__proto__ = A` and that write is
+			// stored as fn.Properties["__proto__"] (see OP_SET_PROPERTY). A
+			// function value is not Pointer/Object backed, so the IsObject() gate
+			// below rejected it outright and Object.getPrototypeOf(S2) answered
+			// null instead of the parent constructor.
+			if args[0].IsFunction() {
+				fn := args[0].Function()
+				if fn.Properties != nil {
+					if proto, ok := fn.Properties["__proto__"]; ok && proto.IsFunction() {
+						return proto
+					}
+				}
+				if proto := fn.Prototype; proto != nil {
+					return value.ObjectVal(proto)
+				}
+				return value.Null()
+			}
+			if !args[0].IsObject() {
 				return value.Null()
 			}
 			proto := args[0].Object().Prototype
@@ -492,6 +517,10 @@ func NewRealm() *Realm {
 	// Array constructor
 	r.Array = value.NewObject()
 	r.Array.Class = "Function"
+	// `name` is an own property of every callable (ECMA-262 10.2.9). These
+	// builtins are callable Objects, not *Function values, so the name is not
+	// synthesised elsewhere -- without it `Object.name` was undefined.
+	r.Array.Properties["name"] = value.String("Array")
 	r.Array.IsCallable = true
 	// Array(n) with a single numeric argument creates a sparse array of that
 	// length; any other argument list becomes the elements. Without the numeric
@@ -1259,11 +1288,19 @@ func NewRealm() *Realm {
 	// Function constructor
 	r.Function = value.NewObject()
 	r.Function.Class = "Function"
+	// `name` is an own property of every callable (ECMA-262 10.2.9). These
+	// builtins are callable Objects, not *Function values, so the name is not
+	// synthesised elsewhere -- without it `Object.name` was undefined.
+	r.Function.Properties["name"] = value.String("Function")
 	r.Function.IsCallable = true
 
 	// String constructor
 	r.String = value.NewObject()
 	r.String.Class = "Function"
+	// `name` is an own property of every callable (ECMA-262 10.2.9). These
+	// builtins are callable Objects, not *Function values, so the name is not
+	// synthesised elsewhere -- without it `Object.name` was undefined.
+	r.String.Properties["name"] = value.String("String")
 	r.String.IsCallable = true
 	r.String.Native = func(this value.Value, args []value.Value) value.Value {
 		if len(args) == 0 {
@@ -1733,6 +1770,10 @@ func NewRealm() *Realm {
 	// Number constructor
 	r.Number = preallocProps(value.NewObject(), 24)
 	r.Number.Class = "Function"
+	// `name` is an own property of every callable (ECMA-262 10.2.9). These
+	// builtins are callable Objects, not *Function values, so the name is not
+	// synthesised elsewhere -- without it `Object.name` was undefined.
+	r.Number.Properties["name"] = value.String("Number")
 	r.Number.IsCallable = true
 	// Number(x) converts; without this the callable produced undefined.
 	r.Number.Native = func(this value.Value, args []value.Value) value.Value {
@@ -1892,6 +1933,10 @@ func NewRealm() *Realm {
 	// Boolean constructor
 	r.Boolean = value.NewObject()
 	r.Boolean.Class = "Function"
+	// `name` is an own property of every callable (ECMA-262 10.2.9). These
+	// builtins are callable Objects, not *Function values, so the name is not
+	// synthesised elsewhere -- without it `Object.name` was undefined.
+	r.Boolean.Properties["name"] = value.String("Boolean")
 	r.Boolean.IsCallable = true
 	r.Boolean.Native = func(this value.Value, args []value.Value) value.Value {
 		if len(args) == 0 {
@@ -2155,6 +2200,10 @@ func NewRealm() *Realm {
 	// here the same way OP_NEW_REGEX does so the two paths agree.
 	r.RegExp = value.NewObject()
 	r.RegExp.Class = "Function"
+	// `name` is an own property of every callable (ECMA-262 10.2.9). These
+	// builtins are callable Objects, not *Function values, so the name is not
+	// synthesised elsewhere -- without it `Object.name` was undefined.
+	r.RegExp.Properties["name"] = value.String("RegExp")
 	r.RegExp.IsCallable = true
 	var regExpProtoRef *value.Object
 	r.RegExp.Native = func(this value.Value, args []value.Value) value.Value {

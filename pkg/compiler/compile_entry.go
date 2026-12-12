@@ -12,6 +12,11 @@ func Compile(program *ast.Program) (*bytecode.Function, error) {
 	// Hoist top-level function declarations first so mutually recursive
 	// functions can see each other while their bodies are compiled.
 	c.hoistFunctionDeclarations(program.Body)
+	// Top-level let / const / class are lexically scoped and start in their
+	// temporal dead zone, exactly like block-scoped ones. Without this a
+	// top-level `typeof C` above `class C {}` read undefined instead of
+	// throwing ReferenceError.
+	c.hoistLexicalDeclarations(program.Body)
 	// Bind the hoisted declarations before the first statement runs, so a
 	// script may call a top-level function above its declaration.
 	c.boundFnStack = append(c.boundFnStack, make(map[*ast.FunctionDeclaration]bool))

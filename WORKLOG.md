@@ -178,3 +178,126 @@ true/null/undefined 接收者、`+=`/`-=`/`*=`、while/for 循环内、参数传
 本机（Android proot）wall-clock 基准噪声极大：同一份代码 `-benchtime=20x -count=5`
 测出 67ms~324ms 的波动，benchstat 无法区分两个版本。**后续性能判断一律改用
 `cmd/zbc` 的确定性指令计数**，或统计循环内执行的操作数。
+
+## 2026-12-12 — 类语义差分：36 探针 30 → 35 OK
+
+对 `bisect/p*.js` 的 36 个类语义单探针逐条与 node v20 差分，修复 6 个真实 bug。
+
+### 修复清单
+
+| 探针 | 现象 | 根因 | 修法 |
+|---|---|---|---|
+| p12_implicitSuper | `undefined` vs `9` | 隐式派生构造函数发 `OP_CALL_METHOD(-1)`（spread 形式），该分支按栈上 argsArray 解析但无人压入；`RestParamSlot` 也从未被填充 | 新增 `OP_SUPER_FORWARD`；`CallValue` 记录 `frame.callArgs`，该 opcode 直接转发当前帧实参向量；操作数负数编码 upvalue 索引（`-(uvIdx+1)`）、非负为 locals 槽位 |
+| p31_protoCtor | — | `prototype.constructor` 未回指（被其他 bug 掩盖） | 已有逻辑，修复上游后自然通过 |
+| p32_superStatic | `undefinedB` vs `AB` | `super.m()` 无条件经 `__super__.prototype` 取方法；静态继承是 `B.__proto__ = A`，应读父类**构造函数** | `Compiler` 增加 `inStaticMethod`，编译静态方法/静态访问器时置位；`super.method()` 中静态上下文跳过 `GET_PROPERTY "prototype"` |
+| p21_namedClassExpr | `undefined` vs `function`（且名字泄漏到外层） | ① 类表达式按声明方式编译，名字进了外层作用域；② 类名槽 `declare` 在方法体编译**之后**，方法内 `resolveUpvalue` 找不到，静默退化为 undefined | ① `compileClassExpr` 用 `pushScope(false)` 包裹；② 类名槽 `declare` **提前**到方法编译循环之前 |
+| p27_privateAccess | `1/undefined` vs `1/TypeError` | 私有键（`\x00#<classID>:x`）在接收者原型链上找不到时静默返回 undefined | `OP_GET_PROPERTY` 在原型链扫描失败后检查 `value.IsPrivateKey(name)`，抛 TypeError |
+| (附带) Function.name | `TypeError.name === undefined` | `name` 存在 `Function.Name` 结构体字段而非 Properties；`OP_GET_PROPERTY` 的函数分支只查 Properties，导致**原生函数**（错误构造器、内建）读 `.name` 为 undefined，而脚本函数正常。破坏了 `e.constructor.name` 惯用法 | 函数分支加 `name == "name"` → `fn.Name` 回退；runtime 中 7 个内建构造器（Object/Array/Function/String/Number/Boolean/RegExp）显式设 `Properties["name"]` |
+
+### 附带修复
+- `Object.getPrototypeOf(fn)` 对函数值返回 null（函数不是 Object backed，被 `IsObject()` 门槛挡掉）→ 增加 `IsFunction()` 分支读 `fn.Properties["__proto__"]`
+
+### 回归测试
+新增 `pkg/vm/class_regress_test.go`（12 个用例）：super 链不递归、隐式 super 单参/多参转发、`prototype.constructor` 回指与 `getOwnPropertyNames`、静态 super、类名在方法内可见、类表达式名字不外泄、私有成员跨对象访问抛 TypeError、原生函数 `.name`、内建构造器 `.name`。
+
+### 验收
+```
+go build ./...        RC=0
+go vet ./pkg/...      干净
+go test ./pkg/...     全部 ok（gojaapi / lexer / module / vm）
+36 探针               35 OK / 1 DIFF / 0 HANG
+```
+
+### 剩余
+- `p35_classTDZ`：`typeof A` 在 `class A {}` 之前应抛 ReferenceError。
+  根因是引擎**完全没有 TDZ 机制**：`let` / `const` / `class` 在声明前访问一律返回 `undefined`，只有 `var` 正确。
+  需编译器为 let/const/class 绑定产出 TDZ 标记（或初始化哨兵值），并在 `OP_LOAD_LOCAL` / `typeof` 处检查。属独立的设计级特性，未在本轮实现。
+
+
+---
+
+## 本轮（2026-12-12 下午场）—— TDZ 与剩余类语义差异全部清零
+
+### 结论先行
+
+```
+diff <(node c1.js) <(samengine -f c1.js)   → 完全一致（43 探针，C1_IDENTICAL）
+bisect 36 单探针                            → 36 SAME / 0 DIFF / 0 HANG（原 29/7）
+go test ./pkg/...                           → 全部 PASS
+go vet ./...                                → 仅 1 个已知无害告警（cmd/zconstprobe 自赋值）
+zdiff                                        → 505 match / 0 differ
+```
+
+上一轮遗留的 `p35_classTDZ` 已解决，且顺带补上了引擎此前**完全没有**的 TDZ 机制。
+`p32_superStatic`、`p21_namedClassExpr`、`p31_protoCtor`、`p12_implicitSuper`、`p11_superChain`、`p27_privateAccess` 亦全部与 node 对齐。
+
+### 本轮修复
+
+1. **`super.m()` 在静态方法里错误地走了 `.prototype`**（p32 → `undefinedB` 而非 `AB`）
+   `compileCallExpression` 的 super 分支无条件发射 `GET_PROPERTY "prototype"`，
+   但静态方法的父级是**父构造器本身**（`B.__proto__ === A`），不是 `A.prototype`。
+   修法：用早已存在却未被使用的 `c.inStaticMethod` 标志跳过 prototype 跳转。
+   > 该修复的源码在上一轮末尾就已写好，但一直跑的是未重编译的旧二进制，
+   > 造成"改了没效果"的假象，多花了一轮排查。**教训：改完必须立刻 rebuild。**
+
+2. **类名在方法体内不可见**（p21 → `namedClassExpr = undefined`，且名字外泄）
+   `compileClass` 在**所有方法体编译完毕之后**才 `declare` 类名，
+   于是方法里解析 `Inner` 时槽位还不存在，退化成全局查找得到 undefined。
+   修法：在 `subFn` 创建后、`pushScope(true)` 之前先预留 `classSlot`，
+   循环内复用该槽；方法体自然能通过 upvalue 捕获。
+
+3. **`Object.getPrototypeOf(fn)` 返回 null**
+   runtime.go 的门槛 `!args[0].IsObject()` 把**函数**挡掉了（函数值不是 Object backed），
+   于是 `class B extends A` 的原型链对外完全不可见。
+   修法：增加 `IsFunction()` 分支，读 `fn.Properties["__proto__"]`（`extends` 就是写到这里的）。
+
+4. **私有成员缺少 brand check**（p27 → 返回 `undefined`，应为 `TypeError`）
+   私有字段以每类唯一的 mangled key 存储，外来对象自然没有该 key，
+   普通 `OP_GET_PROPERTY` 读不到就返回 undefined。
+   修法：新增 `OP_GET_PRIVATE` 指令 —— 读不到即抛
+   `TypeError: Cannot read private member #x from an object whose class did not declare it`。
+   编译器 `emitGetProp` 对以 `#` 开头（mangled 前缀）的名字改发该指令。
+   私有方法调用同样经过此处，故 brand check 一并生效。
+
+5. **完全没有 TDZ（temporal dead zone）机制**（p35 → `typeof A` 在 `class A{}` 前返回 undefined）
+   这是本轮最大的一块，属设计级特性，跨 compiler / bytecode / value / interpreter 四层：
+
+   - `value.TDZSentinel`：一个脚本不可达的 Symbol，用作哨兵。
+     不能复用 `undefined`，因为已初始化的绑定**合法地**可以是 undefined，两种状态必须可分。
+   - `bytecode.OP_PUSH_TDZ`：压入哨兵。
+   - `Compiler.hoistLexicalDeclarations`：在块 / 函数体 / 脚本顶层编译**之前**，
+     扫描该层直接的 `let` / `const` / `class` 声明，预留槽位并发射 `PUSH_TDZ; STORE_LOCAL`。
+     后续声明语句的 `OP_STORE_LOCAL` 会把哨兵覆盖成真实值 —— 这个"窗口"就是 TDZ。
+   - 解释器在 `OP_LOAD_LOCAL` / `OP_LOAD_UPVALUE` 里检查哨兵，
+     命中即抛 `ReferenceError: Cannot access 'x' before initialization`
+     （`bytecode.Function.LocalNames` 提供槽位到源码名的映射，用于拼错误信息）。
+
+   **踩坑：TDZ 一直不生效的真正原因不在 TDZ 代码本身。**
+   `walkVarDeclarations` 在预扫描 `var` 时**不检查 `s.Kind`**，
+   把 `let` / `const` 也当作 var 用 `declareVar` 提升进了函数作用域。
+   于是 `hoistLexicalDeclarations` 看到名字已存在就跳过，哨兵从未写入。
+   修法：`if s.Kind != "var" { continue }`。
+
+   **踩坑二：`let a;` 没有初始化器时必须写 undefined，不能留在 TDZ。**
+   修好 TDZ 后 zdiff 立刻 panic（`(function(){let a;return a?.b ?? "none"})()`）：
+   声明已执行完毕，绑定应当变成 undefined，但槽位仍是哨兵，`?.` 读它触发 TDZ 报错。
+   修法：`compileVariableDeclaration` 在 `d.Init == nil && n.Kind != "var"` 时显式写 undefined。
+
+### 新增回归测试（+23 用例）
+
+- `pkg/vm/class_regress_test.go`（11）：super 链不递归、隐式 super 转发参数、
+  `prototype.constructor` 回指、`getOwnPropertyNames`、静态 super、
+  类名在方法内可见且不外泄、函数原型链可读。
+- `pkg/vm/tdz_test.go`（11）：class / let / const 的 TDZ、声明后正常可用、
+  遮蔽外层同名绑定、函数体内 TDZ、块级隔离、`let a;` 为 undefined、
+  可选链不 panic、undefined 不被误判为 TDZ。
+- `pkg/vm/private_brand_test.go`（6）：自有实例可读、外来对象 / 同类不同类 / 原始值抛 TypeError、
+  私有方法 brand check、私有字段 accessor 往返。
+
+### 环境备忘（本轮新增）
+
+- `git clone`（含完整克隆）在 proot 内一律失败于 `fatal: bad object <sha>` /
+  `remote did not send all necessary objects`，且强制把目标目录改名为 `samengine`。
+  可靠做法：用 GitHub API 下载 tarball 解压，改动用 API 提交。
+- `command` 工具不经过 proot，任何需要 go/node/git 的命令必须套 `./zp.sh`。
+- `grep` 经 `samsh` 管道时偶发吞输出，改用 `execute_code` 读文件更可靠。

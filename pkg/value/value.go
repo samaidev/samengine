@@ -1035,6 +1035,21 @@ func (o *Object) Keys() []string {
 // same private name in two different classes stays two distinct bindings.
 const PrivateKeyPrefix = "\x00#"
 
+// TDZSentinel marks a lexically-declared binding (let / const / class) whose
+// initialiser has not run yet. JavaScript puts such bindings in the temporal
+// dead zone: reading one throws ReferenceError instead of yielding undefined.
+//
+// A dedicated sentinel is required because undefined is a perfectly legal
+// value for an initialised binding, so the two states cannot be told apart by
+// the payload alone. The value is a Symbol that is unreachable from script
+// code, hence no user value can ever compare equal to it.
+var TDZSentinel = SymbolVal(NewSymbol("[[tdz]]"))
+
+// IsTDZ reports whether v is the temporal-dead-zone marker.
+func (v Value) IsTDZ() bool {
+	return v.tag == TypeSymbol && v.sym == TDZSentinel.sym
+}
+
 // IsPrivateKey reports whether k is a class private member key, in either the
 // mangled form produced by the compiler or the bare "#name" form.
 // Private members must never show up in Object.keys, for-in or JSON.
