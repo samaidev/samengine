@@ -258,9 +258,10 @@ type ObjectPattern struct {
 }
 
 type ObjectPatternProperty struct {
-	Key   *Identifier   // property name to extract
-	Value Expression    // *Identifier to assign to, or nested pattern
-	Default Expression // default value (nil if none)
+	Key      *Identifier // property name to extract (nil when Computed)
+	Computed Expression  // { [expr]: target } -- evaluated key (nil if none)
+	Value    Expression  // *Identifier to assign to, or nested pattern
+	Default  Expression  // default value (nil if none)
 }
 
 func (p *ObjectPattern) nodeType() string    { return "ObjectPattern" }

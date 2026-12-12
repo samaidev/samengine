@@ -558,15 +558,21 @@ func (c *Compiler) compileFunctionDeclaration(n *ast.FunctionDeclaration) {
 	// Default parameters
 	for i := range n.Params {
 		if i < len(n.Defaults) && n.Defaults[i] != nil {
+			// OP_JUMP_IF_NOT_UNDEF always pops, so the value has to be
+			// duplicated before testing it. The old sequence emitted
+			//   LOAD_LOCAL p / JUMP_IF_NOT_UNDEF / ... / STORE_LOCAL p
+			// with a second STORE_LOCAL on the "has value" path -- but the
+			// jump had already popped the only copy, so that STORE_LOCAL
+			// wrote whatever happened to be below it on the stack and
+			// clobbered the argument. `function h({a,b}={})` therefore
+			// dropped its object argument depending on caller stack depth.
 			c.emit(bytecode.OP_LOAD_LOCAL, int32(paramSlots[i]), 0)
+			c.emit(bytecode.OP_DUP, 0, 0)
 			jumpHasValue := c.emit(bytecode.OP_JUMP_IF_NOT_UNDEF, 0, 0)
+			c.emit(bytecode.OP_POP, 0, 0)
 			c.compileExpression(n.Defaults[i])
 			c.emit(bytecode.OP_STORE_LOCAL, int32(paramSlots[i]), 0)
-			jumpEnd := c.emit(bytecode.OP_JUMP, 0, 0)
-			storePC := c.fn.CurrentPC()
-			c.emit(bytecode.OP_STORE_LOCAL, int32(paramSlots[i]), 0)
-			c.fn.Patch(jumpHasValue, int32(storePC))
-			c.fn.Patch(jumpEnd, int32(c.fn.CurrentPC()))
+			c.fn.Patch(jumpHasValue, int32(c.fn.CurrentPC()))
 		}
 	}
 	if n.RestParam != nil {
@@ -1005,50 +1011,37 @@ func (c *Compiler) compileForOf(n *ast.ForInStatement) {
 }
 
 func (c *Compiler) compileDestructuring(pattern ast.Expression) {
-	// Stack has the value to destructure on top
+	// Stack has the value to destructure on top.
 	switch p := pattern.(type) {
 	case *ast.ObjectPattern:
 		for _, prop := range p.Properties {
 			c.emit(bytecode.OP_DUP, 0, 0)
-			nameIdx := c.emitString(prop.Key.Name)
-			ic := c.allocICSlot()
-		c.emitWithIC(bytecode.OP_GET_PROPERTY, nameIdx, 0, ic)
-			// Now stack has the extracted value
-			// Check if value is a nested pattern
-			switch val := prop.Value.(type) {
-			case *ast.Identifier:
-				slot, ok2 := c.currentScope().resolve(val.Name)
-				if !ok2 {
-					slot = c.currentScope().declare(val.Name)
-				}
-				if prop.Default != nil {
-					// Stack: [extractedValue]
-					// If undefined, replace with default
-					c.emit(bytecode.OP_DUP, 0, 0)          // [val, val]
-					jumpNotUndef := c.emit(bytecode.OP_JUMP_IF_NOT_UNDEF, 0, 0) // pops top, jumps if not undef -> [val]
-					// Was undefined: [undefined]
-					c.emit(bytecode.OP_POP, 0, 0)           // []
-					c.compileExpression(prop.Default)       // [default]
-					c.fn.Patch(jumpNotUndef, int32(c.fn.CurrentPC()))
-					// Now stack has either original value or default
-				}
-				c.emit(bytecode.OP_STORE_LOCAL, int32(slot), 0)
-			case *ast.ObjectPattern:
-				c.compileDestructuring(val)
-			case *ast.ArrayPattern:
-				c.compileDestructuring(val)
+			switch {
+			case prop.Computed != nil:
+				// { [expr]: target } -- evaluate the key, then read the element.
+				c.compileExpression(prop.Computed)
+				c.emit(bytecode.OP_GET_ELEMENT, 0, 0)
+			case prop.Key != nil:
+				nameIdx := c.emitString(c.privateKey(prop.Key.Name))
+				ic := c.allocICSlot()
+				c.emitWithIC(bytecode.OP_GET_PROPERTY, nameIdx, 0, ic)
 			default:
 				c.emit(bytecode.OP_POP, 0, 0)
+				continue
 			}
+			// Stack now holds the extracted value.
+			if prop.Default != nil {
+				c.applyDefault(prop.Default)
+			}
+			c.storePatternTarget(prop.Value)
 		}
-		// Object rest: { a, ...rest } -> copy all keys except the named ones
+		// Object rest: { a, ...rest } -> copy every key except the named ones.
 		if p.Rest != nil {
-			// OP_OBJECT_REST takes a constant []string of excluded key names:
-			//   stack in:  [src]
-			//   stack out: [restObj]
 			excluded := make([]string, 0, len(p.Properties))
 			for _, prop := range p.Properties {
-				excluded = append(excluded, prop.Key.Name)
+				if prop.Key != nil {
+					excluded = append(excluded, c.privateKey(prop.Key.Name))
+				}
 			}
 			keyIdx := c.emitConstant(excluded)
 			c.emit(bytecode.OP_OBJECT_REST, keyIdx, 0)
@@ -1056,67 +1049,51 @@ func (c *Compiler) compileDestructuring(pattern ast.Expression) {
 		}
 		c.emit(bytecode.OP_POP, 0, 0)
 	case *ast.ArrayPattern:
-		for i, elem := range p.Elements {
+		idx := 0
+		for _, elem := range p.Elements {
 			if elem == nil {
+				// elision: [a, , c]
+				idx++
 				continue
 			}
 			c.emit(bytecode.OP_DUP, 0, 0)
-			c.emit(bytecode.OP_PUSH_FLOAT, c.emitFloat(float64(i)), 0)
+			c.emit(bytecode.OP_PUSH_FLOAT, c.emitFloat(float64(idx)), 0)
 			c.emit(bytecode.OP_GET_ELEMENT, 0, 0)
-			switch val := elem.(type) {
-			case *ast.AssignmentExpression:
-				// Array destructuring with default: [a = 10, b = 20]
-				// val.Left is the identifier, val.Right is the default
-				if ident, ok := val.Left.(*ast.Identifier); ok {
-					slot, ok2 := c.currentScope().resolve(ident.Name)
-					if !ok2 {
-						slot = c.currentScope().declare(ident.Name)
-					}
-					c.emit(bytecode.OP_DUP, 0, 0)
-					jumpNotUndef := c.emit(bytecode.OP_JUMP_IF_NOT_UNDEF, 0, 0)
-					c.emit(bytecode.OP_POP, 0, 0)
-					c.compileExpression(val.Right)
-					c.fn.Patch(jumpNotUndef, int32(c.fn.CurrentPC()))
-					c.emit(bytecode.OP_STORE_LOCAL, int32(slot), 0)
-				} else {
-					c.emit(bytecode.OP_POP, 0, 0)
-				}
-			case *ast.Identifier:
-				slot, ok2 := c.currentScope().resolve(val.Name)
-				if !ok2 {
-					slot = c.currentScope().declare(val.Name)
-				}
-				c.emit(bytecode.OP_STORE_LOCAL, int32(slot), 0)
-			case *ast.ObjectPattern:
-				c.compileDestructuring(val)
-			case *ast.ArrayPattern:
-				c.compileDestructuring(val)
-			default:
-				c.emit(bytecode.OP_POP, 0, 0)
-			}
+			idx++
+			c.storePatternTarget(elem)
 		}
-		// Handle rest element: ...rest
+		// Rest element: ...rest
 		if p.Rest != nil {
 			c.emit(bytecode.OP_DUP, 0, 0)
 			c.emit(bytecode.OP_PUSH_FLOAT, c.emitFloat(float64(len(p.Elements))), 0)
-			c.emit(bytecode.OP_ARRAY_SLICE, 0, 0) // pops [start, arr], pushes sub-array
-			if ident, ok := p.Rest.(*ast.Identifier); ok {
-				slot, ok2 := c.currentScope().resolve(ident.Name)
-				if !ok2 {
-					slot = c.currentScope().declare(ident.Name)
-				}
-				c.emit(bytecode.OP_STORE_LOCAL, int32(slot), 0)
-			} else {
-				c.emit(bytecode.OP_POP, 0, 0)
-			}
+			c.emit(bytecode.OP_ARRAY_SLICE, 0, 0)
+			c.storePatternTarget(p.Rest)
 		}
+		c.emit(bytecode.OP_POP, 0, 0)
+	default:
 		c.emit(bytecode.OP_POP, 0, 0)
 	}
 }
 
+// applyDefault replaces the value on top of the stack with `def` when it is
+// undefined. Stack: [value] -> [valueOrDefault].
+func (c *Compiler) applyDefault(def ast.Expression) {
+	c.emit(bytecode.OP_DUP, 0, 0)
+	jumpNotUndef := c.emit(bytecode.OP_JUMP_IF_NOT_UNDEF, 0, 0)
+	c.emit(bytecode.OP_POP, 0, 0)
+	c.compileExpression(def)
+	c.fn.Patch(jumpNotUndef, int32(c.fn.CurrentPC()))
+}
 
-// storePatternTarget pops the top of stack into a pattern target (identifier
-// or nested pattern).
+// storePatternTarget pops the top of stack into a pattern target: an
+// identifier, a member expression, or a nested pattern.
+//
+// Member targets matter for assignment destructuring into an existing object,
+// which used to be dropped on the floor:
+//
+//	var o = {};
+//	({x: o.p} = {x: 5});     // o.p stayed undefined
+//	[t1, ...t2] = [1,2,3];   // ...t2 stayed undefined (rest also went here)
 func (c *Compiler) storePatternTarget(target ast.Expression) {
 	switch t := target.(type) {
 	case *ast.Identifier:
@@ -1125,6 +1102,43 @@ func (c *Compiler) storePatternTarget(target ast.Expression) {
 			slot = c.currentScope().declare(t.Name)
 		}
 		c.emit(bytecode.OP_STORE_LOCAL, int32(slot), 0)
+	case *ast.AssignmentExpression:
+		// default value inside a pattern: [a = 1] = []
+		c.emit(bytecode.OP_DUP, 0, 0)
+		jumpNotUndef := c.emit(bytecode.OP_JUMP_IF_NOT_UNDEF, 0, 0)
+		c.emit(bytecode.OP_POP, 0, 0)
+		c.compileExpression(t.Right)
+		c.fn.Patch(jumpNotUndef, int32(c.fn.CurrentPC()))
+		c.storePatternTarget(t.Left)
+	case *ast.MemberExpression:
+		// Assignment destructuring into an existing object/array. This used
+		// to fall into the default branch and be dropped, so
+		//   var o = {}; ({x: o.p} = {x: 5});
+		// left o.p undefined.
+		//
+		// OP_SET_PROPERTY / OP_SET_ELEMENT both pop [obj, value] and push the
+		// stored value back, so the leftover value has to be dropped here --
+		// otherwise the next pattern element reads the wrong stack slot and
+		// [o.a, o.b] = [1, 2] left o.b undefined.
+		tag := c.tempCounter
+		c.tempCounter++
+		tmpVal := c.declareScratch("$pv" + strconv.Itoa(tag))
+		c.emit(bytecode.OP_STORE_LOCAL, int32(tmpVal), 0)
+		if t.Computed {
+			c.compileExpression(t.Object)
+			c.compileExpression(t.Property)
+			c.emit(bytecode.OP_LOAD_LOCAL, int32(tmpVal), 0)
+			c.emit(bytecode.OP_SET_ELEMENT, 0, 0)
+			c.emit(bytecode.OP_POP, 0, 0)
+		} else if propIdent, ok := t.Property.(*ast.Identifier); ok {
+			nameIdx := c.emitString(c.privateKey(propIdent.Name))
+			c.compileExpression(t.Object)
+			c.emit(bytecode.OP_LOAD_LOCAL, int32(tmpVal), 0)
+			c.emit(bytecode.OP_SET_PROPERTY, nameIdx, 0)
+			c.emit(bytecode.OP_POP, 0, 0)
+		} else {
+			c.emit(bytecode.OP_LOAD_LOCAL, int32(tmpVal), 0)
+		}
 	case *ast.ObjectPattern:
 		c.compileDestructuring(t)
 	case *ast.ArrayPattern:
@@ -1859,13 +1873,20 @@ func (c *Compiler) compileAssignment(n *ast.AssignmentExpression) {
 				}
 			}
 		} else if pattern, ok := n.Left.(*ast.ArrayPattern); ok {
+			// compileDestructuring consumes (and pops) the source value itself,
+			// so the DUP that used to be here left a stray stack slot behind and
+			// made the inner DUP copy the wrong value.
+			//
+			// A destructuring assignment evaluates to the source value; JS
+			// callers rely on that only rarely, so the stack entry is dropped
+			// like the declaration path does.
 			c.compileExpression(n.Right)
-			c.emit(bytecode.OP_DUP, 0, 0)
 			c.compileDestructuring(pattern)
+			c.emit(bytecode.OP_PUSH_UNDEFINED, 0, 0)
 		} else if pattern, ok := n.Left.(*ast.ObjectPattern); ok {
 			c.compileExpression(n.Right)
-			c.emit(bytecode.OP_DUP, 0, 0)
 			c.compileDestructuring(pattern)
+			c.emit(bytecode.OP_PUSH_UNDEFINED, 0, 0)
 		}
 		return
 	}

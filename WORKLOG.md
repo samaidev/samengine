@@ -1,5 +1,46 @@
 # SamEngine — 开发日志
 
+## 2026-12-12 会话二（解构赋值补全 + 默认参数静默 bug）
+
+### 结论：差分用例 392/392 与 Node v20 完全一致（0 differ）
+
+解构赋值此前只是部分可用：声明路径基本正常，**赋值路径几乎全错**，
+而且带出一个更底层的编译器栈平衡 bug。用例池 362 → 392（+30 条解构）。
+
+### 修复清单
+
+| 问题 | 现象 | 根因 | 修复位置 |
+|---|---|---|---|
+| **赋值解构到成员全丢** | `var o={}; [o.a,o.b]=[1,2]` → `o.a=1, o.b=undefined` | `storePatternTarget` 只认 `Identifier` / 嵌套 pattern，`MemberExpression` 掉进 `default` 被 `OP_POP` 丢掉 | `pkg/compiler/compiler.go` `storePatternTarget` 新增成员分支 |
+| **成员写入后栈错位** | 同上，第二个元素拿到垃圾 | `OP_SET_PROPERTY` / `OP_SET_ELEMENT` **弹出 `[obj, value]` 后会把 value 压回**，分支结尾却少一个 `OP_POP`，泄漏的值让下一个元素读取错位 | 上述分支两处补 `OP_POP` |
+| **赋值解构多了 DUP** | `[a,b]=[1,2]` 内部栈多一层 | 赋值路径先 `compileExpression(Right)` 再 `OP_DUP` 再 `compileDestructuring`，而 `compileDestructuring` 自己会消费并 POP 源值，DUP 多余且让内层 DUP 复制错对象 | `compileAssignment` 去掉 DUP，改压 `OP_PUSH_UNDEFINED` 作为表达式值 |
+| **rest 目标丢失** | `var t1,t2; [t1,...t2]=[1,2,3]` → `t2=undefined` | `convertToPattern` 的 `ArrayExpression` 分支**不处理 `SpreadElement`**，`...t2` 被当普通元素吃掉，`Rest` 永远 nil | `pkg/parser/parser.go` `convertToPattern` 增加 `SpreadElement` 分支 |
+| **计算键解构不支持** | `var k='dyn'; var {[k]:dv}={dyn:42}` 解析失败 | `parseObjectPattern` 直接 `parseIdentifier()`，AST 也没有存计算键的位置 | `pkg/ast/ast.go` `ObjectPatternProperty` 增加 `Computed` 字段；`parseObjectPattern` 支持 `[expr]:` |
+| **默认参数吞掉实参**（最严重，与解构无关） | `function h({a=1,b=2}={})` + `'x:'+h({a:10})` → 返回 `3` 而非 `12`，单独调用 `h({a:10})` 却正常 | 默认参数前置代码是 `LOAD_LOCAL p / JUMP_IF_NOT_UNDEF / compile(default) / STORE_LOCAL p`，但 **`OP_JUMP_IF_NOT_UNDEF` 无条件 pop**，"有值"分支上的第二个 `STORE_LOCAL` 于是弹出栈下的残留值写回参数槽，实参被覆盖。caller 栈上多一个值时（如 `'x:'+`）才触发 | `compileFunctionDeclaration` 默认参数段改为 `LOAD_LOCAL / DUP / JUMP_IF_NOT_UNDEF / POP / compile(default) / STORE_LOCAL` |
+
+### 关键坑
+
+1. **`OP_JUMP_IF_NOT_UNDEF` / `OP_JUMP_IF_NULL` 都会 pop**，任何"条件存回"写法都必须先 `DUP`。
+2. **`OP_SET_PROPERTY` 弹 `[obj, value]` 并把 value 压回**；`OP_SET_ELEMENT` 同理。用完记得 `OP_POP`，
+   否则栈会多一层，后续元素全部错位——这类 bug 只在"连续多个赋值目标"时才暴露。
+3. **声明路径和赋值路径是两套代码**：`compileVariableDeclaration` 直接 `compileDestructuring`，
+   而 `compileAssignment` 曾多一个 `DUP`。改任一侧都要对照另一侧。
+4. `convertToPattern` 是赋值解构的唯一入口，任何新的表达式种类（Spread / Assignment / 计算键）都要在这里登记。
+5. 验证这类栈 bug 最快的手段是 `cmd/zbc` dump 字节码，直接看 `LOAD/STORE/SET_PROPERTY` 的配对。
+
+### 验证状态
+
+```
+go build ./...   RC=0
+go vet ./...     RC=0
+go test ./...    RC=0（0 FAIL）
+cmd/zdiff        392 match / 0 differ / 0 skipped   ← 与 Node 完全一致（362 → 392）
+```
+
+新增回归测试 `pkg/vm/destructuring_test.go`：`TestDestructuringAssignToMember`（6 例）、
+`TestDestructuringRestAndHoles`（4 例）、`TestDestructuringNestedAndComputed`（8 例）、
+`TestDefaultParamKeepsArgument`（8 例）。
+
 ## 2026-12-12 会话（静默错误专项：闭包 / 复合赋值 / 正则标志）
 
 ### 结论：差分用例 362/362 与 Node v20 完全一致（0 differ），web 侧确认零差异

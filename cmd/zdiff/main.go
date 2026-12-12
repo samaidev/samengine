@@ -297,6 +297,38 @@ var snippets = []string{
 	`Number.isInteger(1.0)`,
 	`(1.2345).toFixed(2)`,
 
+	// --- destructuring (declaration, assignment, params, loops) ---
+	`(function(){ var [a,b]=[1,2]; return a+','+b })()`,
+	`(function(){ var {x,y}={x:3,y:4}; return x+','+y })()`,
+	`(function(){ var [p,[q,r]]=[1,[2,3]]; return p+','+q+','+r })()`,
+	`(function(){ var {m:{n}}={m:{n:9}}; return n })()`,
+	`(function(){ var [u=7]=[]; return u })()`,
+	`(function(){ var [h,...t]=[1,2,3]; return h+','+t.length })()`,
+	`(function(){ var a,b; [a,b]=[1,2]; return a+','+b })()`,
+	`(function(){ var o={}; ({x:o.p}={x:5}); return o.p })()`,
+	`(function(){ var c,d; ({c,d}={c:7,d:8}); return c+','+d })()`,
+	`(function(){ function f([m,n],{k}){return m+n+k} return f([1,2],{k:3}) })()`,
+	`(function(){ function g(...r){return r.length} return g(1,2,3) })()`,
+	`(function(){ var s=0; for (var [u,v] of [[1,2],[3,4]]) s+=u+v; return s })()`,
+	`(function(){ var [z1=10,z2=20]=[undefined,2]; return z1+','+z2 })()`,
+	`(function(){ var {a:aa=99}={}; return aa })()`,
+	`(function(){ var [{q1},{q2}]=[{q1:1},{q2:2}]; return q1+','+q2 })()`,
+	`(function(){ var t1,t2; [t1,...t2]=[1,2,3]; return t1+','+t2.length })()`,
+	`(function(){ var {aa,bb=5}={aa:1}; return aa+','+bb })()`,
+	`(function(){ var o={}; [o.a, o.b] = [1,2]; return o.a+','+o.b })()`,
+	`(function(){ var swap=[1,2]; [swap[0],swap[1]]=[swap[1],swap[0]]; return swap[0]+','+swap[1] })()`,
+	`(function(){ var [,,third]=[1,2,3]; return third })()`,
+	`(function(){ var {a:[b1,b2]}={a:[5,6]}; return b1+','+b2 })()`,
+	`(function(){ var {p:{q:{r}}}={p:{q:{r:7}}}; return r })()`,
+	`(function(){ var k='dyn'; var {[k]:dv}={dyn:42}; return dv })()`,
+	`(function(){ var d1; [d1=100]=[]; return d1 })()`,
+	`(function(){ var o4={}; [o4.n=9]=[]; return o4.n })()`,
+	`(function(){ function h({a=1,b=2}={}){return a+b} return h()+','+h({a:10}) })()`,
+	`(function(){ var s1=''; for(var {v} of [{v:1},{v:2}]) s1+=v; return s1 })()`,
+	`(function(){ var o3={}; [o3.m={}]= []; o3.m.v=1; return o3.m.v })()`,
+	`(function(){ var arr=[1,2,3,4]; var [f1,...fr]=arr; return f1+','+fr.join('-') })()`,
+	`(function(){ function k(o){return o.a} return 'x:'+k({a:10}) })()`,
+
 	// ---------------------------------------------------------------
 	// Compound assignment. This entire family was a silent no-op for
 	// member targets until it was fixed; these cases pin the behaviour

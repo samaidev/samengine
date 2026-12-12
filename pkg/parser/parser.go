@@ -1064,8 +1064,17 @@ func (p *Parser) parseObjectPattern() *ast.ObjectPattern {
 			pattern.Rest = p.parseIdentifier()
 			break // rest must be last
 		}
-		key := p.parseIdentifier()
-		prop := ast.ObjectPatternProperty{Key: key}
+		var prop ast.ObjectPatternProperty
+		var key *ast.Identifier
+		if p.current.Kind == token.LBRACKET {
+			// Computed key: { [expr]: target }
+			p.advance()
+			prop.Computed = p.parseAssignmentExpression()
+			p.expect(token.RBRACKET)
+		} else {
+			key = p.parseIdentifier()
+			prop.Key = key
+		}
 		// Support shorthand: { a } means { a: a }
 		// Support default: { a = 10 }
 		if p.current.Kind == token.COLON {
@@ -1079,6 +1088,10 @@ func (p *Parser) parseObjectPattern() *ast.ObjectPattern {
 			}
 		} else {
 			// Shorthand: key is also the variable name
+			if key == nil {
+				p.errorf("missing target for computed destructuring key")
+				break
+			}
 			prop.Value = key
 		}
 		if p.current.Kind == token.ASSIGN {
@@ -1171,11 +1184,26 @@ func (p *Parser) convertToPattern(expr ast.Expression) ast.Expression {
 		for _, elem := range e.Elements {
 			if elem == nil {
 				pattern.Elements = append(pattern.Elements, nil)
-			} else {
-				pattern.Elements = append(pattern.Elements, p.convertToPattern(elem))
+				continue
 			}
+			// ...rest in a destructuring target. Without this the spread was
+			// treated as an ordinary element and the rest target was lost:
+			//   var t1, t2; [t1, ...t2] = [1,2,3];   // t2 stayed undefined
+			if spread, ok := elem.(*ast.SpreadElement); ok {
+				pattern.Rest = p.convertToPattern(spread.Argument)
+				continue
+			}
+			pattern.Elements = append(pattern.Elements, p.convertToPattern(elem))
 		}
 		return pattern
+	case *ast.AssignmentExpression:
+		// Default value inside a destructuring target: [a = 1] = [].
+		return &ast.AssignmentExpression{
+			BasePos:  e.BasePos,
+			Left:     p.convertToPattern(e.Left),
+			Operator: e.Operator,
+			Right:    e.Right,
+		}
 	case *ast.ObjectExpression:
 		pattern := &ast.ObjectPattern{BasePos: e.BasePos}
 		for _, prop := range e.Properties {
